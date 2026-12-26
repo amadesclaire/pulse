@@ -1,0 +1,102 @@
+namespace pulse_geometry
+
+// Port of `Alignment` from packages/flutter/lib/src/painting/alignment.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+// `AlignmentDirectional` / `_MixedAlignment` need TextDirection and are out of scope here.
+
+/// A point within a rectangle: (-1, -1) is top-left, (1, 1) is bottom-right (`Alignment`).
+@derive(Copy, Eq, Show)
+pub struct Alignment {
+    pub x: f64
+    pub y: f64
+}
+
+pub const ALIGNMENT_TOP_LEFT: Alignment = Alignment { x: -1.0, y: -1.0 }
+pub const ALIGNMENT_TOP_CENTER: Alignment = Alignment { x: 0.0, y: -1.0 }
+pub const ALIGNMENT_TOP_RIGHT: Alignment = Alignment { x: 1.0, y: -1.0 }
+pub const ALIGNMENT_CENTER_LEFT: Alignment = Alignment { x: -1.0, y: 0.0 }
+pub const ALIGNMENT_CENTER: Alignment = Alignment { x: 0.0, y: 0.0 }
+pub const ALIGNMENT_CENTER_RIGHT: Alignment = Alignment { x: 1.0, y: 0.0 }
+pub const ALIGNMENT_BOTTOM_LEFT: Alignment = Alignment { x: -1.0, y: 1.0 }
+pub const ALIGNMENT_BOTTOM_CENTER: Alignment = Alignment { x: 0.0, y: 1.0 }
+pub const ALIGNMENT_BOTTOM_RIGHT: Alignment = Alignment { x: 1.0, y: 1.0 }
+
+pub fn Alignment.new(x: f64, y: f64) -> Alignment {
+    Alignment { x, y }
+}
+
+pub fn Alignment.add(a: Alignment, b: Alignment) -> Alignment {
+    Alignment { x: a.x + b.x, y: a.y + b.y }
+}
+
+pub fn Alignment.sub(a: Alignment, b: Alignment) -> Alignment {
+    Alignment { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn Alignment.neg(a: Alignment) -> Alignment {
+    Alignment { x: -a.x, y: -a.y }
+}
+
+pub fn Alignment.mul(a: Alignment, other: f64) -> Alignment {
+    Alignment { x: a.x * other, y: a.y * other }
+}
+
+pub fn Alignment.div(a: Alignment, other: f64) -> Alignment {
+    Alignment { x: a.x / other, y: a.y / other }
+}
+
+pub fn Alignment.truncating_div(a: Alignment, other: f64) -> Alignment {
+    Alignment { x: dart_truncating_div(a.x, other), y: dart_truncating_div(a.y, other) }
+}
+
+pub fn Alignment.rem(a: Alignment, other: f64) -> Alignment {
+    Alignment { x: dart_rem(a.x, other), y: dart_rem(a.y, other) }
+}
+
+/// The offset of this alignment within a box whose far corner is `other` (`alongOffset`).
+pub fn Alignment.along_offset(a: Alignment, other: Offset) -> Offset {
+    let center_x = other.dx / 2.0
+    let center_y = other.dy / 2.0
+    Offset { dx: center_x + a.x * center_x, dy: center_y + a.y * center_y }
+}
+
+/// The offset of this alignment within a box of `other` size (`alongSize`).
+pub fn Alignment.along_size(a: Alignment, other: Size) -> Offset {
+    let center_x = other.width / 2.0
+    let center_y = other.height / 2.0
+    Offset { dx: center_x + a.x * center_x, dy: center_y + a.y * center_y }
+}
+
+/// The point of this alignment within `rect` (`withinRect`).
+pub fn Alignment.within_rect(a: Alignment, rect: Rect) -> Offset {
+    let half_width = rect.width() / 2.0
+    let half_height = rect.height() / 2.0
+    Offset { dx: rect.left + half_width + a.x * half_width, dy: rect.top + half_height + a.y * half_height }
+}
+
+/// A rect of `size` placed inside `rect` according to this alignment (`inscribe`).
+pub fn Alignment.inscribe(a: Alignment, size: Size, rect: Rect) -> Rect {
+    let half_width_delta = (rect.width() - size.width) / 2.0
+    let half_height_delta = (rect.height() - size.height) / 2.0
+    Rect.from_ltwh(
+        rect.left + half_width_delta + a.x * half_width_delta,
+        rect.top + half_height_delta + a.y * half_height_delta,
+        size.width,
+        size.height,
+    )
+}
+
+/// `Alignment.lerp(a, b, t)` for non-null endpoints (uses `ui.lerpDouble`).
+pub fn Alignment.lerp(a: Alignment, b: Alignment, t: f64) -> Alignment {
+    Alignment { x: lerp_double(a.x, b.x, t), y: lerp_double(a.y, b.y, t) }
+}
+
+/// Nullable `Alignment.lerp`: a missing endpoint is `Alignment.center` (0, 0).
+pub fn Alignment.lerp_optional(a: Option<Alignment>, b: Option<Alignment>, t: f64) -> Option<Alignment> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.None, .Some(y)) => .Some(Alignment { x: lerp_double(0.0, y.x, t), y: lerp_double(0.0, y.y, t) }),
+        (.Some(x), .None) => .Some(Alignment { x: lerp_double(x.x, 0.0, t), y: lerp_double(x.y, 0.0, t) }),
+        (.Some(x), .Some(y)) => .Some(Alignment.lerp(x, y, t)),
+    }
+}

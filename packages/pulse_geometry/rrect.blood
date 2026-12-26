@@ -1,0 +1,324 @@
+namespace pulse_geometry
+
+// Port of `RRect` (and the shared `_RRectLike` behavior) from
+// engine/src/flutter/lib/ui/geometry.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Flutter stores twelve doubles (`tlRadiusX`, `tlRadiusY`, ...); Pulse groups each corner's
+// pair as a `Radius` (`tl`, `tr`, `br`, `bl`), which matches Flutter's `tlRadius` getters.
+
+/// A rounded rectangle with a possibly elliptical radius per corner (`dart:ui` `RRect`).
+@derive(Copy, Eq, Show)
+pub struct RRect {
+    pub left: f64
+    pub top: f64
+    pub right: f64
+    pub bottom: f64
+    pub tl: Radius
+    pub tr: Radius
+    pub br: Radius
+    pub bl: Radius
+}
+
+/// Per-corner radii for `RRect.from_rect_and_corners` / `from_ltrb_and_corners`.
+/// Omitted corners default to `RADIUS_ZERO`, like Flutter's named parameters.
+@derive(Copy, Eq, Show)
+pub struct RRectCorners {
+    pub top_left: Radius = RADIUS_ZERO
+    pub top_right: Radius = RADIUS_ZERO
+    pub bottom_right: Radius = RADIUS_ZERO
+    pub bottom_left: Radius = RADIUS_ZERO
+}
+
+/// `RRect.zero`.
+pub const RRECT_ZERO: RRect = RRect {
+    left: 0.0,
+    top: 0.0,
+    right: 0.0,
+    bottom: 0.0,
+    tl: RADIUS_ZERO,
+    tr: RADIUS_ZERO,
+    br: RADIUS_ZERO,
+    bl: RADIUS_ZERO,
+}
+
+/// Flutter's `_RRectLike` constructor asserts every radius component is `>= 0`
+/// (NaN fails the assert too). Pulse enforces this as a `requires` contract on the
+/// public constructors.
+pub fn radius_is_non_negative(r: Radius) -> bool {
+    r.x >= 0.0 && r.y >= 0.0
+}
+
+priv fn corners_are_non_negative(c: RRectCorners) -> bool {
+    radius_is_non_negative(c.top_left) && radius_is_non_negative(c.top_right) && radius_is_non_negative(c.bottom_right) && radius_is_non_negative(c.bottom_left)
+}
+
+priv fn rrect_raw(left: f64, top: f64, right: f64, bottom: f64, tl: Radius, tr: Radius, br: Radius, bl: Radius) -> RRect {
+    RRect { left, top, right, bottom, tl, tr, br, bl }
+}
+
+/// `RRect.fromLTRBR`.
+pub fn RRect.from_ltrbr(left: f64, top: f64, right: f64, bottom: f64, radius: Radius) -> RRect requires radius_is_non_negative(radius) {
+    rrect_raw(left, top, right, bottom, radius, radius, radius, radius)
+}
+
+/// `RRect.fromLTRBXY`.
+pub fn RRect.from_ltrb_xy(left: f64, top: f64, right: f64, bottom: f64, radius_x: f64, radius_y: f64) -> RRect requires radius_x >= 0.0 && radius_y >= 0.0 {
+    let r = Radius { x: radius_x, y: radius_y }
+    rrect_raw(left, top, right, bottom, r, r, r, r)
+}
+
+/// `RRect.fromRectXY`.
+pub fn RRect.from_rect_xy(rect: Rect, radius_x: f64, radius_y: f64) -> RRect requires radius_x >= 0.0 && radius_y >= 0.0 {
+    let r = Radius { x: radius_x, y: radius_y }
+    rrect_raw(rect.left, rect.top, rect.right, rect.bottom, r, r, r, r)
+}
+
+/// `RRect.fromRectAndRadius`.
+pub fn RRect.from_rect_and_radius(rect: Rect, radius: Radius) -> RRect requires radius_is_non_negative(radius) {
+    rrect_raw(rect.left, rect.top, rect.right, rect.bottom, radius, radius, radius, radius)
+}
+
+/// `RRect.fromLTRBAndCorners(left, top, right, bottom, topLeft:, topRight:, bottomRight:, bottomLeft:)`.
+pub fn RRect.from_ltrb_and_corners(left: f64, top: f64, right: f64, bottom: f64, corners: RRectCorners) -> RRect requires corners_are_non_negative(corners) {
+    rrect_raw(left, top, right, bottom, corners.top_left, corners.top_right, corners.bottom_right, corners.bottom_left)
+}
+
+/// `RRect.fromRectAndCorners(rect, topLeft:, topRight:, bottomRight:, bottomLeft:)`.
+pub fn RRect.from_rect_and_corners(rect: Rect, corners: RRectCorners) -> RRect requires corners_are_non_negative(corners) {
+    rrect_raw(rect.left, rect.top, rect.right, rect.bottom, corners.top_left, corners.top_right, corners.bottom_right, corners.bottom_left)
+}
+
+/// The bounding box (`outerRect`).
+pub fn RRect.outer_rect(r: RRect) -> Rect {
+    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+pub fn RRect.width(r: RRect) -> f64 {
+    r.right - r.left
+}
+
+pub fn RRect.height(r: RRect) -> f64 {
+    r.bottom - r.top
+}
+
+pub fn RRect.center(r: RRect) -> Offset {
+    Offset { dx: r.left + r.width() / 2.0, dy: r.top + r.height() / 2.0 }
+}
+
+pub fn RRect.shortest_side(r: RRect) -> f64 {
+    dart_min(std.f64.abs(r.width()), std.f64.abs(r.height()))
+}
+
+pub fn RRect.longest_side(r: RRect) -> f64 {
+    dart_max(std.f64.abs(r.width()), std.f64.abs(r.height()))
+}
+
+pub fn RRect.is_empty(r: RRect) -> bool {
+    r.left >= r.right || r.top >= r.bottom
+}
+
+pub fn RRect.is_finite(r: RRect) -> bool {
+    r.left.is_finite() && r.top.is_finite() && r.right.is_finite() && r.bottom.is_finite()
+}
+
+/// `RRect.hasNaN`: any edge or radius component is NaN.
+pub fn RRect.has_nan(r: RRect) -> bool {
+    r.left.is_nan() || r.top.is_nan() || r.right.is_nan() || r.bottom.is_nan() || r.tl.x.is_nan() || r.tl.y.is_nan() || r.tr.x.is_nan() || r.tr.y.is_nan() || r.br.x.is_nan() || r.br.y.is_nan() || r.bl.x.is_nan() || r.bl.y.is_nan()
+}
+
+priv fn corner_is_square(c: Radius) -> bool {
+    c.x == 0.0 || c.y == 0.0
+}
+
+/// True when every corner has a zero x or y radius.
+pub fn RRect.is_rect(r: RRect) -> bool {
+    corner_is_square(r.tl) && corner_is_square(r.tr) && corner_is_square(r.bl) && corner_is_square(r.br)
+}
+
+priv fn RRect.uniform_radii(r: RRect) -> bool {
+    r.tl == r.tr && r.tr == r.br && r.br == r.bl
+}
+
+/// Uniform radii that span the full width or full height.
+pub fn RRect.is_stadium(r: RRect) -> bool {
+    r.uniform_radii() && (r.width() <= 2.0 * r.tl.x || r.height() <= 2.0 * r.tl.y)
+}
+
+/// Uniform radii that span both the full width and full height.
+pub fn RRect.is_ellipse(r: RRect) -> bool {
+    r.uniform_radii() && r.width() <= 2.0 * r.tl.x && r.height() <= 2.0 * r.tl.y
+}
+
+pub fn RRect.is_circle(r: RRect) -> bool {
+    r.width() == r.height() && r.is_ellipse()
+}
+
+pub fn RRect.shift(r: RRect, offset: Offset) -> RRect {
+    RRect { left: r.left + offset.dx, top: r.top + offset.dy, right: r.right + offset.dx, bottom: r.bottom + offset.dy, ..r }
+}
+
+priv fn inflate_radius(c: Radius, delta: f64) -> Radius {
+    Radius { x: dart_max(0.0, c.x + delta), y: dart_max(0.0, c.y + delta) }
+}
+
+/// Grows the edges by `delta` and each radius component by `delta`, clamped at 0.
+pub fn RRect.inflate(r: RRect, delta: f64) -> RRect {
+    RRect {
+        left: r.left - delta,
+        top: r.top - delta,
+        right: r.right + delta,
+        bottom: r.bottom + delta,
+        tl: inflate_radius(r.tl, delta),
+        tr: inflate_radius(r.tr, delta),
+        br: inflate_radius(r.br, delta),
+        bl: inflate_radius(r.bl, delta),
+    }
+}
+
+pub fn RRect.deflate(r: RRect, delta: f64) -> RRect {
+    r.inflate(-delta)
+}
+
+/// `safeInnerRect`: the largest axis-aligned rect certain to lie inside the shape.
+pub fn RRect.safe_inner_rect(r: RRect) -> Rect {
+    let inset_factor: f64 = 0.29289321881
+    let left_radius = dart_max(r.bl.x, r.tl.x)
+    let top_radius = dart_max(r.tl.y, r.tr.y)
+    let right_radius = dart_max(r.tr.x, r.br.x)
+    let bottom_radius = dart_max(r.br.y, r.bl.y)
+    Rect {
+        left: r.left + left_radius * inset_factor,
+        top: r.top + top_radius * inset_factor,
+        right: r.right - right_radius * inset_factor,
+        bottom: r.bottom - bottom_radius * inset_factor,
+    }
+}
+
+pub fn RRect.middle_rect(r: RRect) -> Rect {
+    let left_radius = dart_max(r.bl.x, r.tl.x)
+    let top_radius = dart_max(r.tl.y, r.tr.y)
+    let right_radius = dart_max(r.tr.x, r.br.x)
+    let bottom_radius = dart_max(r.br.y, r.bl.y)
+    Rect { left: r.left + left_radius, top: r.top + top_radius, right: r.right - right_radius, bottom: r.bottom - bottom_radius }
+}
+
+pub fn RRect.wide_middle_rect(r: RRect) -> Rect {
+    let top_radius = dart_max(r.tl.y, r.tr.y)
+    let bottom_radius = dart_max(r.br.y, r.bl.y)
+    Rect { left: r.left, top: r.top + top_radius, right: r.right, bottom: r.bottom - bottom_radius }
+}
+
+pub fn RRect.tall_middle_rect(r: RRect) -> Rect {
+    let left_radius = dart_max(r.bl.x, r.tl.x)
+    let right_radius = dart_max(r.tr.x, r.br.x)
+    Rect { left: r.left + left_radius, top: r.top, right: r.right - right_radius, bottom: r.bottom }
+}
+
+// `_getMin`: the smaller of `min` and the scale keeping `radius1 + radius2 <= limit`.
+priv fn scale_min(min: f64, radius1: f64, radius2: f64, limit: f64) -> f64 {
+    let sum = radius1 + radius2
+    if sum > limit && sum != 0.0 {
+        return dart_min(min, limit / sum)
+    }
+    min
+}
+
+/// `scaleRadii`: uniformly scales all radii so adjacent radii never exceed their side.
+pub fn RRect.scale_radii(r: RRect) -> RRect {
+    let scale: f64 = 1.0
+    scale = scale_min(scale, r.bl.y, r.tl.y, r.height())
+    scale = scale_min(scale, r.tl.x, r.tr.x, r.width())
+    scale = scale_min(scale, r.tr.y, r.br.y, r.height())
+    scale = scale_min(scale, r.br.x, r.bl.x, r.width())
+    if scale < 1.0 {
+        return RRect { tl: r.tl.mul(scale), tr: r.tr.mul(scale), br: r.br.mul(scale), bl: r.bl.mul(scale), ..r }
+    }
+    r
+}
+
+/// Point containment matching Flutter's `RRect.contains`: half-open bounding box test, then
+/// radii are scaled with `scale_radii`, and a point inside a corner's quadrant is tested
+/// against that corner's (possibly elliptical) arc.
+pub fn RRect.contains(r: RRect, point: Offset) -> bool {
+    if point.dx < r.left || point.dx >= r.right || point.dy < r.top || point.dy >= r.bottom {
+        return false
+    }
+    let s = r.scale_radii()
+    let x: f64 = 0.0
+    let y: f64 = 0.0
+    let radius_x: f64 = 0.0
+    let radius_y: f64 = 0.0
+    if point.dx < r.left + s.tl.x && point.dy < r.top + s.tl.y {
+        x = point.dx - r.left - s.tl.x
+        y = point.dy - r.top - s.tl.y
+        radius_x = s.tl.x
+        radius_y = s.tl.y
+    } else if point.dx > r.right - s.tr.x && point.dy < r.top + s.tr.y {
+        x = point.dx - r.right + s.tr.x
+        y = point.dy - r.top - s.tr.y
+        radius_x = s.tr.x
+        radius_y = s.tr.y
+    } else if point.dx > r.right - s.br.x && point.dy > r.bottom - s.br.y {
+        x = point.dx - r.right + s.br.x
+        y = point.dy - r.bottom + s.br.y
+        radius_x = s.br.x
+        radius_y = s.br.y
+    } else if point.dx < r.left + s.bl.x && point.dy > r.bottom - s.bl.y {
+        x = point.dx - r.left - s.bl.x
+        y = point.dy - r.bottom + s.bl.y
+        radius_x = s.bl.x
+        radius_y = s.bl.y
+    } else {
+        return true
+    }
+    x = x / radius_x
+    y = y / radius_y
+    !(x * x + y * y > 1.0)
+}
+
+priv fn lerp_radius_clamped(a: Radius, b: Radius, t: f64) -> Radius {
+    Radius { x: dart_max(0.0, lerp_double_unchecked(a.x, b.x, t)), y: dart_max(0.0, lerp_double_unchecked(a.y, b.y, t)) }
+}
+
+priv fn scale_radius_clamped(a: Radius, k: f64) -> Radius {
+    Radius { x: dart_max(0.0, a.x * k), y: dart_max(0.0, a.y * k) }
+}
+
+// `_RRectLike._lerpTo(null, t)`: scale toward zero by `1 - t`, radii clamped at 0.
+priv fn RRect.lerp_to_zero(a: RRect, t: f64) -> RRect {
+    let k = 1.0 - t
+    RRect {
+        left: a.left * k,
+        top: a.top * k,
+        right: a.right * k,
+        bottom: a.bottom * k,
+        tl: scale_radius_clamped(a.tl, k),
+        tr: scale_radius_clamped(a.tr, k),
+        br: scale_radius_clamped(a.br, k),
+        bl: scale_radius_clamped(a.bl, k),
+    }
+}
+
+/// `RRect.lerp(a, b, t)` for non-null endpoints; interpolated radii are clamped at 0.
+pub fn RRect.lerp(a: RRect, b: RRect, t: f64) -> RRect {
+    RRect {
+        left: lerp_double_unchecked(a.left, b.left, t),
+        top: lerp_double_unchecked(a.top, b.top, t),
+        right: lerp_double_unchecked(a.right, b.right, t),
+        bottom: lerp_double_unchecked(a.bottom, b.bottom, t),
+        tl: lerp_radius_clamped(a.tl, b.tl, t),
+        tr: lerp_radius_clamped(a.tr, b.tr, t),
+        br: lerp_radius_clamped(a.br, b.br, t),
+        bl: lerp_radius_clamped(a.bl, b.bl, t),
+    }
+}
+
+/// Nullable `RRect.lerp`: `lerp(null, b, t)` is `b._lerpTo(null, 1 - t)`.
+pub fn RRect.lerp_optional(a: Option<RRect>, b: Option<RRect>, t: f64) -> Option<RRect> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => .Some(x.lerp_to_zero(t)),
+        (.None, .Some(y)) => .Some(y.lerp_to_zero(1.0 - t)),
+        (.Some(x), .Some(y)) => .Some(RRect.lerp(x, y, t)),
+    }
+}

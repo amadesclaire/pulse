@@ -1,0 +1,80 @@
+namespace pulse_geometry
+
+// Port of `Radius` from engine/src/flutter/lib/ui/geometry.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// A circular or elliptical corner radius (`dart:ui` `Radius`).
+@derive(Copy, Eq, Show)
+pub struct Radius {
+    pub x: f64
+    pub y: f64
+}
+
+/// `Radius.zero`.
+pub const RADIUS_ZERO: Radius = Radius { x: 0.0, y: 0.0 }
+
+pub fn Radius.circular(radius: f64) -> Radius {
+    Radius { x: radius, y: radius }
+}
+
+pub fn Radius.elliptical(x: f64, y: f64) -> Radius {
+    Radius { x, y }
+}
+
+/// `Radius.clamp({minimum, maximum})`: missing bounds are -/+infinity; uses `clampDouble`.
+pub fn Radius.clamp(r: Radius, minimum: Option<Radius>, maximum: Option<Radius>) -> Radius {
+    let lo = minimum ?? Radius.circular(std.f64.NEG_INFINITY)
+    let hi = maximum ?? Radius.circular(std.f64.INFINITY)
+    Radius { x: clamp_double(r.x, lo.x, hi.x), y: clamp_double(r.y, lo.y, hi.y) }
+}
+
+/// `Radius.clampValues({minimumX, minimumY, maximumX, maximumY})`.
+pub fn Radius.clamp_values(r: Radius, minimum_x: Option<f64>, minimum_y: Option<f64>, maximum_x: Option<f64>, maximum_y: Option<f64>) -> Radius {
+    Radius {
+        x: clamp_double(r.x, minimum_x ?? std.f64.NEG_INFINITY, maximum_x ?? std.f64.INFINITY),
+        y: clamp_double(r.y, minimum_y ?? std.f64.NEG_INFINITY, maximum_y ?? std.f64.INFINITY),
+    }
+}
+
+pub fn Radius.neg(r: Radius) -> Radius {
+    Radius { x: -r.x, y: -r.y }
+}
+
+pub fn Radius.add(a: Radius, b: Radius) -> Radius {
+    Radius { x: a.x + b.x, y: a.y + b.y }
+}
+
+pub fn Radius.sub(a: Radius, b: Radius) -> Radius {
+    Radius { x: a.x - b.x, y: a.y - b.y }
+}
+
+pub fn Radius.mul(r: Radius, operand: f64) -> Radius {
+    Radius { x: r.x * operand, y: r.y * operand }
+}
+
+pub fn Radius.div(r: Radius, operand: f64) -> Radius {
+    Radius { x: r.x / operand, y: r.y / operand }
+}
+
+pub fn Radius.truncating_div(r: Radius, operand: f64) -> Radius {
+    Radius { x: dart_truncating_div(r.x, operand), y: dart_truncating_div(r.y, operand) }
+}
+
+pub fn Radius.rem(r: Radius, operand: f64) -> Radius {
+    Radius { x: dart_rem(r.x, operand), y: dart_rem(r.y, operand) }
+}
+
+/// `Radius.lerp(a, b, t)` for non-null endpoints (uses `_lerpDouble`).
+pub fn Radius.lerp(a: Radius, b: Radius, t: f64) -> Radius {
+    Radius { x: lerp_double_unchecked(a.x, b.x, t), y: lerp_double_unchecked(a.y, b.y, t) }
+}
+
+/// Nullable `Radius.lerp`.
+pub fn Radius.lerp_optional(a: Option<Radius>, b: Option<Radius>, t: f64) -> Option<Radius> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => .Some(x.mul(1.0 - t)),
+        (.None, .Some(y)) => .Some(y.mul(t)),
+        (.Some(x), .Some(y)) => .Some(Radius.lerp(x, y, t)),
+    }
+}

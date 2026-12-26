@@ -1,0 +1,168 @@
+namespace pulse_geometry
+
+// Port of `Size` from engine/src/flutter/lib/ui/geometry.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// A 2D floating-point size (`dart:ui` `Size`).
+@derive(Copy, Eq, Show)
+pub struct Size {
+    pub width: f64
+    pub height: f64
+}
+
+/// `Size.zero`.
+pub const SIZE_ZERO: Size = Size { width: 0.0, height: 0.0 }
+/// `Size.infinite`.
+pub const SIZE_INFINITE: Size = Size { width: std.f64.INFINITY, height: std.f64.INFINITY }
+
+pub fn Size.new(width: f64, height: f64) -> Size {
+    Size { width, height }
+}
+
+pub fn Size.square(dimension: f64) -> Size {
+    Size { width: dimension, height: dimension }
+}
+
+/// `Size.fromWidth`: height is infinite.
+pub fn Size.from_width(width: f64) -> Size {
+    Size { width, height: std.f64.INFINITY }
+}
+
+/// `Size.fromHeight`: width is infinite.
+pub fn Size.from_height(height: f64) -> Size {
+    Size { width: std.f64.INFINITY, height }
+}
+
+/// `Size.fromRadius`: a square of side `radius * 2`.
+pub fn Size.from_radius(radius: f64) -> Size {
+    Size { width: radius * 2.0, height: radius * 2.0 }
+}
+
+/// True when either dimension is `<= 0` (NaN dimensions are not empty, as in Dart).
+pub fn Size.is_empty(s: Size) -> bool {
+    s.width <= 0.0 || s.height <= 0.0
+}
+
+pub fn Size.is_finite(s: Size) -> bool {
+    s.width.is_finite() && s.height.is_finite()
+}
+
+/// True when either dimension is `+infinity`.
+pub fn Size.is_infinite(s: Size) -> bool {
+    s.width >= std.f64.INFINITY || s.height >= std.f64.INFINITY
+}
+
+/// `width / height`; for zero height: `+inf` for positive width, `-inf` for negative, else 0.
+pub fn Size.aspect_ratio(s: Size) -> f64 {
+    if s.height != 0.0 {
+        return s.width / s.height
+    }
+    if s.width > 0.0 {
+        return std.f64.INFINITY
+    }
+    if s.width < 0.0 {
+        return std.f64.NEG_INFINITY
+    }
+    0.0
+}
+
+/// `min(|width|, |height|)`.
+pub fn Size.shortest_side(s: Size) -> f64 {
+    dart_min(std.f64.abs(s.width), std.f64.abs(s.height))
+}
+
+/// `max(|width|, |height|)`.
+pub fn Size.longest_side(s: Size) -> f64 {
+    dart_max(std.f64.abs(s.width), std.f64.abs(s.height))
+}
+
+pub fn Size.flipped(s: Size) -> Size {
+    Size { width: s.height, height: s.width }
+}
+
+/// Half-open containment: `0 <= dx < width && 0 <= dy < height`.
+pub fn Size.contains(s: Size, offset: Offset) -> bool {
+    offset.dx >= 0.0 && offset.dx < s.width && offset.dy >= 0.0 && offset.dy < s.height
+}
+
+/// `Size - Size` (yields an `Offset`).
+pub fn Size.sub_size(a: Size, b: Size) -> Offset {
+    Offset { dx: a.width - b.width, dy: a.height - b.height }
+}
+
+/// `Size - Offset` (yields a `Size`).
+pub fn Size.sub_offset(s: Size, o: Offset) -> Size {
+    Size { width: s.width - o.dx, height: s.height - o.dy }
+}
+
+/// `Size + Offset`.
+pub fn Size.add_offset(s: Size, o: Offset) -> Size {
+    Size { width: s.width + o.dx, height: s.height + o.dy }
+}
+
+pub fn Size.mul(s: Size, operand: f64) -> Size {
+    Size { width: s.width * operand, height: s.height * operand }
+}
+
+pub fn Size.div(s: Size, operand: f64) -> Size {
+    Size { width: s.width / operand, height: s.height / operand }
+}
+
+pub fn Size.truncating_div(s: Size, operand: f64) -> Size {
+    Size { width: dart_truncating_div(s.width, operand), height: dart_truncating_div(s.height, operand) }
+}
+
+pub fn Size.rem(s: Size, operand: f64) -> Size {
+    Size { width: dart_rem(s.width, operand), height: dart_rem(s.height, operand) }
+}
+
+pub fn Size.top_left(s: Size, origin: Offset) -> Offset {
+    origin
+}
+
+pub fn Size.top_center(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx + s.width / 2.0, dy: origin.dy }
+}
+
+pub fn Size.top_right(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx + s.width, dy: origin.dy }
+}
+
+pub fn Size.center_left(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx, dy: origin.dy + s.height / 2.0 }
+}
+
+pub fn Size.center(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx + s.width / 2.0, dy: origin.dy + s.height / 2.0 }
+}
+
+pub fn Size.center_right(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx + s.width, dy: origin.dy + s.height / 2.0 }
+}
+
+pub fn Size.bottom_left(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx, dy: origin.dy + s.height }
+}
+
+pub fn Size.bottom_center(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx + s.width / 2.0, dy: origin.dy + s.height }
+}
+
+pub fn Size.bottom_right(s: Size, origin: Offset) -> Offset {
+    Offset { dx: origin.dx + s.width, dy: origin.dy + s.height }
+}
+
+/// `Size.lerp(a, b, t)` for non-null endpoints (uses `_lerpDouble`).
+pub fn Size.lerp(a: Size, b: Size, t: f64) -> Size {
+    Size { width: lerp_double_unchecked(a.width, b.width, t), height: lerp_double_unchecked(a.height, b.height, t) }
+}
+
+/// Nullable `Size.lerp`.
+pub fn Size.lerp_optional(a: Option<Size>, b: Option<Size>, t: f64) -> Option<Size> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => .Some(x.mul(1.0 - t)),
+        (.None, .Some(y)) => .Some(y.mul(t)),
+        (.Some(x), .Some(y)) => .Some(Size.lerp(x, y, t)),
+    }
+}

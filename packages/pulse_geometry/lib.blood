@@ -1,6 +1,23 @@
 namespace pulse_geometry
 
-/// Placeholder marker replaced by T-001 (Geometry & BoxConstraints).
+// pulse_geometry: Blood port of Flutter's 2D geometry and box layout constraints.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/lib/ui/geometry.dart            -> offset.blood, size.blood, rect.blood,
+//                                                         radius.blood, rrect.blood
+//   packages/flutter/lib/src/painting/edge_insets.dart -> edge_insets.blood
+//   packages/flutter/lib/src/painting/alignment.dart   -> alignment.blood
+//   packages/flutter/lib/src/rendering/box.dart        -> box_constraints.blood
+//   engine/src/flutter/lib/ui/{lerp,math}.dart         -> math.blood
+//
+// API mapping: Dart operators become named methods (`+` add, `-` sub, unary `-` neg,
+// `*` mul, `/` div, `~/` truncating_div, `%` rem, `<`/`<=`/`>`/`>=` lt/le/gt/ge, `&` and_size).
+// Getters become zero-argument methods (`rect.width()`), static constants become
+// SCREAMING_CASE constants (`Offset.zero` -> OFFSET_ZERO), nullable static `lerp` splits into
+// `T.lerp(a, b, t)` and `T.lerp_optional(Option<T>, Option<T>, t) -> Option<T>`.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     true
 }

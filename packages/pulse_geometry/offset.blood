@@ -1,0 +1,132 @@
+namespace pulse_geometry
+
+// Port of `Offset` (and the `OffsetBase` comparisons) from
+// engine/src/flutter/lib/ui/geometry.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// An immutable 2D floating-point offset (`dart:ui` `Offset`).
+@derive(Copy, Eq, Show)
+pub struct Offset {
+    pub dx: f64
+    pub dy: f64
+}
+
+/// `Offset.zero`.
+pub const OFFSET_ZERO: Offset = Offset { dx: 0.0, dy: 0.0 }
+/// `Offset.infinite`.
+pub const OFFSET_INFINITE: Offset = Offset { dx: std.f64.INFINITY, dy: std.f64.INFINITY }
+
+pub fn Offset.new(dx: f64, dy: f64) -> Offset {
+    Offset { dx, dy }
+}
+
+/// `Offset.fromDirection(direction, distance)`: `(distance * cos, distance * sin)`.
+pub fn Offset.from_direction(direction: f64, distance: f64) -> Offset {
+    Offset { dx: distance * std.f64.cos(direction), dy: distance * std.f64.sin(direction) }
+}
+
+/// `sqrt(dx * dx + dy * dy)`.
+pub fn Offset.distance(o: Offset) -> f64 {
+    std.f64.sqrt(o.dx * o.dx + o.dy * o.dy)
+}
+
+pub fn Offset.distance_squared(o: Offset) -> f64 {
+    o.dx * o.dx + o.dy * o.dy
+}
+
+/// `atan2(dy, dx)` in radians, in `[-pi, pi]`.
+pub fn Offset.direction(o: Offset) -> f64 {
+    std.f64.atan2(o.dy, o.dx)
+}
+
+/// True when both components are finite (not infinite and not NaN).
+pub fn Offset.is_finite(o: Offset) -> bool {
+    o.dx.is_finite() && o.dy.is_finite()
+}
+
+/// True when either component is `+infinity` (`OffsetBase.isInfinite`).
+pub fn Offset.is_infinite(o: Offset) -> bool {
+    o.dx >= std.f64.INFINITY || o.dy >= std.f64.INFINITY
+}
+
+/// `OffsetBase <`: both components strictly less.
+pub fn Offset.lt(a: Offset, b: Offset) -> bool {
+    a.dx < b.dx && a.dy < b.dy
+}
+
+/// `OffsetBase <=`.
+pub fn Offset.le(a: Offset, b: Offset) -> bool {
+    a.dx <= b.dx && a.dy <= b.dy
+}
+
+/// `OffsetBase >`.
+pub fn Offset.gt(a: Offset, b: Offset) -> bool {
+    a.dx > b.dx && a.dy > b.dy
+}
+
+/// `OffsetBase >=`.
+pub fn Offset.ge(a: Offset, b: Offset) -> bool {
+    a.dx >= b.dx && a.dy >= b.dy
+}
+
+/// `Offset + Offset`.
+pub fn Offset.add(a: Offset, b: Offset) -> Offset {
+    Offset { dx: a.dx + b.dx, dy: a.dy + b.dy }
+}
+
+/// `Offset - Offset`.
+pub fn Offset.sub(a: Offset, b: Offset) -> Offset {
+    Offset { dx: a.dx - b.dx, dy: a.dy - b.dy }
+}
+
+/// `Offset * double`.
+pub fn Offset.mul(o: Offset, operand: f64) -> Offset {
+    Offset { dx: o.dx * operand, dy: o.dy * operand }
+}
+
+/// `Offset / double`.
+pub fn Offset.div(o: Offset, operand: f64) -> Offset {
+    Offset { dx: o.dx / operand, dy: o.dy / operand }
+}
+
+/// `Offset ~/ double`.
+pub fn Offset.truncating_div(o: Offset, operand: f64) -> Offset {
+    Offset { dx: dart_truncating_div(o.dx, operand), dy: dart_truncating_div(o.dy, operand) }
+}
+
+/// `Offset % double`.
+pub fn Offset.rem(o: Offset, operand: f64) -> Offset {
+    Offset { dx: dart_rem(o.dx, operand), dy: dart_rem(o.dy, operand) }
+}
+
+/// Unary `-Offset`.
+pub fn Offset.neg(o: Offset) -> Offset {
+    Offset { dx: -o.dx, dy: -o.dy }
+}
+
+pub fn Offset.scale(o: Offset, scale_x: f64, scale_y: f64) -> Offset {
+    Offset { dx: o.dx * scale_x, dy: o.dy * scale_y }
+}
+
+pub fn Offset.translate(o: Offset, translate_x: f64, translate_y: f64) -> Offset {
+    Offset { dx: o.dx + translate_x, dy: o.dy + translate_y }
+}
+
+/// `Offset & Size`: the rect whose top-left is this offset.
+pub fn Offset.and_size(o: Offset, size: Size) -> Rect {
+    Rect.from_ltwh(o.dx, o.dy, size.width, size.height)
+}
+
+/// `Offset.lerp(a, b, t)` for non-null endpoints (uses `_lerpDouble`, no equality shortcut).
+pub fn Offset.lerp(a: Offset, b: Offset, t: f64) -> Offset {
+    Offset { dx: lerp_double_unchecked(a.dx, b.dx, t), dy: lerp_double_unchecked(a.dy, b.dy, t) }
+}
+
+/// Nullable `Offset.lerp`: a missing endpoint is treated as scaling toward zero.
+pub fn Offset.lerp_optional(a: Option<Offset>, b: Option<Offset>, t: f64) -> Option<Offset> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => .Some(x.mul(1.0 - t)),
+        (.None, .Some(y)) => .Some(y.mul(t)),
+        (.Some(x), .Some(y)) => .Some(Offset.lerp(x, y, t)),
+    }
+}

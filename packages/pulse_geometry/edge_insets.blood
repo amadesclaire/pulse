@@ -1,0 +1,206 @@
+namespace pulse_geometry
+
+// Port of `EdgeInsets` (plus the `EdgeInsetsGeometry` members it inherits) from
+// packages/flutter/lib/src/painting/edge_insets.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+// `EdgeInsetsDirectional` / `_MixedEdgeInsets` need TextDirection and are out of scope here.
+
+/// Immutable insets from each edge of a box (`EdgeInsets`).
+@derive(Copy, Eq, Show)
+pub struct EdgeInsets {
+    pub left: f64
+    pub top: f64
+    pub right: f64
+    pub bottom: f64
+}
+
+/// Labeled arguments for `EdgeInsets.only(left:, top:, right:, bottom:)`; omitted sides are 0.
+@derive(Copy, Eq, Show)
+pub struct EdgeInsetsOnly {
+    pub left: f64 = 0.0
+    pub top: f64 = 0.0
+    pub right: f64 = 0.0
+    pub bottom: f64 = 0.0
+}
+
+/// Labeled arguments for `EdgeInsets.symmetric(vertical:, horizontal:)`; omitted axes are 0.
+@derive(Copy, Eq, Show)
+pub struct EdgeInsetsSymmetric {
+    pub vertical: f64 = 0.0
+    pub horizontal: f64 = 0.0
+}
+
+/// `EdgeInsets.zero`.
+pub const EDGE_INSETS_ZERO: EdgeInsets = EdgeInsets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+
+pub fn EdgeInsets.from_ltrb(left: f64, top: f64, right: f64, bottom: f64) -> EdgeInsets {
+    EdgeInsets { left, top, right, bottom }
+}
+
+pub fn EdgeInsets.all(value: f64) -> EdgeInsets {
+    EdgeInsets { left: value, top: value, right: value, bottom: value }
+}
+
+/// `EdgeInsets.only(left: .., top: .., right: .., bottom: ..)`.
+pub fn EdgeInsets.only(sides: EdgeInsetsOnly) -> EdgeInsets {
+    EdgeInsets { left: sides.left, top: sides.top, right: sides.right, bottom: sides.bottom }
+}
+
+/// `EdgeInsets.symmetric(vertical: .., horizontal: ..)`.
+pub fn EdgeInsets.symmetric(axes: EdgeInsetsSymmetric) -> EdgeInsets {
+    EdgeInsets { left: axes.horizontal, top: axes.vertical, right: axes.horizontal, bottom: axes.vertical }
+}
+
+/// `copyWith`: `.None` keeps the current side.
+pub fn EdgeInsets.copy_with(e: EdgeInsets, left: Option<f64>, top: Option<f64>, right: Option<f64>, bottom: Option<f64>) -> EdgeInsets {
+    EdgeInsets { left: left ?? e.left, top: top ?? e.top, right: right ?? e.right, bottom: bottom ?? e.bottom }
+}
+
+/// `left + right`.
+pub fn EdgeInsets.horizontal(e: EdgeInsets) -> f64 {
+    e.left + e.right
+}
+
+/// `top + bottom`.
+pub fn EdgeInsets.vertical(e: EdgeInsets) -> f64 {
+    e.top + e.bottom
+}
+
+/// Total size consumed: `Size(horizontal, vertical)`.
+pub fn EdgeInsets.collapsed_size(e: EdgeInsets) -> Size {
+    Size { width: e.horizontal(), height: e.vertical() }
+}
+
+/// True when every side is `>= 0` (NaN sides are not non-negative).
+pub fn EdgeInsets.is_non_negative(e: EdgeInsets) -> bool {
+    e.left >= 0.0 && e.right >= 0.0 && e.top >= 0.0 && e.bottom >= 0.0
+}
+
+pub fn EdgeInsets.top_left(e: EdgeInsets) -> Offset {
+    Offset { dx: e.left, dy: e.top }
+}
+
+pub fn EdgeInsets.top_right(e: EdgeInsets) -> Offset {
+    Offset { dx: -e.right, dy: e.top }
+}
+
+pub fn EdgeInsets.bottom_left(e: EdgeInsets) -> Offset {
+    Offset { dx: e.left, dy: -e.bottom }
+}
+
+pub fn EdgeInsets.bottom_right(e: EdgeInsets) -> Offset {
+    Offset { dx: -e.right, dy: -e.bottom }
+}
+
+/// Insets rotated 180 degrees (`flipped`).
+pub fn EdgeInsets.flipped(e: EdgeInsets) -> EdgeInsets {
+    EdgeInsets { left: e.right, top: e.bottom, right: e.left, bottom: e.top }
+}
+
+pub fn EdgeInsets.inflate_rect(e: EdgeInsets, rect: Rect) -> Rect {
+    Rect { left: rect.left - e.left, top: rect.top - e.top, right: rect.right + e.right, bottom: rect.bottom + e.bottom }
+}
+
+pub fn EdgeInsets.deflate_rect(e: EdgeInsets, rect: Rect) -> Rect {
+    Rect { left: rect.left + e.left, top: rect.top + e.top, right: rect.right - e.right, bottom: rect.bottom - e.bottom }
+}
+
+pub fn EdgeInsets.inflate_size(e: EdgeInsets, size: Size) -> Size {
+    Size { width: size.width + e.horizontal(), height: size.height + e.vertical() }
+}
+
+pub fn EdgeInsets.deflate_size(e: EdgeInsets, size: Size) -> Size {
+    Size { width: size.width - e.horizontal(), height: size.height - e.vertical() }
+}
+
+/// `inflateRRect`: grows edges and each corner radius by the adjacent insets (clamped at 0).
+pub fn EdgeInsets.inflate_rrect(e: EdgeInsets, rect: RRect) -> RRect {
+    let min = Option.Some(RADIUS_ZERO)
+    RRect.from_ltrb_and_corners(
+        rect.left - e.left,
+        rect.top - e.top,
+        rect.right + e.right,
+        rect.bottom + e.bottom,
+        top_left: rect.tl.add(Radius.elliptical(e.left, e.top)).clamp(min, .None),
+        top_right: rect.tr.add(Radius.elliptical(e.right, e.top)).clamp(min, .None),
+        bottom_right: rect.br.add(Radius.elliptical(e.right, e.bottom)).clamp(min, .None),
+        bottom_left: rect.bl.add(Radius.elliptical(e.left, e.bottom)).clamp(min, .None),
+    )
+}
+
+/// `deflateRRect`: shrinks edges and each corner radius by the adjacent insets (clamped at 0).
+pub fn EdgeInsets.deflate_rrect(e: EdgeInsets, rect: RRect) -> RRect {
+    let min = Option.Some(RADIUS_ZERO)
+    RRect.from_ltrb_and_corners(
+        rect.left + e.left,
+        rect.top + e.top,
+        rect.right - e.right,
+        rect.bottom - e.bottom,
+        top_left: rect.tl.sub(Radius.elliptical(e.left, e.top)).clamp(min, .None),
+        top_right: rect.tr.sub(Radius.elliptical(e.right, e.top)).clamp(min, .None),
+        bottom_right: rect.br.sub(Radius.elliptical(e.right, e.bottom)).clamp(min, .None),
+        bottom_left: rect.bl.sub(Radius.elliptical(e.left, e.bottom)).clamp(min, .None),
+    )
+}
+
+pub fn EdgeInsets.add(a: EdgeInsets, b: EdgeInsets) -> EdgeInsets {
+    EdgeInsets { left: a.left + b.left, top: a.top + b.top, right: a.right + b.right, bottom: a.bottom + b.bottom }
+}
+
+pub fn EdgeInsets.sub(a: EdgeInsets, b: EdgeInsets) -> EdgeInsets {
+    EdgeInsets { left: a.left - b.left, top: a.top - b.top, right: a.right - b.right, bottom: a.bottom - b.bottom }
+}
+
+pub fn EdgeInsets.neg(e: EdgeInsets) -> EdgeInsets {
+    EdgeInsets { left: -e.left, top: -e.top, right: -e.right, bottom: -e.bottom }
+}
+
+pub fn EdgeInsets.mul(e: EdgeInsets, other: f64) -> EdgeInsets {
+    EdgeInsets { left: e.left * other, top: e.top * other, right: e.right * other, bottom: e.bottom * other }
+}
+
+pub fn EdgeInsets.div(e: EdgeInsets, other: f64) -> EdgeInsets {
+    EdgeInsets { left: e.left / other, top: e.top / other, right: e.right / other, bottom: e.bottom / other }
+}
+
+pub fn EdgeInsets.truncating_div(e: EdgeInsets, other: f64) -> EdgeInsets {
+    EdgeInsets {
+        left: dart_truncating_div(e.left, other),
+        top: dart_truncating_div(e.top, other),
+        right: dart_truncating_div(e.right, other),
+        bottom: dart_truncating_div(e.bottom, other),
+    }
+}
+
+pub fn EdgeInsets.rem(e: EdgeInsets, other: f64) -> EdgeInsets {
+    EdgeInsets { left: dart_rem(e.left, other), top: dart_rem(e.top, other), right: dart_rem(e.right, other), bottom: dart_rem(e.bottom, other) }
+}
+
+/// Side-wise `clampDouble(side, min.side, max.side)`.
+pub fn EdgeInsets.clamp(e: EdgeInsets, min: EdgeInsets, max: EdgeInsets) -> EdgeInsets {
+    EdgeInsets {
+        left: clamp_double(e.left, min.left, max.left),
+        top: clamp_double(e.top, min.top, max.top),
+        right: clamp_double(e.right, min.right, max.right),
+        bottom: clamp_double(e.bottom, min.bottom, max.bottom),
+    }
+}
+
+/// `EdgeInsets.lerp(a, b, t)` for non-null endpoints (uses `ui.lerpDouble`).
+pub fn EdgeInsets.lerp(a: EdgeInsets, b: EdgeInsets, t: f64) -> EdgeInsets {
+    EdgeInsets {
+        left: lerp_double(a.left, b.left, t),
+        top: lerp_double(a.top, b.top, t),
+        right: lerp_double(a.right, b.right, t),
+        bottom: lerp_double(a.bottom, b.bottom, t),
+    }
+}
+
+/// Nullable `EdgeInsets.lerp`.
+pub fn EdgeInsets.lerp_optional(a: Option<EdgeInsets>, b: Option<EdgeInsets>, t: f64) -> Option<EdgeInsets> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.None, .Some(y)) => .Some(y.mul(t)),
+        (.Some(x), .None) => .Some(x.mul(1.0 - t)),
+        (.Some(x), .Some(y)) => .Some(EdgeInsets.lerp(x, y, t)),
+    }
+}
