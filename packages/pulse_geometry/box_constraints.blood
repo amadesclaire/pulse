@@ -1,0 +1,424 @@
+namespace pulse_geometry
+
+// Port of `BoxConstraints` from packages/flutter/lib/src/rendering/box.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// Immutable layout constraints for box layout (`BoxConstraints`). Field defaults match
+/// Flutter's `const BoxConstraints()`: `0 <= width <= inf`, `0 <= height <= inf`.
+@derive(Copy, Eq, Show)
+pub struct BoxConstraints {
+    pub min_width: f64 = 0.0
+    pub max_width: f64 = std.f64.INFINITY
+    pub min_height: f64 = 0.0
+    pub max_height: f64 = std.f64.INFINITY
+}
+
+/// The failures reported by Flutter's `BoxConstraints.debugAssertIsValid`, in check order.
+@derive(Copy, Eq, Show)
+pub enum BoxConstraintsError {
+    HasNaN { min_width: bool, max_width: bool, min_height: bool, max_height: bool },
+    NegativeMinWidthAndHeight,
+    NegativeMinWidth,
+    NegativeMinHeight,
+    NonNormalizedWidthAndHeight,
+    NonNormalizedWidth,
+    NonNormalizedHeight,
+    ForcesInfiniteWidthAndHeight,
+    ForcesInfiniteWidth,
+    ForcesInfiniteHeight,
+}
+
+/// The `ErrorSummary` text Flutter throws for each failure.
+pub fn BoxConstraintsError.message(e: BoxConstraintsError) -> str {
+    match e {
+        BoxConstraintsError.HasNaN { min_width, max_width, min_height, max_height } => nan_message(min_width, max_width, min_height, max_height),
+        BoxConstraintsError.NegativeMinWidthAndHeight => "BoxConstraints has both a negative minimum width and a negative minimum height.",
+        BoxConstraintsError.NegativeMinWidth => "BoxConstraints has a negative minimum width.",
+        BoxConstraintsError.NegativeMinHeight => "BoxConstraints has a negative minimum height.",
+        BoxConstraintsError.NonNormalizedWidthAndHeight => "BoxConstraints has both width and height constraints non-normalized.",
+        BoxConstraintsError.NonNormalizedWidth => "BoxConstraints has non-normalized width constraints.",
+        BoxConstraintsError.NonNormalizedHeight => "BoxConstraints has non-normalized height constraints.",
+        BoxConstraintsError.ForcesInfiniteWidthAndHeight => "BoxConstraints forces an infinite width and infinite height.",
+        BoxConstraintsError.ForcesInfiniteWidth => "BoxConstraints forces an infinite width.",
+        BoxConstraintsError.ForcesInfiniteHeight => "BoxConstraints forces an infinite height.",
+    }
+}
+
+// Reproduces the field-list formatting in debugAssertIsValid:
+// 1 field "x", 2 fields "x and y", 3+ fields "x, y, and z".
+priv fn nan_message(min_width: bool, max_width: bool, min_height: bool, max_height: bool) -> str {
+    let names = Vec.new<str>()
+    if min_width {
+        names.push("minWidth")
+    }
+    if max_width {
+        names.push("maxWidth")
+    }
+    if min_height {
+        names.push("minHeight")
+    }
+    if max_height {
+        names.push("maxHeight")
+    }
+    let n = names.len()
+    let out = if n == 1 { "BoxConstraints has a NaN value in " } else { "BoxConstraints has NaN values in " }
+    for i in 0..n {
+        if i > 0 {
+            if n == 2 {
+                out.push(" and ")
+            } else if i == n - 1 {
+                out.push(", and ")
+            } else {
+                out.push(", ")
+            }
+        }
+        out.push(names[i])
+    }
+    out.push(".")
+    out
+}
+
+/// `BoxConstraints({minWidth, maxWidth, minHeight, maxHeight})` with all four given.
+pub fn BoxConstraints.new(min_width: f64, max_width: f64, min_height: f64, max_height: f64) -> BoxConstraints {
+    BoxConstraints { min_width, max_width, min_height, max_height }
+}
+
+/// Exactly `size`.
+pub fn BoxConstraints.tight(size: Size) -> BoxConstraints {
+    BoxConstraints { min_width: size.width, max_width: size.width, min_height: size.height, max_height: size.height }
+}
+
+/// `tightFor({width, height})`: tight on the given axes, unconstrained on the others.
+pub fn BoxConstraints.tight_for(width: Option<f64>, height: Option<f64>) -> BoxConstraints {
+    BoxConstraints {
+        min_width: width ?? 0.0,
+        max_width: width ?? std.f64.INFINITY,
+        min_height: height ?? 0.0,
+        max_height: height ?? std.f64.INFINITY,
+    }
+}
+
+/// `tightForFinite({width = inf, height = inf})`: tight on finite axes only.
+pub fn BoxConstraints.tight_for_finite(width: f64, height: f64) -> BoxConstraints {
+    let w_tight = width != std.f64.INFINITY
+    let h_tight = height != std.f64.INFINITY
+    BoxConstraints {
+        min_width: if w_tight { width } else { 0.0 },
+        max_width: if w_tight { width } else { std.f64.INFINITY },
+        min_height: if h_tight { height } else { 0.0 },
+        max_height: if h_tight { height } else { std.f64.INFINITY },
+    }
+}
+
+/// `0 <= w <= size.width`, `0 <= h <= size.height`.
+pub fn BoxConstraints.loose(size: Size) -> BoxConstraints {
+    BoxConstraints { min_width: 0.0, max_width: size.width, min_height: 0.0, max_height: size.height }
+}
+
+/// `expand({width, height})`: tight on the given axes, infinite (expanding) on the others.
+pub fn BoxConstraints.expand(width: Option<f64>, height: Option<f64>) -> BoxConstraints {
+    BoxConstraints {
+        min_width: width ?? std.f64.INFINITY,
+        max_width: width ?? std.f64.INFINITY,
+        min_height: height ?? std.f64.INFINITY,
+        max_height: height ?? std.f64.INFINITY,
+    }
+}
+
+/// `copyWith`: `.None` keeps the current value.
+pub fn BoxConstraints.copy_with(c: BoxConstraints, min_width: Option<f64>, max_width: Option<f64>, min_height: Option<f64>, max_height: Option<f64>) -> BoxConstraints {
+    BoxConstraints {
+        min_width: min_width ?? c.min_width,
+        max_width: max_width ?? c.max_width,
+        min_height: min_height ?? c.min_height,
+        max_height: max_height ?? c.max_height,
+    }
+}
+
+pub fn BoxConstraints.has_tight_width(c: BoxConstraints) -> bool {
+    c.min_width >= c.max_width
+}
+
+pub fn BoxConstraints.has_tight_height(c: BoxConstraints) -> bool {
+    c.min_height >= c.max_height
+}
+
+pub fn BoxConstraints.is_tight(c: BoxConstraints) -> bool {
+    c.has_tight_width() && c.has_tight_height()
+}
+
+pub fn BoxConstraints.has_bounded_width(c: BoxConstraints) -> bool {
+    c.max_width < std.f64.INFINITY
+}
+
+pub fn BoxConstraints.has_bounded_height(c: BoxConstraints) -> bool {
+    c.max_height < std.f64.INFINITY
+}
+
+pub fn BoxConstraints.has_infinite_width(c: BoxConstraints) -> bool {
+    c.min_width >= std.f64.INFINITY
+}
+
+pub fn BoxConstraints.has_infinite_height(c: BoxConstraints) -> bool {
+    c.min_height >= std.f64.INFINITY
+}
+
+/// `0 <= min_width <= max_width` and `0 <= min_height <= max_height` (false with NaN).
+pub fn BoxConstraints.is_normalized(c: BoxConstraints) -> bool {
+    c.min_width >= 0.0 && c.min_width <= c.max_width && c.min_height >= 0.0 && c.min_height <= c.max_height
+}
+
+/// Port of `debugAssertIsValid`: returns `is_normalized()` (true) or fails with the first
+/// violation Flutter would throw, checked in Flutter's order. `is_applied_constraint` also
+/// rejects infinite minimums, as when constraints are passed to `layout`.
+pub fn BoxConstraints.debug_assert_is_valid(c: BoxConstraints, is_applied_constraint: bool) -> bool fails { BoxConstraintsError } {
+    if c.min_width.is_nan() || c.max_width.is_nan() || c.min_height.is_nan() || c.max_height.is_nan() {
+        fail BoxConstraintsError.HasNaN {
+            min_width: c.min_width.is_nan(),
+            max_width: c.max_width.is_nan(),
+            min_height: c.min_height.is_nan(),
+            max_height: c.max_height.is_nan(),
+        }
+    }
+    if c.min_width < 0.0 && c.min_height < 0.0 {
+        fail BoxConstraintsError.NegativeMinWidthAndHeight
+    }
+    if c.min_width < 0.0 {
+        fail BoxConstraintsError.NegativeMinWidth
+    }
+    if c.min_height < 0.0 {
+        fail BoxConstraintsError.NegativeMinHeight
+    }
+    if c.max_width < c.min_width && c.max_height < c.min_height {
+        fail BoxConstraintsError.NonNormalizedWidthAndHeight
+    }
+    if c.max_width < c.min_width {
+        fail BoxConstraintsError.NonNormalizedWidth
+    }
+    if c.max_height < c.min_height {
+        fail BoxConstraintsError.NonNormalizedHeight
+    }
+    if is_applied_constraint {
+        if c.min_width.is_infinite() && c.min_height.is_infinite() {
+            fail BoxConstraintsError.ForcesInfiniteWidthAndHeight
+        }
+        if c.min_width.is_infinite() {
+            fail BoxConstraintsError.ForcesInfiniteWidth
+        }
+        if c.min_height.is_infinite() {
+            fail BoxConstraintsError.ForcesInfiniteHeight
+        }
+    }
+    c.is_normalized()
+}
+
+/// `normalize`: clamps negative minimums to 0 and raises maximums to at least the minimum.
+pub fn BoxConstraints.normalize(c: BoxConstraints) -> BoxConstraints {
+    if c.is_normalized() {
+        return c
+    }
+    let min_width = if c.min_width >= 0.0 { c.min_width } else { 0.0 }
+    let min_height = if c.min_height >= 0.0 { c.min_height } else { 0.0 }
+    BoxConstraints {
+        min_width,
+        max_width: if min_width > c.max_width { min_width } else { c.max_width },
+        min_height,
+        max_height: if min_height > c.max_height { min_height } else { c.max_height },
+    }
+}
+
+/// `constrainWidth(width)` = `clampDouble(width, min_width, max_width)`.
+pub fn BoxConstraints.constrain_width(c: BoxConstraints, width: f64) -> f64 {
+    clamp_double(width, c.min_width, c.max_width)
+}
+
+/// `constrainHeight(height)` = `clampDouble(height, min_height, max_height)`.
+pub fn BoxConstraints.constrain_height(c: BoxConstraints, height: f64) -> f64 {
+    clamp_double(height, c.min_height, c.max_height)
+}
+
+/// The size closest to `size` that satisfies the constraints.
+pub fn BoxConstraints.constrain(c: BoxConstraints, size: Size) -> Size {
+    Size { width: c.constrain_width(size.width), height: c.constrain_height(size.height) }
+}
+
+pub fn BoxConstraints.constrain_dimensions(c: BoxConstraints, width: f64, height: f64) -> Size {
+    Size { width: c.constrain_width(width), height: c.constrain_height(height) }
+}
+
+/// Port of `constrainSizeAndAttemptToPreserveAspectRatio`: tight constraints return
+/// `smallest`; empty sizes are plainly constrained; otherwise width/height are adjusted
+/// against max then min bounds while keeping `width / height`, then constrained.
+pub fn BoxConstraints.constrain_size_and_attempt_to_preserve_aspect_ratio(c: BoxConstraints, size: Size) -> Size {
+    if c.is_tight() {
+        return c.smallest()
+    }
+    if size.is_empty() {
+        return c.constrain(size)
+    }
+    let width = size.width
+    let height = size.height
+    let aspect_ratio = width / height
+    if width > c.max_width {
+        width = c.max_width
+        height = width / aspect_ratio
+    }
+    if height > c.max_height {
+        height = c.max_height
+        width = height * aspect_ratio
+    }
+    if width < c.min_width {
+        width = c.min_width
+        height = width / aspect_ratio
+    }
+    if height < c.min_height {
+        height = c.min_height
+        width = height * aspect_ratio
+    }
+    Size { width: c.constrain_width(width), height: c.constrain_height(height) }
+}
+
+/// The largest size satisfying the constraints (`constrainWidth()` / `constrainHeight()`).
+pub fn BoxConstraints.biggest(c: BoxConstraints) -> Size {
+    Size { width: c.constrain_width(std.f64.INFINITY), height: c.constrain_height(std.f64.INFINITY) }
+}
+
+/// The smallest size satisfying the constraints.
+pub fn BoxConstraints.smallest(c: BoxConstraints) -> Size {
+    Size { width: c.constrain_width(0.0), height: c.constrain_height(0.0) }
+}
+
+pub fn BoxConstraints.is_satisfied_by(c: BoxConstraints, size: Size) -> bool {
+    c.min_width <= size.width && size.width <= c.max_width && c.min_height <= size.height && size.height <= c.max_height
+}
+
+/// `enforce(constraints)`: these constraints clamped into `constraints`.
+pub fn BoxConstraints.enforce(c: BoxConstraints, constraints: BoxConstraints) -> BoxConstraints {
+    BoxConstraints {
+        min_width: clamp_double(c.min_width, constraints.min_width, constraints.max_width),
+        max_width: clamp_double(c.max_width, constraints.min_width, constraints.max_width),
+        min_height: clamp_double(c.min_height, constraints.min_height, constraints.max_height),
+        max_height: clamp_double(c.max_height, constraints.min_height, constraints.max_height),
+    }
+}
+
+/// Removes the minimums, keeping the maximums.
+pub fn BoxConstraints.loosen(c: BoxConstraints) -> BoxConstraints {
+    BoxConstraints { min_width: 0.0, max_width: c.max_width, min_height: 0.0, max_height: c.max_height }
+}
+
+/// `tighten({width, height})`: tight around the given values, clamped into these constraints.
+pub fn BoxConstraints.tighten(c: BoxConstraints, width: Option<f64>, height: Option<f64>) -> BoxConstraints {
+    let result = c
+    if width is .Some(w) {
+        let v = clamp_double(w, c.min_width, c.max_width)
+        result.min_width = v
+        result.max_width = v
+    }
+    if height is .Some(h) {
+        let v = clamp_double(h, c.min_height, c.max_height)
+        result.min_height = v
+        result.max_height = v
+    }
+    result
+}
+
+/// `deflate(edges)`: shrinks by the insets, never below zero and keeping max >= min.
+pub fn BoxConstraints.deflate(c: BoxConstraints, edges: EdgeInsets) -> BoxConstraints {
+    let horizontal = edges.horizontal()
+    let vertical = edges.vertical()
+    let deflated_min_width = dart_max(0.0, c.min_width - horizontal)
+    let deflated_min_height = dart_max(0.0, c.min_height - vertical)
+    BoxConstraints {
+        min_width: deflated_min_width,
+        max_width: dart_max(deflated_min_width, c.max_width - horizontal),
+        min_height: deflated_min_height,
+        max_height: dart_max(deflated_min_height, c.max_height - vertical),
+    }
+}
+
+/// Width and height swapped (`flipped`).
+pub fn BoxConstraints.flipped(c: BoxConstraints) -> BoxConstraints {
+    BoxConstraints { min_width: c.min_height, max_width: c.max_height, min_height: c.min_width, max_height: c.max_width }
+}
+
+/// Only the width constraints; height is unconstrained.
+pub fn BoxConstraints.width_constraints(c: BoxConstraints) -> BoxConstraints {
+    BoxConstraints { min_width: c.min_width, max_width: c.max_width, min_height: 0.0, max_height: std.f64.INFINITY }
+}
+
+/// Only the height constraints; width is unconstrained.
+pub fn BoxConstraints.height_constraints(c: BoxConstraints) -> BoxConstraints {
+    BoxConstraints { min_width: 0.0, max_width: std.f64.INFINITY, min_height: c.min_height, max_height: c.max_height }
+}
+
+pub fn BoxConstraints.mul(c: BoxConstraints, factor: f64) -> BoxConstraints {
+    BoxConstraints { min_width: c.min_width * factor, max_width: c.max_width * factor, min_height: c.min_height * factor, max_height: c.max_height * factor }
+}
+
+pub fn BoxConstraints.div(c: BoxConstraints, factor: f64) -> BoxConstraints {
+    BoxConstraints { min_width: c.min_width / factor, max_width: c.max_width / factor, min_height: c.min_height / factor, max_height: c.max_height / factor }
+}
+
+pub fn BoxConstraints.truncating_div(c: BoxConstraints, factor: f64) -> BoxConstraints {
+    BoxConstraints {
+        min_width: dart_truncating_div(c.min_width, factor),
+        max_width: dart_truncating_div(c.max_width, factor),
+        min_height: dart_truncating_div(c.min_height, factor),
+        max_height: dart_truncating_div(c.max_height, factor),
+    }
+}
+
+pub fn BoxConstraints.rem(c: BoxConstraints, value: f64) -> BoxConstraints {
+    BoxConstraints {
+        min_width: dart_rem(c.min_width, value),
+        max_width: dart_rem(c.max_width, value),
+        min_height: dart_rem(c.min_height, value),
+        max_height: dart_rem(c.max_height, value),
+    }
+}
+
+// Comparison-only finiteness test (false for NaN and +/-infinity) so the check stays
+// provably total for use in a `requires` contract.
+priv fn is_finite_bound(x: f64) -> bool {
+    x > std.f64.NEG_INFINITY && x < std.f64.INFINITY
+}
+
+priv fn lerp_compatible(a: f64, b: f64) -> bool {
+    (is_finite_bound(a) && is_finite_bound(b)) || (a == std.f64.INFINITY && b == std.f64.INFINITY)
+}
+
+/// Whether `BoxConstraints.lerp(a, b, t)` is allowed: on every bound, both sides are finite
+/// or both are `+infinity` (Flutter asserts "Cannot interpolate between finite constraints
+/// and unbounded constraints.").
+pub fn BoxConstraints.can_lerp(a: BoxConstraints, b: BoxConstraints) -> bool {
+    lerp_compatible(a.min_width, b.min_width) && lerp_compatible(a.max_width, b.max_width) && lerp_compatible(a.min_height, b.min_height) && lerp_compatible(a.max_height, b.max_height)
+}
+
+priv fn lerp_bound(a: f64, b: f64, t: f64) -> f64 {
+    if a.is_finite() { lerp_double(a, b, t) } else { std.f64.INFINITY }
+}
+
+/// `BoxConstraints.lerp(a, b, t)` for non-null endpoints. Infinite bounds stay infinite.
+/// Requires `can_lerp(a, b)` (Flutter's debug assert; enforced as a contract in Pulse).
+pub fn BoxConstraints.lerp(a: BoxConstraints, b: BoxConstraints, t: f64) -> BoxConstraints requires BoxConstraints.can_lerp(a, b) {
+    if a == b {
+        return a
+    }
+    BoxConstraints {
+        min_width: lerp_bound(a.min_width, b.min_width, t),
+        max_width: lerp_bound(a.max_width, b.max_width, t),
+        min_height: lerp_bound(a.min_height, b.min_height, t),
+        max_height: lerp_bound(a.max_height, b.max_height, t),
+    }
+}
+
+/// Nullable `BoxConstraints.lerp`: a missing endpoint scales the other toward zero.
+pub fn BoxConstraints.lerp_optional(a: Option<BoxConstraints>, b: Option<BoxConstraints>, t: f64) -> Option<BoxConstraints> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.None, .Some(y)) => .Some(y.mul(t)),
+        (.Some(x), .None) => .Some(x.mul(1.0 - t)),
+        (.Some(x), .Some(y)) => .Some(BoxConstraints.lerp(x, y, t)),
+    }
+}

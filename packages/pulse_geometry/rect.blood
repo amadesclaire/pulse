@@ -1,0 +1,199 @@
+namespace pulse_geometry
+
+// Port of `Rect` from engine/src/flutter/lib/ui/geometry.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// An immutable axis-aligned rectangle given by its edges (`dart:ui` `Rect`).
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub left: f64
+    pub top: f64
+    pub right: f64
+    pub bottom: f64
+}
+
+/// `Rect.zero`.
+pub const RECT_ZERO: Rect = Rect { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+/// `Rect.largest`: +/-1e9 on every side (matches the engine's kGiantRect).
+pub const RECT_LARGEST: Rect = Rect { left: -1.0e9, top: -1.0e9, right: 1.0e9, bottom: 1.0e9 }
+
+pub fn Rect.from_ltrb(left: f64, top: f64, right: f64, bottom: f64) -> Rect {
+    Rect { left, top, right, bottom }
+}
+
+pub fn Rect.from_ltwh(left: f64, top: f64, width: f64, height: f64) -> Rect {
+    Rect { left, top, right: left + width, bottom: top + height }
+}
+
+/// Smallest rect containing both points (NaN components propagate, as with `math.min`).
+pub fn Rect.from_points(a: Offset, b: Offset) -> Rect {
+    Rect {
+        left: dart_min(a.dx, b.dx),
+        top: dart_min(a.dy, b.dy),
+        right: dart_max(a.dx, b.dx),
+        bottom: dart_max(a.dy, b.dy),
+    }
+}
+
+pub fn Rect.from_center(center: Offset, width: f64, height: f64) -> Rect {
+    Rect {
+        left: center.dx - width / 2.0,
+        top: center.dy - height / 2.0,
+        right: center.dx + width / 2.0,
+        bottom: center.dy + height / 2.0,
+    }
+}
+
+/// Bounding square of the circle (`Rect.fromCircle`).
+pub fn Rect.from_circle(center: Offset, radius: f64) -> Rect {
+    Rect.from_center(center, radius * 2.0, radius * 2.0)
+}
+
+pub fn Rect.width(r: Rect) -> f64 {
+    r.right - r.left
+}
+
+pub fn Rect.height(r: Rect) -> f64 {
+    r.bottom - r.top
+}
+
+pub fn Rect.size(r: Rect) -> Size {
+    Size { width: r.width(), height: r.height() }
+}
+
+/// `Rect.hasNaN`.
+pub fn Rect.is_nan(r: Rect) -> bool {
+    r.left.is_nan() || r.top.is_nan() || r.right.is_nan() || r.bottom.is_nan()
+}
+
+/// True when any edge is `+infinity`.
+pub fn Rect.is_infinite(r: Rect) -> bool {
+    r.left >= std.f64.INFINITY || r.top >= std.f64.INFINITY || r.right >= std.f64.INFINITY || r.bottom >= std.f64.INFINITY
+}
+
+pub fn Rect.is_finite(r: Rect) -> bool {
+    r.left.is_finite() && r.top.is_finite() && r.right.is_finite() && r.bottom.is_finite()
+}
+
+/// `left >= right || top >= bottom` (negative rects are empty; NaN rects are not).
+pub fn Rect.is_empty(r: Rect) -> bool {
+    r.left >= r.right || r.top >= r.bottom
+}
+
+pub fn Rect.shift(r: Rect, offset: Offset) -> Rect {
+    Rect { left: r.left + offset.dx, top: r.top + offset.dy, right: r.right + offset.dx, bottom: r.bottom + offset.dy }
+}
+
+pub fn Rect.translate(r: Rect, translate_x: f64, translate_y: f64) -> Rect {
+    Rect { left: r.left + translate_x, top: r.top + translate_y, right: r.right + translate_x, bottom: r.bottom + translate_y }
+}
+
+pub fn Rect.inflate(r: Rect, delta: f64) -> Rect {
+    Rect { left: r.left - delta, top: r.top - delta, right: r.right + delta, bottom: r.bottom + delta }
+}
+
+pub fn Rect.deflate(r: Rect, delta: f64) -> Rect {
+    r.inflate(-delta)
+}
+
+/// Edge-wise intersection; disjoint inputs yield a negative (empty) rect, as in Flutter.
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    Rect {
+        left: dart_max(a.left, b.left),
+        top: dart_max(a.top, b.top),
+        right: dart_min(a.right, b.right),
+        bottom: dart_min(a.bottom, b.bottom),
+    }
+}
+
+pub fn Rect.expand_to_include(a: Rect, b: Rect) -> Rect {
+    Rect {
+        left: dart_min(a.left, b.left),
+        top: dart_min(a.top, b.top),
+        right: dart_max(a.right, b.right),
+        bottom: dart_max(a.bottom, b.bottom),
+    }
+}
+
+/// True when the open interiors intersect (shared edges do not overlap).
+pub fn Rect.overlaps(a: Rect, b: Rect) -> bool {
+    if a.right <= b.left || b.right <= a.left {
+        return false
+    }
+    if a.bottom <= b.top || b.bottom <= a.top {
+        return false
+    }
+    true
+}
+
+pub fn Rect.shortest_side(r: Rect) -> f64 {
+    dart_min(std.f64.abs(r.width()), std.f64.abs(r.height()))
+}
+
+pub fn Rect.longest_side(r: Rect) -> f64 {
+    dart_max(std.f64.abs(r.width()), std.f64.abs(r.height()))
+}
+
+pub fn Rect.top_left(r: Rect) -> Offset {
+    Offset { dx: r.left, dy: r.top }
+}
+
+pub fn Rect.top_center(r: Rect) -> Offset {
+    Offset { dx: r.left + r.width() / 2.0, dy: r.top }
+}
+
+pub fn Rect.top_right(r: Rect) -> Offset {
+    Offset { dx: r.right, dy: r.top }
+}
+
+pub fn Rect.center_left(r: Rect) -> Offset {
+    Offset { dx: r.left, dy: r.top + r.height() / 2.0 }
+}
+
+pub fn Rect.center(r: Rect) -> Offset {
+    Offset { dx: r.left + r.width() / 2.0, dy: r.top + r.height() / 2.0 }
+}
+
+pub fn Rect.center_right(r: Rect) -> Offset {
+    Offset { dx: r.right, dy: r.top + r.height() / 2.0 }
+}
+
+pub fn Rect.bottom_left(r: Rect) -> Offset {
+    Offset { dx: r.left, dy: r.bottom }
+}
+
+pub fn Rect.bottom_center(r: Rect) -> Offset {
+    Offset { dx: r.left + r.width() / 2.0, dy: r.bottom }
+}
+
+pub fn Rect.bottom_right(r: Rect) -> Offset {
+    Offset { dx: r.right, dy: r.bottom }
+}
+
+/// Half-open containment: left/top edges inside, right/bottom edges outside.
+pub fn Rect.contains(r: Rect, offset: Offset) -> bool {
+    offset.dx >= r.left && offset.dx < r.right && offset.dy >= r.top && offset.dy < r.bottom
+}
+
+/// `Rect.lerp(a, b, t)` for non-null endpoints (uses `_lerpDouble`).
+pub fn Rect.lerp(a: Rect, b: Rect, t: f64) -> Rect {
+    Rect {
+        left: lerp_double_unchecked(a.left, b.left, t),
+        top: lerp_double_unchecked(a.top, b.top, t),
+        right: lerp_double_unchecked(a.right, b.right, t),
+        bottom: lerp_double_unchecked(a.bottom, b.bottom, t),
+    }
+}
+
+/// Nullable `Rect.lerp`.
+pub fn Rect.lerp_optional(a: Option<Rect>, b: Option<Rect>, t: f64) -> Option<Rect> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => {
+            let k = 1.0 - t
+            .Some(Rect { left: x.left * k, top: x.top * k, right: x.right * k, bottom: x.bottom * k })
+        },
+        (.None, .Some(y)) => .Some(Rect { left: y.left * t, top: y.top * t, right: y.right * t, bottom: y.bottom * t }),
+        (.Some(x), .Some(y)) => .Some(Rect.lerp(x, y, t)),
+    }
+}

@@ -1,0 +1,77 @@
+namespace pulse_geometry
+
+// Numeric helpers reproducing Dart / dart:ui double semantics used by Flutter geometry.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause):
+//   engine/src/flutter/lib/ui/lerp.dart  (lerpDouble, _lerpDouble)
+//   engine/src/flutter/lib/ui/math.dart  (clampDouble)
+//   dart:math min / max, dart:core double.% and double.~/
+
+/// Port of `ui.lerpDouble` (non-null form): returns `a` when `a == b` or both are NaN,
+/// otherwise `a * (1 - t) + b * t`. Flutter's debug-only finiteness asserts are not enforced.
+pub fn lerp_double(a: f64, b: f64, t: f64) -> f64 {
+    if a == b || (a.is_nan() && b.is_nan()) {
+        return a
+    }
+    a * (1.0 - t) + b * t
+}
+
+/// Port of dart:ui's private `_lerpDouble`: `a * (1 - t) + b * t` with no equality
+/// shortcut, so `lerp(inf, inf, 1.0)` is NaN exactly as in Flutter's Offset/Size/Rect lerps.
+pub fn lerp_double_unchecked(a: f64, b: f64, t: f64) -> f64 {
+    a * (1.0 - t) + b * t
+}
+
+/// Port of `ui.clampDouble`: `min` when `x < min`, `max` when `x > max`, `max` when `x` is
+/// NaN, else `x`. Flutter's debug-only `min <= max` assert is not enforced (release behavior).
+pub fn clamp_double(x: f64, min: f64, max: f64) -> f64 {
+    if x < min {
+        return min
+    }
+    if x > max {
+        return max
+    }
+    if x.is_nan() {
+        return max
+    }
+    x
+}
+
+/// `dart:math` `min` for doubles: NaN if either operand is NaN; `min(0.0, -0.0)` is `-0.0`.
+pub fn dart_min(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return std.f64.NAN
+    }
+    if a < b {
+        a
+    } else if b < a {
+        b
+    } else {
+        std.f64.from_bits(a.to_bits() | b.to_bits())
+    }
+}
+
+/// `dart:math` `max` for doubles: NaN if either operand is NaN; `max(0.0, -0.0)` is `0.0`.
+pub fn dart_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() {
+        return std.f64.NAN
+    }
+    if a > b {
+        a
+    } else if b > a {
+        b
+    } else {
+        std.f64.from_bits(a.to_bits() & b.to_bits())
+    }
+}
+
+/// Dart `double % double`: Euclidean modulo, always in `[0, |b|)` for finite operands.
+pub fn dart_rem(a: f64, b: f64) -> f64 {
+    std.f64.rem_euclid(a, b)
+}
+
+/// Dart `(a ~/ b).toDouble()`: truncated quotient. Dart throws `UnsupportedError` when the
+/// quotient is infinite or NaN; Pulse returns the non-finite value instead (documented deviation).
+pub fn dart_truncating_div(a: f64, b: f64) -> f64 {
+    std.f64.trunc(a / b)
+}

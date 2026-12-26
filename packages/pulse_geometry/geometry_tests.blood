@@ -1,0 +1,1027 @@
+namespace pulse_geometry
+
+// Behavioral tests for pulse_geometry.
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/testing/dart/geometry_test.dart
+//   packages/flutter/test/painting/edge_insets_test.dart
+//   packages/flutter/test/painting/alignment_test.dart
+//   packages/flutter/test/rendering/box_constraints_test.dart
+// Each test names its upstream source test. Tests marked "Pulse edge case" pin
+// behavior derived directly from the upstream implementation (geometry.dart,
+// edge_insets.dart, alignment.dart, box.dart, lerp.dart, math.dart) where
+// upstream has no dedicated test.
+
+priv fn close_to(actual: f64, expected: f64, epsilon: f64) -> bool {
+    let d = actual - expected
+    let a = if d < 0.0 { -d } else { d }
+    a <= epsilon
+}
+
+priv fn is_neg_zero(x: f64) -> bool {
+    x == 0.0 && (1.0 / x) < 0.0
+}
+
+// ---------------------------------------------------------------------------
+// Numeric helpers (dart:ui lerp.dart / math.dart, dart:math min/max)
+// ---------------------------------------------------------------------------
+
+test "helpers: lerp_double matches ui.lerpDouble" {
+    assert lerp_double(0.0, 10.0, 0.25) == 2.5
+    // a == b shortcut returns a even for infinities (no inf * 0 NaN).
+    assert lerp_double(std.f64.INFINITY, std.f64.INFINITY, 1.0) == std.f64.INFINITY
+    // NaN == NaN shortcut returns NaN.
+    assert lerp_double(std.f64.NAN, std.f64.NAN, 0.5).is_nan()
+    // Extrapolation is allowed.
+    assert lerp_double(0.0, 10.0, 2.0) == 20.0
+}
+
+test "helpers: clamp_double matches ui.clampDouble" {
+    assert clamp_double(5.0, 0.0, 10.0) == 5.0
+    assert clamp_double(-1.0, 0.0, 10.0) == 0.0
+    assert clamp_double(11.0, 0.0, 10.0) == 10.0
+    // NaN input clamps to max (math.dart:21).
+    assert clamp_double(std.f64.NAN, 0.0, 10.0) == 10.0
+    assert clamp_double(std.f64.INFINITY, 0.0, std.f64.INFINITY) == std.f64.INFINITY
+}
+
+test "helpers: dart_min/dart_max propagate NaN and order signed zeros" {
+    assert dart_min(1.0, 2.0) == 1.0
+    assert dart_max(1.0, 2.0) == 2.0
+    assert dart_min(1.0, std.f64.NAN).is_nan()
+    assert dart_max(std.f64.NAN, 1.0).is_nan()
+    assert is_neg_zero(dart_min(0.0, -0.0))
+    assert !is_neg_zero(dart_max(-0.0, 0.0))
+}
+
+// ---------------------------------------------------------------------------
+// Offset
+// ---------------------------------------------------------------------------
+
+test "Offset: OffsetBase comparisons (geometry_test OffsetBase.>= <= > <)" {
+    let z = OFFSET_ZERO
+    assert z.ge(Offset.new(0.0, -1.0))
+    assert z.ge(Offset.new(-1.0, 0.0))
+    assert z.ge(Offset.new(-1.0, -1.0))
+    assert z.ge(Offset.new(0.0, 0.0))
+    assert !z.ge(Offset.new(0.0, std.f64.NAN))
+    assert !z.ge(Offset.new(std.f64.NAN, 0.0))
+    assert !z.ge(Offset.new(10.0, -10.0))
+
+    assert z.le(Offset.new(0.0, 1.0))
+    assert z.le(Offset.new(1.0, 0.0))
+    assert z.le(Offset.new(0.0, 0.0))
+    assert !z.le(Offset.new(0.0, std.f64.NAN))
+    assert !z.le(Offset.new(std.f64.NAN, 0.0))
+    assert !z.le(Offset.new(10.0, -10.0))
+
+    assert z.gt(Offset.new(-1.0, -1.0))
+    assert !z.gt(Offset.new(0.0, -1.0))
+    assert !z.gt(Offset.new(-1.0, 0.0))
+    assert !z.gt(Offset.new(std.f64.NAN, -1.0))
+
+    assert z.lt(Offset.new(1.0, 1.0))
+    assert !z.lt(Offset.new(0.0, 1.0))
+    assert !z.lt(Offset.new(1.0, 0.0))
+    assert !z.lt(Offset.new(std.f64.NAN, 1.0))
+}
+
+test "Offset: equality (geometry_test OffsetBase.==)" {
+    assert Offset.new(0.0, 0.0) == Offset.new(0.0, 0.0)
+    assert Offset.new(0.0, 0.0) != Offset.new(1.0, 0.0)
+    assert Offset.new(0.0, 0.0) != Offset.new(0.0, 1.0)
+    // Pulse edge case: NaN never equals itself (Dart double ==).
+    let n = Offset.new(std.f64.NAN, 0.0)
+    assert n != n
+}
+
+test "Offset: direction (geometry_test Offset.direction)" {
+    let pi = std.f64.PI
+    assert Offset.new(0.0, 0.0).direction() == 0.0
+    assert Offset.new(0.0, 1.0).direction() == pi / 2.0
+    assert Offset.new(0.0, -1.0).direction() == -pi / 2.0
+    assert Offset.new(1.0, 0.0).direction() == 0.0
+    assert Offset.new(1.0, 1.0).direction() == pi / 4.0
+    assert Offset.new(1.0, -1.0).direction() == -pi / 4.0
+    assert Offset.new(-1.0, 0.0).direction() == pi
+    assert Offset.new(-1.0, 1.0).direction() == pi * 3.0 / 4.0
+    assert Offset.new(-1.0, -1.0).direction() == -pi * 3.0 / 4.0
+}
+
+test "Offset: from_direction (geometry_test Offset.fromDirection)" {
+    let pi = std.f64.PI
+    let inv_sqrt2 = 1.0 / std.f64.sqrt(2.0)
+    assert Offset.from_direction(0.0, 0.0) == Offset.new(0.0, 0.0)
+    assert close_to(Offset.from_direction(pi / 2.0, 1.0).dx, 0.0, 1e-12)
+    assert Offset.from_direction(pi / 2.0, 1.0).dy == 1.0
+    assert close_to(Offset.from_direction(-pi / 2.0, 1.0).dx, 0.0, 1e-12)
+    assert Offset.from_direction(-pi / 2.0, 1.0).dy == -1.0
+    assert Offset.from_direction(0.0, 1.0) == Offset.new(1.0, 0.0)
+    assert close_to(Offset.from_direction(pi / 4.0, 1.0).dx, inv_sqrt2, 1e-12)
+    assert close_to(Offset.from_direction(pi / 4.0, 1.0).dy, inv_sqrt2, 1e-12)
+    assert close_to(Offset.from_direction(-pi / 4.0, 1.0).dx, inv_sqrt2, 1e-12)
+    assert close_to(Offset.from_direction(-pi / 4.0, 1.0).dy, -inv_sqrt2, 1e-12)
+    assert Offset.from_direction(pi, 1.0).dx == -1.0
+    assert close_to(Offset.from_direction(pi, 1.0).dy, 0.0, 1e-12)
+    assert close_to(Offset.from_direction(pi * 3.0 / 4.0, 1.0).dx, -inv_sqrt2, 1e-12)
+    assert close_to(Offset.from_direction(pi * 3.0 / 4.0, 1.0).dy, inv_sqrt2, 1e-12)
+    assert close_to(Offset.from_direction(-pi * 3.0 / 4.0, 1.0).dx, -inv_sqrt2, 1e-12)
+    assert close_to(Offset.from_direction(-pi * 3.0 / 4.0, 1.0).dy, -inv_sqrt2, 1e-12)
+    assert Offset.from_direction(0.0, 2.0) == Offset.new(2.0, 0.0)
+    assert close_to(Offset.from_direction(pi / 6.0, 2.0).dx, std.f64.sqrt(3.0), 1e-12)
+    assert close_to(Offset.from_direction(pi / 6.0, 2.0).dy, 1.0, 1e-12)
+}
+
+test "Offset: distance, arithmetic, finiteness (Pulse edge case, geometry.dart Offset)" {
+    let o = Offset.new(3.0, 4.0)
+    assert o.distance() == 5.0
+    assert o.distance_squared() == 25.0
+    assert o.add(Offset.new(1.0, 2.0)) == Offset.new(4.0, 6.0)
+    assert o.sub(Offset.new(1.0, 2.0)) == Offset.new(2.0, 2.0)
+    assert o.mul(2.0) == Offset.new(6.0, 8.0)
+    assert o.div(2.0) == Offset.new(1.5, 2.0)
+    assert o.neg() == Offset.new(-3.0, -4.0)
+    assert o.scale(2.0, 3.0) == Offset.new(6.0, 12.0)
+    assert o.translate(1.0, -1.0) == Offset.new(4.0, 3.0)
+    assert Offset.new(7.0, -7.0).truncating_div(2.0) == Offset.new(3.0, -3.0)
+    // Dart double % is non-negative for any divisor sign.
+    assert Offset.new(-5.0, 5.0).rem(3.0) == Offset.new(1.0, 2.0)
+    assert o.and_size(Size.new(10.0, 20.0)) == Rect.from_ltwh(3.0, 4.0, 10.0, 20.0)
+
+    assert o.is_finite()
+    assert !o.is_infinite()
+    assert OFFSET_INFINITE.is_infinite()
+    assert !OFFSET_INFINITE.is_finite()
+    // isInfinite only checks +infinity (>= double.infinity).
+    assert !Offset.new(std.f64.NEG_INFINITY, 0.0).is_infinite()
+    assert !Offset.new(std.f64.NEG_INFINITY, 0.0).is_finite()
+    assert !Offset.new(std.f64.NAN, 0.0).is_finite()
+    assert !Offset.new(std.f64.NAN, 0.0).is_infinite()
+}
+
+test "Offset: lerp (geometry_test infinity lerp)" {
+    let r = Offset.lerp(OFFSET_INFINITE, Offset.new(4.0, 4.0), 0.5)
+    assert r.dx == std.f64.INFINITY
+    assert r.dy == std.f64.INFINITY
+    assert Offset.lerp(Offset.new(0.0, 10.0), Offset.new(10.0, 0.0), 0.25) == Offset.new(2.5, 7.5)
+    // Pulse edge case: _lerpDouble has no a == b shortcut, so inf * (1 - 1) = NaN.
+    let n = Offset.lerp(OFFSET_INFINITE, OFFSET_INFINITE, 1.0)
+    assert n.dx.is_nan() && n.dy.is_nan()
+    // Nullable lerp semantics.
+    assert Offset.lerp_optional(.None, .None, 0.5).is_none()
+    assert (Offset.lerp_optional(.Some(Offset.new(4.0, 8.0)), .None, 0.25) ?? OFFSET_ZERO) == Offset.new(3.0, 6.0)
+    assert (Offset.lerp_optional(.None, .Some(Offset.new(4.0, 8.0)), 0.25) ?? OFFSET_ZERO) == Offset.new(1.0, 2.0)
+}
+
+// ---------------------------------------------------------------------------
+// Size
+// ---------------------------------------------------------------------------
+
+test "Size: created from doubles (geometry_test Size created from doubles)" {
+    let s = Size.new(5.0, 7.0)
+    assert s.width == 5.0
+    assert s.height == 7.0
+    assert s.shortest_side() == 5.0
+    assert s.longest_side() == 7.0
+    assert Size.new(-9.0, 2.0).shortest_side() == 2.0
+    assert Size.new(-9.0, 2.0).longest_side() == 9.0
+}
+
+test "Size: aspect_ratio (geometry_test Size.aspectRatio)" {
+    assert Size.new(0.0, 0.0).aspect_ratio() == 0.0
+    assert Size.new(-0.0, 0.0).aspect_ratio() == 0.0
+    assert Size.new(0.0, -0.0).aspect_ratio() == 0.0
+    assert Size.new(-0.0, -0.0).aspect_ratio() == 0.0
+    assert Size.new(0.0, 1.0).aspect_ratio() == 0.0
+    assert is_neg_zero(Size.new(0.0, -1.0).aspect_ratio())
+    assert Size.new(1.0, 0.0).aspect_ratio() == std.f64.INFINITY
+    assert Size.new(1.0, 1.0).aspect_ratio() == 1.0
+    assert Size.new(1.0, -1.0).aspect_ratio() == -1.0
+    assert Size.new(-1.0, 0.0).aspect_ratio() == std.f64.NEG_INFINITY
+    assert Size.new(-1.0, 1.0).aspect_ratio() == -1.0
+    assert Size.new(-1.0, -1.0).aspect_ratio() == 1.0
+    assert Size.new(3.0, 4.0).aspect_ratio() == 3.0 / 4.0
+}
+
+test "Size: constructors, emptiness and finiteness (Pulse edge case, geometry.dart Size)" {
+    assert Size.square(3.0) == Size.new(3.0, 3.0)
+    assert Size.from_width(3.0) == Size.new(3.0, std.f64.INFINITY)
+    assert Size.from_height(3.0) == Size.new(std.f64.INFINITY, 3.0)
+    assert Size.from_radius(3.0) == Size.new(6.0, 6.0)
+    assert SIZE_ZERO.is_empty()
+    assert Size.new(1.0, 0.0).is_empty()
+    assert Size.new(-1.0, 5.0).is_empty()
+    assert !Size.new(1.0, 1.0).is_empty()
+    // NaN comparisons are false, so a NaN size is not empty (matches Dart).
+    assert !Size.new(std.f64.NAN, 1.0).is_empty()
+    assert SIZE_INFINITE.is_infinite()
+    assert !SIZE_INFINITE.is_finite()
+    assert Size.from_width(1.0).is_infinite()
+    assert Size.new(1.0, 2.0).flipped() == Size.new(2.0, 1.0)
+    assert Size.new(1.0, 2.0).mul(2.0) == Size.new(2.0, 4.0)
+    assert Size.new(1.0, 2.0).div(2.0) == Size.new(0.5, 1.0)
+    assert Size.new(1.0, 2.0).add_offset(Offset.new(1.0, 1.0)) == Size.new(2.0, 3.0)
+    assert Size.new(5.0, 7.0).sub_size(Size.new(1.0, 2.0)) == Offset.new(4.0, 5.0)
+    assert Size.new(5.0, 7.0).sub_offset(Offset.new(1.0, 2.0)) == Size.new(4.0, 5.0)
+}
+
+test "Size: contains is half-open (Pulse edge case, geometry.dart Size.contains)" {
+    let s = Size.new(10.0, 20.0)
+    assert s.contains(Offset.new(0.0, 0.0))
+    assert s.contains(Offset.new(9.999, 19.999))
+    assert !s.contains(Offset.new(10.0, 5.0))
+    assert !s.contains(Offset.new(5.0, 20.0))
+    assert !s.contains(Offset.new(-0.001, 5.0))
+    assert !s.contains(Offset.new(std.f64.NAN, 5.0))
+    assert !Size.new(-10.0, 10.0).contains(Offset.new(-5.0, 5.0))
+}
+
+test "Size: anchor points (Pulse edge case, geometry.dart Size.topLeft..bottomRight)" {
+    let s = Size.new(10.0, 20.0)
+    let o = Offset.new(1.0, 2.0)
+    assert s.top_left(o) == Offset.new(1.0, 2.0)
+    assert s.top_center(o) == Offset.new(6.0, 2.0)
+    assert s.top_right(o) == Offset.new(11.0, 2.0)
+    assert s.center_left(o) == Offset.new(1.0, 12.0)
+    assert s.center(o) == Offset.new(6.0, 12.0)
+    assert s.center_right(o) == Offset.new(11.0, 12.0)
+    assert s.bottom_left(o) == Offset.new(1.0, 22.0)
+    assert s.bottom_center(o) == Offset.new(6.0, 22.0)
+    assert s.bottom_right(o) == Offset.new(11.0, 22.0)
+}
+
+test "Size: lerp (Pulse edge case, geometry.dart Size.lerp)" {
+    assert Size.lerp(Size.new(0.0, 10.0), Size.new(10.0, 20.0), 0.5) == Size.new(5.0, 15.0)
+    let n = Size.lerp(SIZE_INFINITE, SIZE_INFINITE, 1.0)
+    assert n.width.is_nan()
+    assert (Size.lerp_optional(.Some(Size.new(4.0, 8.0)), .None, 0.25) ?? SIZE_ZERO) == Size.new(3.0, 6.0)
+    assert (Size.lerp_optional(.None, .Some(Size.new(4.0, 8.0)), 0.25) ?? SIZE_ZERO) == Size.new(1.0, 2.0)
+    assert Size.lerp_optional(.None, .None, 0.25).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// Rect
+// ---------------------------------------------------------------------------
+
+test "Rect: accessors (geometry_test Rect accessors)" {
+    let r = Rect.from_ltrb(1.0, 3.0, 5.0, 7.0)
+    assert r.left == 1.0
+    assert r.top == 3.0
+    assert r.right == 5.0
+    assert r.bottom == 7.0
+}
+
+test "Rect: from_center (geometry_test Rect.fromCenter)" {
+    let r = Rect.from_center(Offset.new(1.0, 3.0), 5.0, 7.0)
+    assert r.left == -1.5
+    assert r.top == -0.5
+    assert r.right == 3.5
+    assert r.bottom == 6.5
+    let z = Rect.from_center(Offset.new(0.0, 0.0), 0.0, 0.0)
+    assert z == RECT_ZERO
+    let nx = Rect.from_center(Offset.new(std.f64.NAN, 0.0), 0.0, 0.0)
+    assert nx.left.is_nan()
+    assert nx.top == 0.0
+    assert nx.right.is_nan()
+    assert nx.bottom == 0.0
+    let ny = Rect.from_center(Offset.new(0.0, std.f64.NAN), 0.0, 0.0)
+    assert ny.left == 0.0
+    assert ny.top.is_nan()
+    assert ny.right == 0.0
+    assert ny.bottom.is_nan()
+    assert ny.is_nan()
+    assert !r.is_nan()
+}
+
+test "Rect: created by width and height (geometry_test Rect created by width and height)" {
+    let r = Rect.from_ltwh(1.0, 3.0, 5.0, 7.0)
+    assert r.left == 1.0
+    assert r.top == 3.0
+    assert r.right == 6.0
+    assert r.bottom == 10.0
+    assert r.shortest_side() == 5.0
+    assert r.longest_side() == 7.0
+    assert r.width() == 5.0
+    assert r.height() == 7.0
+    assert r.size() == Size.new(5.0, 7.0)
+}
+
+test "Rect: intersection (geometry_test Rect intersection)" {
+    let r1 = Rect.from_ltrb(0.0, 0.0, 100.0, 100.0)
+    let r2 = Rect.from_ltrb(50.0, 50.0, 200.0, 200.0)
+    let r3 = r1.intersect(r2)
+    assert r3 == Rect.from_ltrb(50.0, 50.0, 100.0, 100.0)
+    assert r2.intersect(r1) == r3
+    // Pulse edge case: disjoint rects produce a negative (empty) rect, not zero.
+    let d = Rect.from_ltrb(0.0, 0.0, 10.0, 10.0).intersect(Rect.from_ltrb(20.0, 20.0, 30.0, 30.0))
+    assert d == Rect.from_ltrb(20.0, 20.0, 10.0, 10.0)
+    assert d.is_empty()
+    assert d.width() == -10.0
+}
+
+test "Rect: expand_to_include (geometry_test overlapping and crossing rects)" {
+    let r1 = Rect.from_ltrb(0.0, 0.0, 100.0, 100.0)
+    let r2 = Rect.from_ltrb(50.0, 50.0, 200.0, 200.0)
+    assert r1.expand_to_include(r2) == Rect.from_ltrb(0.0, 0.0, 200.0, 200.0)
+    assert r2.expand_to_include(r1) == Rect.from_ltrb(0.0, 0.0, 200.0, 200.0)
+    let c1 = Rect.from_ltrb(50.0, 0.0, 50.0, 200.0)
+    let c2 = Rect.from_ltrb(0.0, 50.0, 200.0, 50.0)
+    assert c1.expand_to_include(c2) == Rect.from_ltrb(0.0, 0.0, 200.0, 200.0)
+    assert c2.expand_to_include(c1) == Rect.from_ltrb(0.0, 0.0, 200.0, 200.0)
+}
+
+test "Rect: from_points, from_circle, transforms (Pulse edge case, geometry.dart Rect)" {
+    assert Rect.from_points(Offset.new(5.0, 1.0), Offset.new(1.0, 5.0)) == Rect.from_ltrb(1.0, 1.0, 5.0, 5.0)
+    // math.min/max propagate NaN.
+    assert Rect.from_points(Offset.new(std.f64.NAN, 1.0), Offset.new(1.0, 5.0)).left.is_nan()
+    assert Rect.from_circle(Offset.new(10.0, 10.0), 5.0) == Rect.from_ltrb(5.0, 5.0, 15.0, 15.0)
+    let r = Rect.from_ltrb(1.0, 2.0, 3.0, 4.0)
+    assert r.shift(Offset.new(1.0, 1.0)) == Rect.from_ltrb(2.0, 3.0, 4.0, 5.0)
+    assert r.translate(-1.0, 2.0) == Rect.from_ltrb(0.0, 4.0, 2.0, 6.0)
+    assert r.inflate(1.0) == Rect.from_ltrb(0.0, 1.0, 4.0, 5.0)
+    assert r.deflate(1.0) == Rect.from_ltrb(2.0, 3.0, 2.0, 3.0)
+    assert r.deflate(1.0).is_empty()
+    assert r.top_left() == Offset.new(1.0, 2.0)
+    assert r.top_center() == Offset.new(2.0, 2.0)
+    assert r.top_right() == Offset.new(3.0, 2.0)
+    assert r.center_left() == Offset.new(1.0, 3.0)
+    assert r.center() == Offset.new(2.0, 3.0)
+    assert r.center_right() == Offset.new(3.0, 3.0)
+    assert r.bottom_left() == Offset.new(1.0, 4.0)
+    assert r.bottom_center() == Offset.new(2.0, 4.0)
+    assert r.bottom_right() == Offset.new(3.0, 4.0)
+    assert RECT_LARGEST == Rect.from_ltrb(-1.0e9, -1.0e9, 1.0e9, 1.0e9)
+}
+
+test "Rect: negative, infinite, NaN rects (Pulse edge case, geometry.dart Rect)" {
+    let neg = Rect.from_ltrb(10.0, 10.0, 0.0, 0.0)
+    assert neg.is_empty()
+    assert neg.width() == -10.0
+    assert neg.shortest_side() == 10.0
+    assert !neg.contains(Offset.new(5.0, 5.0))
+    assert RECT_ZERO.is_empty()
+    let inf = Rect.from_ltrb(0.0, 0.0, std.f64.INFINITY, 10.0)
+    assert inf.is_infinite()
+    assert !inf.is_finite()
+    assert inf.contains(Offset.new(1.0e300, 5.0))
+    let neg_inf = Rect.from_ltrb(std.f64.NEG_INFINITY, 0.0, 0.0, 10.0)
+    assert !neg_inf.is_infinite()
+    assert !neg_inf.is_finite()
+    let nan = Rect.from_ltrb(std.f64.NAN, 0.0, 10.0, 10.0)
+    assert nan.is_nan()
+    assert !nan.is_finite()
+    assert !nan.is_empty()
+    assert nan != nan
+    assert !nan.contains(Offset.new(5.0, 5.0))
+}
+
+test "Rect: contains and overlaps are half-open (Pulse edge case, geometry.dart Rect)" {
+    let r = Rect.from_ltrb(0.0, 0.0, 10.0, 10.0)
+    assert r.contains(Offset.new(0.0, 0.0))
+    assert !r.contains(Offset.new(10.0, 5.0))
+    assert !r.contains(Offset.new(5.0, 10.0))
+    assert r.contains(Offset.new(9.99, 9.99))
+    assert r.overlaps(Rect.from_ltrb(5.0, 5.0, 15.0, 15.0))
+    assert !r.overlaps(Rect.from_ltrb(10.0, 0.0, 20.0, 10.0))
+    assert !r.overlaps(Rect.from_ltrb(0.0, 10.0, 10.0, 20.0))
+    assert !r.overlaps(Rect.from_ltrb(-10.0, 0.0, 0.0, 10.0))
+    assert r.overlaps(Rect.from_ltrb(2.0, 2.0, 3.0, 3.0))
+}
+
+test "Rect: lerp (Pulse edge case, geometry.dart Rect.lerp)" {
+    let a = Rect.from_ltrb(0.0, 0.0, 10.0, 10.0)
+    let b = Rect.from_ltrb(10.0, 10.0, 30.0, 50.0)
+    assert Rect.lerp(a, b, 0.5) == Rect.from_ltrb(5.0, 5.0, 20.0, 30.0)
+    assert Rect.lerp(a, b, 0.0) == a
+    assert Rect.lerp(a, b, 1.0) == b
+    assert (Rect.lerp_optional(.Some(b), .None, 0.5) ?? RECT_ZERO) == Rect.from_ltrb(5.0, 5.0, 15.0, 25.0)
+    assert (Rect.lerp_optional(.None, .Some(b), 0.5) ?? RECT_ZERO) == Rect.from_ltrb(5.0, 5.0, 15.0, 25.0)
+    assert Rect.lerp_optional(.None, .None, 0.5).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// Radius
+// ---------------------------------------------------------------------------
+
+test "Radius: clamp (geometry_test Radius.clamp() operates as expected)" {
+    let rmin = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.circular(-100.0).clamp(.Some(RADIUS_ZERO), .None))
+    assert rmin.left == 1.0 && rmin.top == 3.0 && rmin.right == 5.0 && rmin.bottom == 7.0
+    assert rmin.tr == Radius.circular(0.0)
+    assert rmin.bl == Radius.circular(0.0)
+
+    let rmax = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.circular(100.0).clamp(.None, .Some(Radius.circular(10.0))))
+    assert rmax.tr == Radius.circular(10.0)
+    assert rmax.bl == Radius.circular(10.0)
+
+    let rmix = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.elliptical(-100.0, 100.0).clamp(.Some(RADIUS_ZERO), .Some(Radius.circular(10.0))))
+    assert rmix.tr == Radius.elliptical(0.0, 10.0)
+    assert rmix.bl == Radius.elliptical(0.0, 10.0)
+
+    let rmix1 = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.elliptical(100.0, -100.0).clamp(.Some(RADIUS_ZERO), .Some(Radius.circular(10.0))))
+    assert rmix1.tr == Radius.elliptical(10.0, 0.0)
+    assert rmix1.bl == Radius.elliptical(10.0, 0.0)
+}
+
+test "Radius: clamp_values (geometry_test Radius.clampValues() operates as expected)" {
+    let rmin = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.circular(-100.0).clamp_values(.Some(0.0), .Some(0.0), .None, .None))
+    assert rmin.tr == Radius.circular(0.0)
+    assert rmin.bl == Radius.circular(0.0)
+    let rmax = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.circular(100.0).clamp_values(.None, .None, .Some(10.0), .Some(20.0)))
+    assert rmax.tr == Radius.elliptical(10.0, 20.0)
+    assert rmax.bl == Radius.elliptical(10.0, 20.0)
+    let rmix = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.elliptical(-100.0, 100.0).clamp_values(.Some(5.0), .Some(6.0), .Some(10.0), .Some(20.0)))
+    assert rmix.tr == Radius.elliptical(5.0, 20.0)
+    assert rmix.bl == Radius.elliptical(5.0, 20.0)
+    let rmix2 = RRect.from_ltrbr(1.0, 3.0, 5.0, 7.0, Radius.elliptical(100.0, -100.0).clamp_values(.Some(5.0), .Some(6.0), .Some(10.0), .Some(20.0)))
+    assert rmix2.tr == Radius.elliptical(10.0, 6.0)
+    assert rmix2.bl == Radius.elliptical(10.0, 6.0)
+}
+
+test "Radius: arithmetic and lerp (Pulse edge case, geometry.dart Radius)" {
+    let r = Radius.elliptical(2.0, 4.0)
+    assert r.neg() == Radius.elliptical(-2.0, -4.0)
+    assert r.add(Radius.circular(1.0)) == Radius.elliptical(3.0, 5.0)
+    assert r.sub(Radius.circular(1.0)) == Radius.elliptical(1.0, 3.0)
+    assert r.mul(2.0) == Radius.elliptical(4.0, 8.0)
+    assert r.div(2.0) == Radius.elliptical(1.0, 2.0)
+    assert RADIUS_ZERO == Radius.circular(0.0)
+    assert Radius.lerp(RADIUS_ZERO, r, 0.5) == Radius.elliptical(1.0, 2.0)
+    assert (Radius.lerp_optional(.Some(r), .None, 0.25) ?? RADIUS_ZERO) == Radius.elliptical(1.5, 3.0)
+    assert (Radius.lerp_optional(.None, .Some(r), 0.25) ?? RADIUS_ZERO) == Radius.elliptical(0.5, 1.0)
+    // NaN clamps to the maximum (clampDouble NaN rule).
+    assert Radius.circular(std.f64.NAN).clamp(.Some(RADIUS_ZERO), .Some(Radius.circular(3.0))) == Radius.circular(3.0)
+    // Unbounded clamp keeps NaN (max is +infinity).
+    assert Radius.circular(std.f64.NAN).clamp(.None, .None).x == std.f64.INFINITY
+}
+
+// ---------------------------------------------------------------------------
+// RRect
+// ---------------------------------------------------------------------------
+
+test "RRect: from_rect_xy (geometry_test RRect.fromRectXY)" {
+    let r = RRect.from_rect_xy(Rect.from_ltwh(1.0, 3.0, 5.0, 7.0), 1.0, 1.0)
+    assert r.left == 1.0
+    assert r.top == 3.0
+    assert r.right == 6.0
+    assert r.bottom == 10.0
+    assert r.shortest_side() == 5.0
+    assert r.longest_side() == 7.0
+}
+
+test "RRect: contains elliptical corners (geometry_test RRect.contains())" {
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(1.0, 1.0, 2.0, 2.0),
+        top_left: Radius.circular(0.5),
+        top_right: Radius.circular(0.25),
+        bottom_right: Radius.elliptical(0.25, 0.75),
+    )
+    assert !rr.contains(Offset.new(1.0, 1.0))
+    assert !rr.contains(Offset.new(1.1, 1.1))
+    assert rr.contains(Offset.new(1.15, 1.15))
+    assert !rr.contains(Offset.new(2.0, 1.0))
+    assert !rr.contains(Offset.new(1.93, 1.07))
+    assert !rr.contains(Offset.new(1.97, 1.7))
+    assert rr.contains(Offset.new(1.7, 1.97))
+    assert rr.contains(Offset.new(1.0, 1.99))
+}
+
+test "RRect: contains with large radii scales them (geometry_test RRect.contains() large radii)" {
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(1.0, 1.0, 2.0, 2.0),
+        top_left: Radius.circular(5000.0),
+        top_right: Radius.circular(2500.0),
+        bottom_right: Radius.elliptical(2500.0, 7500.0),
+    )
+    assert !rr.contains(Offset.new(1.0, 1.0))
+    assert !rr.contains(Offset.new(1.1, 1.1))
+    assert rr.contains(Offset.new(1.15, 1.15))
+    assert !rr.contains(Offset.new(2.0, 1.0))
+    assert !rr.contains(Offset.new(1.93, 1.07))
+    assert !rr.contains(Offset.new(1.97, 1.7))
+    assert rr.contains(Offset.new(1.7, 1.97))
+    assert rr.contains(Offset.new(1.0, 1.99))
+}
+
+test "RRect: contains elliptical bottom-left and quadrant boundaries (Pulse edge case)" {
+    // 100x50 box, bottom-left ellipse rx=40 ry=10, centered at (40, 40).
+    let rr = RRect.from_rect_and_corners(Rect.from_ltrb(0.0, 0.0, 100.0, 50.0), bottom_left: Radius.elliptical(40.0, 10.0))
+    // Point on ellipse axis-aligned extremes is inside (x^2 + y^2 == 1 is not > 1).
+    assert rr.contains(Offset.new(0.0, 40.0))
+    assert rr.contains(Offset.new(40.0, 49.99))
+    // Just outside the ellipse but inside the bounding box corner.
+    assert !rr.contains(Offset.new(2.0, 48.0))
+    // (x/40)^2 + (y/10)^2 for (10, 47): x=-30,y=7 -> 0.5625 + 0.49 = 1.0525 > 1 -> outside.
+    assert !rr.contains(Offset.new(10.0, 47.0))
+    // (20, 46): x=-20,y=6 -> 0.25 + 0.36 = 0.61 -> inside.
+    assert rr.contains(Offset.new(20.0, 46.0))
+    // Other corners are square.
+    assert rr.contains(Offset.new(0.0, 0.0))
+    assert rr.contains(Offset.new(99.99, 0.0))
+    assert rr.contains(Offset.new(99.99, 49.99))
+    // Outside bounding box (half-open right/bottom edge).
+    assert !rr.contains(Offset.new(100.0, 10.0))
+    assert !rr.contains(Offset.new(50.0, 50.0))
+    // Upstream quirk preserved: RRect.contains rejects with `dx < left || dx >= right ...`,
+    // which is false for NaN, and no corner test matches, so a NaN point is "contained".
+    // (Rect.contains uses `dx >= left && ...` and returns false for NaN.)
+    assert rr.contains(Offset.new(std.f64.NAN, 10.0))
+    assert !rr.outer_rect().contains(Offset.new(std.f64.NAN, 10.0))
+}
+
+test "RRect: contains scales opposite-corner overflow on each side (Pulse edge case)" {
+    // Left side: tl.y + bl.y = 60 + 60 = 120 > height 60 -> scale 0.5.
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(0.0, 0.0, 200.0, 60.0),
+        top_left: Radius.elliptical(20.0, 60.0),
+        bottom_left: Radius.elliptical(20.0, 60.0),
+    )
+    let s = rr.scale_radii()
+    assert s.tl == Radius.elliptical(10.0, 30.0)
+    assert s.bl == Radius.elliptical(10.0, 30.0)
+    assert s.tr == RADIUS_ZERO
+    // Unscaled ellipse (rx 20, ry 60) would include (8, 3); scaled (rx 10, ry 30) does not.
+    assert !rr.contains(Offset.new(3.0, 3.0))
+    assert rr.contains(Offset.new(10.0, 30.0))
+    assert rr.contains(Offset.new(5.0, 30.0))
+}
+
+test "RRect: scale_radii keeps proper radii (geometry_test RRect.scaleRadii() unchanged)" {
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(1.0, 1.0, 2.0, 2.0),
+        top_left: Radius.circular(0.5),
+        top_right: Radius.circular(0.25),
+        bottom_right: Radius.elliptical(0.25, 0.75),
+    ).scale_radii()
+    assert rr.left == 1.0 && rr.top == 1.0 && rr.right == 2.0 && rr.bottom == 2.0
+    assert rr.tl == Radius.circular(0.5)
+    assert rr.tr == Radius.circular(0.25)
+    assert rr.bl == Radius.circular(0.0)
+    assert rr.br == Radius.elliptical(0.25, 0.75)
+}
+
+test "RRect: scale_radii scales overflowing radii (geometry_test RRect.scaleRadii() should properly scale)" {
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(1.0, 1.0, 2.0, 2.0),
+        top_left: Radius.circular(5000.0),
+        top_right: Radius.circular(2500.0),
+        bottom_right: Radius.elliptical(2500.0, 7500.0),
+    ).scale_radii()
+    assert rr.left == 1.0 && rr.top == 1.0 && rr.right == 2.0 && rr.bottom == 2.0
+    assert rr.tl == Radius.circular(0.5)
+    assert rr.tr == Radius.circular(0.25)
+    assert rr.bl == Radius.circular(0.0)
+    assert rr.br == Radius.elliptical(0.25, 0.75)
+}
+
+test "RRect: inflate clamps when deflating past zero (geometry_test RRect.inflate clamps)" {
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(10.0, 20.0, 30.0, 40.0),
+        top_left: Radius.circular(1.0),
+        top_right: Radius.circular(2.0),
+        bottom_left: Radius.circular(3.0),
+        bottom_right: Radius.circular(4.0),
+    ).inflate(-1.0)
+    assert rr.tl == Radius.circular(0.0) && rr.tr == Radius.circular(1.0)
+    assert rr.bl == Radius.circular(2.0) && rr.br == Radius.circular(3.0)
+    rr = rr.inflate(-1.0)
+    assert rr.tl == Radius.circular(0.0) && rr.tr == Radius.circular(0.0)
+    assert rr.bl == Radius.circular(1.0) && rr.br == Radius.circular(2.0)
+    rr = rr.inflate(-1.0)
+    assert rr.tl == Radius.circular(0.0) && rr.tr == Radius.circular(0.0)
+    assert rr.bl == Radius.circular(0.0) && rr.br == Radius.circular(1.0)
+    rr = rr.inflate(-1.0)
+    assert rr.tl == RADIUS_ZERO && rr.tr == RADIUS_ZERO && rr.bl == RADIUS_ZERO && rr.br == RADIUS_ZERO
+    assert rr.outer_rect() == Rect.from_ltrb(14.0, 24.0, 26.0, 36.0)
+}
+
+test "RRect: deflate clamps when deflating past zero (geometry_test RRect.deflate clamps)" {
+    let rr = RRect.from_rect_and_corners(
+        Rect.from_ltrb(10.0, 20.0, 30.0, 40.0),
+        top_left: Radius.circular(1.0),
+        top_right: Radius.circular(2.0),
+        bottom_left: Radius.circular(3.0),
+        bottom_right: Radius.circular(4.0),
+    ).deflate(1.0)
+    assert rr.tl == Radius.circular(0.0) && rr.tr == Radius.circular(1.0)
+    assert rr.bl == Radius.circular(2.0) && rr.br == Radius.circular(3.0)
+    rr = rr.deflate(1.0)
+    assert rr.tl == Radius.circular(0.0) && rr.tr == Radius.circular(0.0)
+    assert rr.bl == Radius.circular(1.0) && rr.br == Radius.circular(2.0)
+    rr = rr.deflate(1.0)
+    assert rr.bl == Radius.circular(0.0) && rr.br == Radius.circular(1.0)
+    rr = rr.deflate(1.0)
+    assert rr.tl == RADIUS_ZERO && rr.tr == RADIUS_ZERO && rr.bl == RADIUS_ZERO && rr.br == RADIUS_ZERO
+}
+
+test "RRect: shape predicates and derived rects (Pulse edge case, geometry.dart _RRectLike)" {
+    let r = RRect.from_ltrb_xy(0.0, 0.0, 100.0, 50.0, 10.0, 5.0)
+    assert r.width() == 100.0
+    assert r.height() == 50.0
+    assert !r.is_empty()
+    assert r.is_finite()
+    assert !r.is_rect()
+    assert !r.is_stadium()
+    assert !r.is_ellipse()
+    assert r.center() == Offset.new(50.0, 25.0)
+    assert r.middle_rect() == Rect.from_ltrb(10.0, 5.0, 90.0, 45.0)
+    assert r.wide_middle_rect() == Rect.from_ltrb(0.0, 5.0, 100.0, 45.0)
+    assert r.tall_middle_rect() == Rect.from_ltrb(10.0, 0.0, 90.0, 50.0)
+    assert close_to(r.safe_inner_rect().left, 2.9289321881, 1e-9)
+    // A rect whose corners each have a zero component counts as a rect.
+    assert RRect.from_rect_and_corners(Rect.from_ltrb(0.0, 0.0, 10.0, 10.0), top_left: Radius.elliptical(5.0, 0.0)).is_rect()
+    assert RRect.from_rect_and_radius(Rect.from_ltrb(0.0, 0.0, 100.0, 20.0), Radius.circular(10.0)).is_stadium()
+    assert RRect.from_rect_and_radius(Rect.from_ltrb(0.0, 0.0, 20.0, 20.0), Radius.circular(10.0)).is_circle()
+    assert RRECT_ZERO.is_empty()
+    assert RRECT_ZERO.is_rect()
+    assert !RRect.from_ltrbr(0.0, 0.0, std.f64.INFINITY, 1.0, RADIUS_ZERO).is_finite()
+    assert RRect.from_ltrbr(0.0, 0.0, std.f64.NAN, 1.0, RADIUS_ZERO).has_nan()
+    assert r.shift(Offset.new(1.0, 2.0)).outer_rect() == Rect.from_ltrb(1.0, 2.0, 101.0, 52.0)
+    assert r.shift(Offset.new(1.0, 2.0)).tl == r.tl
+    assert RRect.from_ltrb_and_corners(0.0, 0.0, 1.0, 1.0, top_right: Radius.circular(0.5)).tr == Radius.circular(0.5)
+}
+
+test "RRect: lerp clamps radii to non-negative (Pulse edge case, geometry.dart _lerpTo)" {
+    let a = RRect.from_ltrbr(0.0, 0.0, 10.0, 10.0, Radius.circular(2.0))
+    let b = RRect.from_ltrbr(10.0, 10.0, 30.0, 30.0, Radius.circular(6.0))
+    let m = RRect.lerp(a, b, 0.5)
+    assert m.outer_rect() == Rect.from_ltrb(5.0, 5.0, 20.0, 20.0)
+    assert m.tl == Radius.circular(4.0) && m.br == Radius.circular(4.0)
+    // Extrapolation past 0 would make radii negative; Flutter clamps to 0.
+    let e = RRect.lerp(a, b, -1.0)
+    assert e.tl == RADIUS_ZERO
+    assert e.left == -10.0
+    let fa = RRect.lerp_optional(.Some(b), .None, 0.5) ?? RRECT_ZERO
+    assert fa.outer_rect() == Rect.from_ltrb(5.0, 5.0, 15.0, 15.0)
+    assert fa.tl == Radius.circular(3.0)
+    let fb = RRect.lerp_optional(.None, .Some(b), 0.5) ?? RRECT_ZERO
+    assert fb == fa
+    assert RRect.lerp_optional(.None, .None, 0.5).is_none()
+}
+
+// ---------------------------------------------------------------------------
+// EdgeInsets
+// ---------------------------------------------------------------------------
+
+test "EdgeInsets: constructors (edge_insets_test EdgeInsets constructors)" {
+    let ltrb = EdgeInsets.from_ltrb(10.0, 20.0, 30.0, 40.0)
+    assert ltrb.left == 10.0 && ltrb.top == 20.0 && ltrb.right == 30.0 && ltrb.bottom == 40.0
+    assert EdgeInsets.all(10.0) == EdgeInsets.from_ltrb(10.0, 10.0, 10.0, 10.0)
+    assert EdgeInsets.only(left: 10.0, top: 20.0, right: 30.0, bottom: 40.0) == EdgeInsets.from_ltrb(10.0, 20.0, 30.0, 40.0)
+    assert EdgeInsets.symmetric(horizontal: 10.0, vertical: 20.0) == EdgeInsets.from_ltrb(10.0, 20.0, 10.0, 20.0)
+    assert EdgeInsets.only(top: 5.0) == EdgeInsets.from_ltrb(0.0, 5.0, 0.0, 0.0)
+    assert EdgeInsets.symmetric(vertical: 3.0) == EdgeInsets.from_ltrb(0.0, 3.0, 0.0, 3.0)
+    assert EDGE_INSETS_ZERO == EdgeInsets.only(.{})
+}
+
+test "EdgeInsets: control test (edge_insets_test EdgeInsets control test)" {
+    let insets = EdgeInsets.from_ltrb(5.0, 7.0, 11.0, 13.0)
+    assert insets.top_left() == Offset.new(5.0, 7.0)
+    assert insets.top_right() == Offset.new(-11.0, 7.0)
+    assert insets.bottom_left() == Offset.new(5.0, -13.0)
+    assert insets.bottom_right() == Offset.new(-11.0, -13.0)
+    assert insets.collapsed_size() == Size.new(16.0, 20.0)
+    assert insets.flipped() == EdgeInsets.from_ltrb(11.0, 13.0, 5.0, 7.0)
+    assert insets.horizontal() == 16.0
+    assert insets.vertical() == 20.0
+    assert insets.inflate_rect(Rect.from_ltrb(23.0, 32.0, 124.0, 143.0)) == Rect.from_ltrb(18.0, 25.0, 135.0, 156.0)
+    assert insets.deflate_rect(Rect.from_ltrb(23.0, 32.0, 124.0, 143.0)) == Rect.from_ltrb(28.0, 39.0, 113.0, 130.0)
+    assert insets.inflate_size(Size.new(100.0, 125.0)) == Size.new(116.0, 145.0)
+    assert insets.deflate_size(Size.new(100.0, 125.0)) == Size.new(84.0, 105.0)
+    assert insets.div(2.0) == EdgeInsets.from_ltrb(2.5, 3.5, 5.5, 6.5)
+    assert insets.truncating_div(2.0) == EdgeInsets.from_ltrb(2.0, 3.0, 5.0, 6.0)
+    assert insets.rem(5.0) == EdgeInsets.from_ltrb(0.0, 2.0, 1.0, 3.0)
+}
+
+test "EdgeInsets: lerp (edge_insets_test EdgeInsets.lerp())" {
+    let a = EdgeInsets.all(10.0)
+    let b = EdgeInsets.all(20.0)
+    assert EdgeInsets.lerp(a, b, 0.25) == a.mul(1.25)
+    assert EdgeInsets.lerp(a, b, 0.25) == b.mul(0.625)
+    assert EdgeInsets.lerp(a, b, 0.25) == a.add(EdgeInsets.all(2.5))
+    assert EdgeInsets.lerp(a, b, 0.25) == b.sub(EdgeInsets.all(7.5))
+    assert EdgeInsets.lerp_optional(.None, .None, 0.25).is_none()
+    assert (EdgeInsets.lerp_optional(.None, .Some(b), 0.25) ?? EDGE_INSETS_ZERO) == b.mul(0.25)
+    assert (EdgeInsets.lerp_optional(.Some(a), .None, 0.25) ?? EDGE_INSETS_ZERO) == a.mul(0.75)
+    // edge_insets_test EdgeInsets.lerp identical a,b
+    assert EdgeInsets.lerp(EDGE_INSETS_ZERO, EDGE_INSETS_ZERO, 0.5) == EDGE_INSETS_ZERO
+    // Pulse edge case: ui.lerpDouble's a == b shortcut keeps infinities finite-safe.
+    let inf = EdgeInsets.all(std.f64.INFINITY)
+    assert EdgeInsets.lerp(inf, inf, 1.0) == inf
+}
+
+test "EdgeInsets: copy_with (edge_insets_test EdgeInsets copyWith)" {
+    let src = EdgeInsets.only(left: 1.0, top: 2.0, bottom: 3.0, right: 4.0)
+    let copy = src.copy_with(.Some(5.0), .Some(6.0), .None, .None)
+    assert copy == EdgeInsets.only(left: 5.0, top: 6.0, bottom: 3.0, right: 4.0)
+}
+
+test "EdgeInsets: operators (edge_insets_test EdgeInsets operators)" {
+    let a = EdgeInsets.from_ltrb(1.0, 2.0, 3.0, 5.0)
+    assert a.mul(2.0) == EdgeInsets.from_ltrb(2.0, 4.0, 6.0, 10.0)
+    assert a.div(2.0) == EdgeInsets.from_ltrb(0.5, 1.0, 1.5, 2.5)
+    assert a.rem(2.0) == EdgeInsets.from_ltrb(1.0, 0.0, 1.0, 1.0)
+    assert a.truncating_div(2.0) == EdgeInsets.from_ltrb(0.0, 1.0, 1.0, 2.0)
+    assert a.add(a) == a.mul(2.0)
+    assert a.sub(a) == EDGE_INSETS_ZERO
+    assert a.neg() == EdgeInsets.from_ltrb(-1.0, -2.0, -3.0, -5.0)
+}
+
+test "EdgeInsets: is_non_negative and clamp (Pulse edge case, edge_insets.dart)" {
+    assert EdgeInsets.all(0.0).is_non_negative()
+    assert EdgeInsets.all(1.0).is_non_negative()
+    assert !EdgeInsets.only(bottom: -0.5).is_non_negative()
+    assert !EdgeInsets.only(left: std.f64.NAN).is_non_negative()
+    let c = EdgeInsets.from_ltrb(-5.0, 5.0, 50.0, std.f64.NAN).clamp(EDGE_INSETS_ZERO, EdgeInsets.all(10.0))
+    assert c == EdgeInsets.from_ltrb(0.0, 5.0, 10.0, 10.0)
+    let unbounded = EdgeInsets.all(std.f64.INFINITY)
+    assert EdgeInsets.all(1.0e9).clamp(EDGE_INSETS_ZERO, unbounded) == EdgeInsets.all(1.0e9)
+}
+
+test "EdgeInsets: inflate_rrect grows radii (edge_insets_test inflateRRect)" {
+    let original = RRect.from_ltrb_and_corners(10.0, 20.0, 30.0, 60.0,
+        top_left: Radius.circular(5.0), top_right: Radius.circular(6.0),
+        bottom_right: Radius.circular(7.0), bottom_left: Radius.circular(8.0))
+    let insets = EdgeInsets.from_ltrb(2.0, 3.0, 4.0, 5.0)
+    let inflated = insets.inflate_rrect(original)
+    assert inflated.outer_rect() == Rect.from_ltrb(8.0, 17.0, 34.0, 65.0)
+    assert inflated.tl == Radius.elliptical(7.0, 8.0)
+    assert inflated.tr == Radius.elliptical(10.0, 9.0)
+    assert inflated.br == Radius.elliptical(11.0, 12.0)
+    assert inflated.bl == Radius.elliptical(10.0, 13.0)
+    assert EDGE_INSETS_ZERO.inflate_rrect(original) == original
+}
+
+test "EdgeInsets: deflate_rrect shrinks and clamps radii (edge_insets_test deflateRRect)" {
+    let original = RRect.from_ltrb_and_corners(10.0, 20.0, 30.0, 60.0,
+        top_left: Radius.circular(8.0), top_right: Radius.circular(9.0),
+        bottom_right: Radius.circular(10.0), bottom_left: Radius.circular(11.0))
+    let insets = EdgeInsets.from_ltrb(2.0, 3.0, 4.0, 5.0)
+    let deflated = insets.deflate_rrect(original)
+    assert deflated.outer_rect() == Rect.from_ltrb(12.0, 23.0, 26.0, 55.0)
+    assert deflated.tl == Radius.elliptical(6.0, 5.0)
+    assert deflated.tr == Radius.elliptical(5.0, 6.0)
+    assert deflated.br == Radius.elliptical(6.0, 5.0)
+    assert deflated.bl == Radius.elliptical(9.0, 6.0)
+    assert EDGE_INSETS_ZERO.deflate_rrect(original) == original
+    let small = RRect.from_ltrb_and_corners(10.0, 20.0, 30.0, 60.0,
+        top_left: Radius.circular(3.0), top_right: Radius.circular(3.0),
+        bottom_right: Radius.circular(3.0), bottom_left: Radius.circular(3.0))
+    let clamped = EdgeInsets.all(5.0).deflate_rrect(small)
+    assert clamped.tl == RADIUS_ZERO && clamped.tr == RADIUS_ZERO
+    assert clamped.br == RADIUS_ZERO && clamped.bl == RADIUS_ZERO
+    // edge_insets_test: inflateRRect and deflateRRect are inverse operations (bounds).
+    let round = insets.deflate_rrect(insets.inflate_rrect(original))
+    assert close_to(round.left, original.left, 0.001) && close_to(round.bottom, original.bottom, 0.001)
+}
+
+// ---------------------------------------------------------------------------
+// Alignment
+// ---------------------------------------------------------------------------
+
+test "Alignment: control test and operators (alignment_test control test, operators)" {
+    let a = Alignment.new(0.5, 0.25)
+    assert a.div(2.0) == Alignment.new(0.25, 0.125)
+    assert a.truncating_div(2.0) == ALIGNMENT_CENTER
+    assert a.rem(5.0) == Alignment.new(0.5, 0.25)
+    assert Alignment.new(1.0, 2.0).mul(2.0) == Alignment.new(2.0, 4.0)
+    assert Alignment.new(1.0, 2.0).div(2.0) == Alignment.new(0.5, 1.0)
+    assert Alignment.new(1.0, 2.0).rem(2.0) == ALIGNMENT_CENTER_RIGHT
+    assert Alignment.new(1.0, 2.0).truncating_div(2.0) == ALIGNMENT_BOTTOM_CENTER
+    assert Alignment.new(1.0, 2.0).add(Alignment.new(3.0, 5.0)) == Alignment.new(4.0, 7.0)
+    assert Alignment.new(1.0, 2.0).sub(Alignment.new(3.0, 5.0)) == Alignment.new(-2.0, -3.0)
+    assert ALIGNMENT_TOP_LEFT.neg() == ALIGNMENT_BOTTOM_RIGHT
+    assert ALIGNMENT_TOP_LEFT.mul(0.0) == ALIGNMENT_CENTER
+    assert Alignment.new(3.0, 5.0).add(Alignment.new(3.0, 5.0)) == Alignment.new(3.0, 5.0).mul(2.0)
+}
+
+test "Alignment: constants (alignment.dart Alignment.topLeft..bottomRight)" {
+    assert ALIGNMENT_TOP_LEFT == Alignment.new(-1.0, -1.0)
+    assert ALIGNMENT_TOP_CENTER == Alignment.new(0.0, -1.0)
+    assert ALIGNMENT_TOP_RIGHT == Alignment.new(1.0, -1.0)
+    assert ALIGNMENT_CENTER_LEFT == Alignment.new(-1.0, 0.0)
+    assert ALIGNMENT_CENTER == Alignment.new(0.0, 0.0)
+    assert ALIGNMENT_CENTER_RIGHT == Alignment.new(1.0, 0.0)
+    assert ALIGNMENT_BOTTOM_LEFT == Alignment.new(-1.0, 1.0)
+    assert ALIGNMENT_BOTTOM_CENTER == Alignment.new(0.0, 1.0)
+    assert ALIGNMENT_BOTTOM_RIGHT == Alignment.new(1.0, 1.0)
+}
+
+test "Alignment: lerp (alignment_test Alignment.lerp(), identical a,b)" {
+    assert Alignment.lerp(ALIGNMENT_TOP_LEFT, ALIGNMENT_TOP_CENTER, 0.25) == Alignment.new(-0.75, -1.0)
+    assert Alignment.lerp_optional(.None, .None, 0.25).is_none()
+    assert (Alignment.lerp_optional(.None, .Some(ALIGNMENT_TOP_CENTER), 0.25) ?? ALIGNMENT_CENTER) == Alignment.new(0.0, -0.25)
+    assert (Alignment.lerp_optional(.Some(ALIGNMENT_TOP_LEFT), .None, 0.25) ?? ALIGNMENT_CENTER) == Alignment.new(-0.75, -0.75)
+    assert Alignment.lerp(ALIGNMENT_TOP_LEFT, ALIGNMENT_TOP_LEFT, 0.5) == ALIGNMENT_TOP_LEFT
+}
+
+test "Alignment: along, within and inscribe (Pulse edge case, alignment.dart)" {
+    assert ALIGNMENT_CENTER.along_offset(Offset.new(10.0, 20.0)) == Offset.new(5.0, 10.0)
+    assert ALIGNMENT_TOP_LEFT.along_offset(Offset.new(10.0, 20.0)) == OFFSET_ZERO
+    assert ALIGNMENT_BOTTOM_RIGHT.along_size(Size.new(10.0, 20.0)) == Offset.new(10.0, 20.0)
+    assert Alignment.new(0.5, -0.5).along_size(Size.new(100.0, 100.0)) == Offset.new(75.0, 25.0)
+    let r = Rect.from_ltrb(10.0, 20.0, 110.0, 220.0)
+    assert ALIGNMENT_CENTER.within_rect(r) == Offset.new(60.0, 120.0)
+    assert ALIGNMENT_TOP_RIGHT.within_rect(r) == Offset.new(110.0, 20.0)
+    assert ALIGNMENT_CENTER.inscribe(Size.new(20.0, 40.0), r) == Rect.from_ltwh(50.0, 100.0, 20.0, 40.0)
+    assert ALIGNMENT_BOTTOM_RIGHT.inscribe(Size.new(20.0, 40.0), r) == Rect.from_ltwh(90.0, 180.0, 20.0, 40.0)
+    assert ALIGNMENT_TOP_LEFT.inscribe(Size.new(20.0, 40.0), r) == Rect.from_ltwh(10.0, 20.0, 20.0, 40.0)
+    // Oversized child overflows symmetrically when centered.
+    assert ALIGNMENT_CENTER.inscribe(Size.new(200.0, 200.0), r) == Rect.from_ltwh(-40.0, 20.0, 200.0, 200.0)
+}
+
+// ---------------------------------------------------------------------------
+// BoxConstraints
+// ---------------------------------------------------------------------------
+
+test "BoxConstraints: constructors (box.dart BoxConstraints constructors)" {
+    let d = BoxConstraints {}
+    assert d == BoxConstraints.new(0.0, std.f64.INFINITY, 0.0, std.f64.INFINITY)
+    assert BoxConstraints.tight(Size.new(3.0, 4.0)) == BoxConstraints.new(3.0, 3.0, 4.0, 4.0)
+    assert BoxConstraints.tight_for(.Some(50.0), .None) == BoxConstraints.new(50.0, 50.0, 0.0, std.f64.INFINITY)
+    assert BoxConstraints.tight_for(.None, .None) == d
+    assert BoxConstraints.tight_for_finite(std.f64.INFINITY, 7.0) == BoxConstraints.new(0.0, std.f64.INFINITY, 7.0, 7.0)
+    assert BoxConstraints.loose(Size.new(3.0, 4.0)) == BoxConstraints.new(0.0, 3.0, 0.0, 4.0)
+    let e = BoxConstraints.expand(.None, .None)
+    assert e == BoxConstraints.new(std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY, std.f64.INFINITY)
+    assert BoxConstraints.expand(.Some(10.0), .None) == BoxConstraints.new(10.0, 10.0, std.f64.INFINITY, std.f64.INFINITY)
+}
+
+test "BoxConstraints: copy_with (box_constraints_test BoxConstraints copyWith)" {
+    let c = BoxConstraints.new(3.0, 7.0, 11.0, 17.0)
+    assert c.copy_with(.None, .None, .None, .None) == c
+    let copy = c.copy_with(.Some(13.0), .Some(17.0), .Some(111.0), .Some(117.0))
+    assert copy == BoxConstraints.new(13.0, 17.0, 111.0, 117.0)
+    assert copy != c
+}
+
+test "BoxConstraints: operators (box_constraints_test BoxConstraints operators)" {
+    let c = BoxConstraints.new(3.0, 7.0, 11.0, 17.0)
+    let copy = c.mul(2.0)
+    assert copy == BoxConstraints.new(6.0, 14.0, 22.0, 34.0)
+    assert copy.div(2.0) == c
+    assert c.truncating_div(2.0) == BoxConstraints.new(1.0, 3.0, 5.0, 8.0)
+    assert c.rem(3.0) == BoxConstraints.new(0.0, 1.0, 2.0, 2.0)
+}
+
+test "BoxConstraints: lerp (box_constraints_test BoxConstraints lerp)" {
+    let c = BoxConstraints.new(3.0, 7.0, 11.0, 17.0)
+    assert BoxConstraints.lerp_optional(.None, .None, 0.5).is_none()
+    let a = BoxConstraints.lerp_optional(.None, .Some(c), 0.5) ?? BoxConstraints {}
+    assert close_to(a.min_width, 1.5, 1e-10) && close_to(a.max_width, 3.5, 1e-10)
+    assert close_to(a.min_height, 5.5, 1e-10) && close_to(a.max_height, 8.5, 1e-10)
+    let b = BoxConstraints.lerp_optional(.Some(c), .None, 0.5) ?? BoxConstraints {}
+    assert close_to(b.min_width, 1.5, 1e-10) && close_to(b.max_width, 3.5, 1e-10)
+    assert close_to(b.min_height, 5.5, 1e-10) && close_to(b.max_height, 8.5, 1e-10)
+    let m = BoxConstraints.lerp(BoxConstraints.new(13.0, 17.0, 111.0, 117.0), c, 0.2)
+    assert close_to(m.min_width, 11.0, 1e-10) && close_to(m.max_width, 15.0, 1e-10)
+    assert close_to(m.min_height, 91.0, 1e-10) && close_to(m.max_height, 97.0, 1e-10)
+    // box_constraints_test BoxConstraints.lerp identical a,b
+    let u = BoxConstraints {}
+    assert BoxConstraints.lerp(u, u, 0.5) == u
+}
+
+test "BoxConstraints: lerp with unbounded axes (box_constraints_test unbounded width/height)" {
+    let w1 = BoxConstraints { min_width: std.f64.INFINITY, min_height: 10.0, max_height: 20.0 }
+    let w2 = BoxConstraints { min_width: std.f64.INFINITY, min_height: 20.0, max_height: 30.0 }
+    let w3 = BoxConstraints { min_width: std.f64.INFINITY, min_height: 15.0, max_height: 25.0 }
+    assert BoxConstraints.lerp(w1, w2, 0.5) == w3
+    let h1 = BoxConstraints { min_width: 10.0, max_width: 20.0, min_height: std.f64.INFINITY }
+    let h2 = BoxConstraints { min_width: 20.0, max_width: 30.0, min_height: std.f64.INFINITY }
+    let h3 = BoxConstraints { min_width: 15.0, max_width: 25.0, min_height: std.f64.INFINITY }
+    assert BoxConstraints.lerp(h1, h2, 0.5) == h3
+}
+
+test "BoxConstraints: lerp compatibility check (box_constraints_test lerp from bounded to unbounded)" {
+    let c1 = BoxConstraints { min_width: std.f64.INFINITY, min_height: std.f64.INFINITY }
+    let c2 = BoxConstraints { min_width: 20.0, max_width: 30.0, min_height: std.f64.INFINITY }
+    let c3 = BoxConstraints { min_width: std.f64.INFINITY, min_height: 20.0, max_height: 30.0 }
+    assert !BoxConstraints.can_lerp(c1, c2)
+    assert !BoxConstraints.can_lerp(c1, c3)
+    assert !BoxConstraints.can_lerp(c2, c3)
+    assert BoxConstraints.can_lerp(c1, c1)
+    assert BoxConstraints.can_lerp(BoxConstraints.new(1.0, 2.0, 3.0, 4.0), BoxConstraints.new(5.0, 6.0, 7.0, 8.0))
+}
+
+test "BoxConstraints: normalize (box_constraints_test BoxConstraints normalize)" {
+    let c = BoxConstraints.new(3.0, 2.0, 11.0, 18.0)
+    assert !c.is_normalized()
+    assert c.normalize() == BoxConstraints.new(3.0, 3.0, 11.0, 18.0)
+    let neg = BoxConstraints.new(-3.0, -5.0, -1.0, 4.0)
+    assert neg.normalize() == BoxConstraints.new(0.0, 0.0, 0.0, 4.0)
+    let ok = BoxConstraints.new(1.0, 2.0, 3.0, 4.0)
+    assert ok.normalize() == ok
+}
+
+test "BoxConstraints: aspect ratio with empty size (box_constraints_test can handle empty size)" {
+    let c = BoxConstraints.new(10.0, 20.0, 10.0, 20.0)
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(15.0, 0.0)) == Size.new(15.0, 10.0)
+}
+
+test "BoxConstraints: aspect ratio preservation paths (Pulse edge case, box.dart)" {
+    let c = BoxConstraints.new(10.0, 100.0, 10.0, 50.0)
+    // Too wide: width clamps to 100, height follows 2:1 -> 50.
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(200.0, 100.0)) == Size.new(100.0, 50.0)
+    // Too tall: height clamps to 50, width follows 1:2 -> 25.
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(50.0, 100.0)) == Size.new(25.0, 50.0)
+    // Too small: width grows to min 10 then height 5 grows to min 10 -> width 20.
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(4.0, 2.0)) == Size.new(20.0, 10.0)
+    // Fits: unchanged.
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(40.0, 20.0)) == Size.new(40.0, 20.0)
+    // Conflicting: 1000:1 cannot fit; final constrain clamps both.
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(1000.0, 1.0)) == Size.new(100.0, 10.0)
+    // Tight constraints return smallest regardless of input.
+    let t = BoxConstraints.tight(Size.new(30.0, 40.0))
+    assert t.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(1.0, 1.0)) == Size.new(30.0, 40.0)
+    // Empty size with negative dimension goes through plain constrain.
+    assert c.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(-5.0, 30.0)) == Size.new(10.0, 30.0)
+    // Unbounded constraints keep the size.
+    let u = BoxConstraints {}
+    assert u.constrain_size_and_attempt_to_preserve_aspect_ratio(Size.new(1234.0, 5.0)) == Size.new(1234.0, 5.0)
+}
+
+test "BoxConstraints: predicates (Pulse edge case, box.dart BoxConstraints getters)" {
+    let t = BoxConstraints.tight(Size.new(10.0, 20.0))
+    assert t.has_tight_width() && t.has_tight_height() && t.is_tight()
+    assert t.has_bounded_width() && t.has_bounded_height()
+    assert !t.has_infinite_width() && !t.has_infinite_height()
+    assert t.is_normalized()
+    let l = BoxConstraints.loose(Size.new(10.0, 20.0))
+    assert !l.has_tight_width() && !l.is_tight()
+    let u = BoxConstraints {}
+    assert !u.has_bounded_width() && !u.has_bounded_height()
+    assert !u.has_infinite_width()
+    let e = BoxConstraints.expand(.None, .None)
+    assert e.has_infinite_width() && e.has_infinite_height() && e.is_tight()
+    assert !BoxConstraints.new(std.f64.NAN, 1.0, 0.0, 1.0).is_normalized()
+    assert !BoxConstraints.new(-1.0, 1.0, 0.0, 1.0).is_normalized()
+}
+
+test "BoxConstraints: biggest, smallest, constrain (Pulse edge case, box.dart)" {
+    let c = BoxConstraints.new(10.0, 100.0, 20.0, 200.0)
+    assert c.biggest() == Size.new(100.0, 200.0)
+    assert c.smallest() == Size.new(10.0, 20.0)
+    assert c.constrain(Size.new(5.0, 500.0)) == Size.new(10.0, 200.0)
+    assert c.constrain_width(50.0) == 50.0
+    assert c.constrain_width(std.f64.INFINITY) == 100.0
+    assert c.constrain_height(0.0) == 20.0
+    // NaN dimensions clamp to the max (clampDouble).
+    assert c.constrain_width(std.f64.NAN) == 100.0
+    assert c.constrain_dimensions(1.0, 1000.0) == Size.new(10.0, 200.0)
+    assert BoxConstraints {}.biggest() == SIZE_INFINITE
+    assert BoxConstraints {}.smallest() == SIZE_ZERO
+    assert c.is_satisfied_by(Size.new(10.0, 200.0))
+    assert !c.is_satisfied_by(Size.new(9.99, 50.0))
+    assert !c.is_satisfied_by(Size.new(50.0, std.f64.NAN))
+}
+
+test "BoxConstraints: enforce, loosen, tighten, deflate (Pulse edge case, box.dart)" {
+    let c = BoxConstraints.new(10.0, 100.0, 20.0, 200.0)
+    assert c.loosen() == BoxConstraints.new(0.0, 100.0, 0.0, 200.0)
+    assert c.enforce(BoxConstraints.new(50.0, 60.0, 0.0, 30.0)) == BoxConstraints.new(50.0, 60.0, 20.0, 30.0)
+    assert BoxConstraints {}.enforce(BoxConstraints.tight(Size.new(5.0, 6.0))) == BoxConstraints.tight(Size.new(5.0, 6.0))
+    assert c.tighten(.Some(500.0), .None) == BoxConstraints.new(100.0, 100.0, 20.0, 200.0)
+    assert c.tighten(.None, .Some(1.0)) == BoxConstraints.new(10.0, 100.0, 20.0, 20.0)
+    assert c.tighten(.Some(50.0), .Some(60.0)) == BoxConstraints.tight(Size.new(50.0, 60.0))
+    assert c.tighten(.None, .None) == c
+    let d = c.deflate(EdgeInsets.from_ltrb(5.0, 10.0, 5.0, 10.0))
+    assert d == BoxConstraints.new(0.0, 90.0, 0.0, 180.0)
+    let over = BoxConstraints.tight(Size.new(4.0, 4.0)).deflate(EdgeInsets.all(10.0))
+    assert over == BoxConstraints.new(0.0, 0.0, 0.0, 0.0)
+    let inf = BoxConstraints {}.deflate(EdgeInsets.all(10.0))
+    assert inf == BoxConstraints {}
+    assert c.width_constraints() == BoxConstraints.new(10.0, 100.0, 0.0, std.f64.INFINITY)
+    assert c.height_constraints() == BoxConstraints.new(0.0, std.f64.INFINITY, 20.0, 200.0)
+    assert c.flipped() == BoxConstraints.new(20.0, 200.0, 10.0, 100.0)
+}
+
+test "BoxConstraints: debug_assert_is_valid errors (box.dart debugAssertIsValid)" {
+    assert BoxConstraints.new(0.0, 10.0, 0.0, 10.0).debug_assert_is_valid(false)?
+    let nan = try { BoxConstraints.new(std.f64.NAN, 10.0, 0.0, std.f64.NAN).debug_assert_is_valid(false)? ; "" } catch {
+        BoxConstraintsError.HasNaN { min_width, max_width, min_height, max_height } => {
+            assert min_width && !max_width && !min_height && max_height
+            BoxConstraintsError.HasNaN { min_width, max_width, min_height, max_height }.message()
+        },
+        e => e.message(),
+    }
+    assert nan == "BoxConstraints has NaN values in minWidth and maxHeight."
+    let one_nan = BoxConstraintsError.HasNaN { min_width: false, max_width: true, min_height: false, max_height: false }.message()
+    assert one_nan == "BoxConstraints has a NaN value in maxWidth."
+    let three_nan = BoxConstraintsError.HasNaN { min_width: true, max_width: true, min_height: false, max_height: true }.message()
+    assert three_nan == "BoxConstraints has NaN values in minWidth, maxWidth, and maxHeight."
+    let neg = try { BoxConstraints.new(-1.0, 10.0, -1.0, 10.0).debug_assert_is_valid(false)? ; "" } catch { e => e.message() }
+    assert neg == "BoxConstraints has both a negative minimum width and a negative minimum height."
+    let negw = try { BoxConstraints.new(-1.0, 10.0, 0.0, 10.0).debug_assert_is_valid(false)? ; "" } catch { e => e.message() }
+    assert negw == "BoxConstraints has a negative minimum width."
+    let nonnorm = try { BoxConstraints.new(5.0, 1.0, 0.0, 10.0).debug_assert_is_valid(false)? ; "" } catch { e => e.message() }
+    assert nonnorm == "BoxConstraints has non-normalized width constraints."
+    let both = try { BoxConstraints.new(5.0, 1.0, 5.0, 1.0).debug_assert_is_valid(false)? ; "" } catch { e => e.message() }
+    assert both == "BoxConstraints has both width and height constraints non-normalized."
+    let expand = BoxConstraints.expand(.None, .None)
+    // Infinite minimums are valid unless the constraints are being applied to a child.
+    assert expand.debug_assert_is_valid(false)?
+    let applied = try { expand.debug_assert_is_valid(true)? ; "" } catch { e => e.message() }
+    assert applied == "BoxConstraints forces an infinite width and infinite height."
+    let applied_w = try { BoxConstraints.expand(.None, .Some(5.0)).debug_assert_is_valid(true)? ; "" } catch { e => e.message() }
+    assert applied_w == "BoxConstraints forces an infinite width."
+}
