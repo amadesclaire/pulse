@@ -1,0 +1,83 @@
+namespace pulse_macos_probe
+
+// T-003 unit tests. These run headlessly (no GUI session required): CoreText,
+// CoreGraphics offscreen rendering, NSAccessibility value round-trip, the polled
+// pointer-event queue, and the @export callback round-trip all execute without
+// creating an NSWindow. The real NSWindow path is exercised by `main`'s default
+// interactive mode (and its optional --auto-close-ms).
+
+test "coretext measure_text returns positive dimensions" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let a = measure("0", 24.0)?
+            let b = measure("1", 24.0)?
+            let long = measure("Counter 123", 24.0)?
+            assert a.width > 0.0
+            assert a.height > 0.0
+            assert b.width > 0.0
+            assert long.width > a.width
+        }
+    }
+}
+
+test "offscreen render produces non-zero deterministic hash and diff between labels" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let r0a = render("0", 200.0, 100.0, 24.0)?
+            let r0b = render("0", 200.0, 100.0, 24.0)?
+            let r1 = render("1", 200.0, 100.0, 24.0)?
+
+            assert r0a.status == 1
+            assert r0a.hash != 0
+            assert r0a.non_bg_pixels > 0
+            // Deterministic: same input -> same hash.
+            assert r0a.hash == r0b.hash
+            assert r0a.non_bg_pixels == r0b.non_bg_pixels
+            // Different label -> measurably different pixels.
+            assert r0a.hash != r1.hash
+        }
+    }
+}
+
+test "nsaccessibility value updates from 0 to 1 and reads back" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let a = probe_a11y("Counter", "0", "1")?
+            assert a.ok == 1
+            assert a.read_back == "1"
+        }
+    }
+}
+
+test "polled pointer event queue delivers down and up in order" {
+    provide { MacProbeHost } {
+        assert queued_pointer_events() == 0
+
+        inject_pointer(10.0, 20.0, PHASE_DOWN)
+        inject_pointer(30.0, 40.0, PHASE_UP)
+        assert queued_pointer_events() == 2
+
+        let down = poll_pointer()
+        assert down.present == 1
+        assert down.phase == PHASE_DOWN
+        assert down.x == 10.0
+        assert down.y == 20.0
+
+        let up = poll_pointer()
+        assert up.present == 1
+        assert up.phase == PHASE_UP
+        assert up.x == 30.0
+        assert up.y == 40.0
+
+        let empty = poll_pointer()
+        assert empty.present == 0
+    }
+}
+
+test "export callback roundtrips C to Blood and back" {
+    provide { MacProbeHost } {
+        let r = invoke_callback_roundtrip()
+        // on_pointer(12.5, 34.5, 0) = 0*1000 + (12.5 + 34.5).to_i32() = 47
+        assert r == 47
+    }
+}

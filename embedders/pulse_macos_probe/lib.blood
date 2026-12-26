@@ -1,11 +1,216 @@
 namespace pulse_macos_probe
 
-/// Placeholder marker replaced by T-003 (macOS Host Feasibility Probe).
-pub fn probe_ready() -> bool {
-    let _v = pulse_foundation.pulse_version()
-    true
+// ---------------------------------------------------------------------------
+// T-003: macOS host feasibility probe.
+//
+// Proves Blood 0.0.24 can drive every OS capability required for Milestone 1:
+// CoreText text measurement, CoreGraphics offscreen rendering, NSAccessibility
+// value read/write, and a real AppKit NSWindow with a custom NSView + pointer
+// events. The Objective-C/C shim lives in native/macos_probe.m and is exposed
+// here through `extern service MacProbeHost`.
+// ---------------------------------------------------------------------------
+
+// Pointer event phases (mirror native/macos_probe.m).
+pub const PHASE_DOWN: i32 = 0
+pub const PHASE_UP: i32 = 1
+pub const PHASE_MOVE: i32 = 2
+
+/// CoreText text size (mirrors `PulseTextSize` in native/macos_probe.m).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct TextSize {
+    pub width: f64
+    pub height: f64
 }
 
-test "pulse_macos_probe baseline smoke" {
-    assert probe_ready()
+/// Offscreen render result (mirrors `PulseRenderResult`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct RenderResult {
+    pub hash: u64
+    pub non_bg_pixels: u64
+    pub status: i32
+}
+
+/// Polled pointer event (mirrors `PulsePointerEvent`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct PointerEvent {
+    pub x: f64
+    pub y: f64
+    pub phase: i32
+    pub present: i32
+}
+
+/// Result of the headless NSAccessibility probe.
+pub struct A11yProbe {
+    pub ok: i32
+    pub read_back: str
+}
+
+/// C ABI host shim. Wired at the root (`main`/tests) via `provide { MacProbeHost }`.
+extern service MacProbeHost {
+    fn measure_text(text: std.ffi.CStr, font_size: f64) -> TextSize = "pulse_macos_measure_text"
+    fn render_surface(label: std.ffi.CStr, width: f64, height: f64, font_size: f64) -> RenderResult = "pulse_macos_render_surface"
+    fn probe_a11y_value(label: std.ffi.CStr, initial: std.ffi.CStr, updated: std.ffi.CStr, mut out: [u8]) -> i32 = "pulse_macos_probe_a11y_value"
+    fn poll_pointer_event() -> PointerEvent = "pulse_macos_poll_pointer_event"
+    fn inject_pointer_event(x: f64, y: f64, phase: i32) -> i32 = "pulse_macos_inject_pointer_event"
+    fn queued_pointer_events() -> i32 = "pulse_macos_queued_pointer_events"
+    fn test_invoke_callback() -> i32 = "pulse_macos_test_invoke_callback"
+    fn run_window(label: std.ffi.CStr, width: f64, height: f64, auto_close_ms: i32) -> i32 = "pulse_macos_run_window"
+}
+
+/// Blood-exported pointer callback (C -> Blood, called by symbol from the shim).
+/// Proves the `@export` callback path. Cannot capture state (Blood `@export`
+/// restriction), so it is only useful for pure fan-in; the polled queue above is
+/// the mechanism Pulse will actually use for stateful event delivery.
+@export("pulse_macos_on_pointer") pub fn on_pointer(x: f64, y: f64, phase: i32) -> i32 {
+    phase * 1000 + (x + y).to_i32()
+}
+
+/// Measure a UTF-8 string with CoreText (headless-safe).
+pub fn measure(text: str, font_size: f64) -> TextSize needs { MacProbeHost, std.mem.Arena } fails { std.Malformed } {
+    let c = std.ffi.CStr.from_str(text)?
+    MacProbeHost.measure_text(c, font_size)
+}
+
+/// Render background + button + label into an offscreen RGBA8888 surface and
+/// return a deterministic FNV-1a hash plus the non-background pixel count.
+pub fn render(label: str, width: f64, height: f64, font_size: f64) -> RenderResult needs { MacProbeHost, std.mem.Arena } fails { std.Malformed } {
+    let c = std.ffi.CStr.from_str(label)?
+    MacProbeHost.render_surface(c, width, height, font_size)
+}
+
+/// Headless NSAccessibility round-trip: set label, set value to `initial`, update
+/// to `updated`, read back via AppKit, and verify both values read back exactly.
+pub fn probe_a11y(label: str, initial: str, updated: str) -> A11yProbe needs { MacProbeHost, std.mem.Arena } fails { std.Malformed } {
+    let cl = std.ffi.CStr.from_str(label)?
+    let ci = std.ffi.CStr.from_str(initial)?
+    let cu = std.ffi.CStr.from_str(updated)?
+    let buf = std.Vec.filled<u8>(64, 0u8)
+    let ok = MacProbeHost.probe_a11y_value(cl, ci, cu, mut std.Vec.view_of_mut(mut buf))
+    let len: u64 = 0
+    while len < 64 && buf[len] != 0u8 {
+        len = len + 1
+    }
+    let read_back = std.text.from_utf8(std.Vec.slice(buf, 0, len))?
+    A11yProbe { ok, read_back }
+}
+
+/// Poll the next queued pointer event (present == 0 when empty).
+pub fn poll_pointer() -> PointerEvent needs { MacProbeHost } {
+    MacProbeHost.poll_pointer_event()
+}
+
+/// Inject a synthetic pointer event (headless test hook).
+priv fn inject_pointer(x: f64, y: f64, phase: i32) -> i32 needs { MacProbeHost } {
+    MacProbeHost.inject_pointer_event(x, y, phase)
+}
+
+/// Number of pointer events currently queued.
+priv fn queued_pointer_events() -> i32 needs { MacProbeHost } {
+    MacProbeHost.queued_pointer_events()
+}
+
+/// Run the real AppKit window. MUST be called from the main thread.
+/// Returns the final counter value, or -1 if the window could not be created.
+pub fn run_window(label: str, width: f64, height: f64, auto_close_ms: i32) -> i32 needs { MacProbeHost, std.mem.Arena } fails { std.Malformed } {
+    let c = std.ffi.CStr.from_str(label)?
+    MacProbeHost.run_window(c, width, height, auto_close_ms)
+}
+
+/// Invoke the Blood `@export` callback from C and return its result (headless test).
+pub fn invoke_callback_roundtrip() -> i32 needs { MacProbeHost } {
+    MacProbeHost.test_invoke_callback()
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+fn run_headless_check() -> u8 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed } {
+    let failures: u64 = 0
+
+    // 1. CoreText measurement: "0" and "1" both produce a positive width.
+    let m0 = measure("0", 24.0)?
+    let m1 = measure("1", 24.0)?
+    if m0.width <= 0.0 || m1.width <= 0.0 || m0.height <= 0.0 {
+        failures = failures + 1
+    }
+
+    // 2. CoreGraphics render: hash is non-zero, "0" vs "1" differ, same input is deterministic.
+    let r0a = render("0", 200.0, 100.0, 24.0)?
+    let r0b = render("0", 200.0, 100.0, 24.0)?
+    let r1 = render("1", 200.0, 100.0, 24.0)?
+    if r0a.status != 1 || r0a.hash == 0 || r0a.non_bg_pixels == 0 {
+        failures = failures + 1
+    }
+    if r0a.hash != r0b.hash {
+        failures = failures + 1
+    }
+    if r0a.hash == r1.hash {
+        failures = failures + 1
+    }
+
+    // 3. NSAccessibility: value "0" -> "1" round-trips through AppKit.
+    let a = probe_a11y("Counter", "0", "1")?
+    if a.ok != 1 || a.read_back != "1" {
+        failures = failures + 1
+    }
+
+    // 4. @export callback: C -> Blood -> C round-trip returns the computed value.
+    let cb = invoke_callback_roundtrip()
+    if cb != 47 {
+        failures = failures + 1
+    }
+
+    if failures == 0 {
+        std.sys.Stdio.eprintln("Pulse macOS probe: headless-check OK")
+        0
+    } else {
+        std.sys.Stdio.eprintln("Pulse macOS probe: headless-check FAILED ($failures)")
+        1
+    }
+}
+
+fn run_window_cli(args: Vec<str>) -> u8 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed } {
+    let auto_close_ms: i32 = 0
+    let i = 0
+    while i < args.len() {
+        if args[i] == "--auto-close-ms" && i + 1 < args.len() {
+            auto_close_ms = (std.num.parse_i64(args[i + 1]) ?? 0).to_i32()
+            i = i + 1
+        }
+        i = i + 1
+    }
+
+    std.sys.Stdio.eprintln("Pulse macOS probe: opening AppKit window (auto_close_ms=$auto_close_ms)")
+    let counter = run_window("Counter", 400.0, 300.0, auto_close_ms)?
+    if counter < 0 {
+        std.sys.Stdio.eprintln("Pulse macOS probe: window creation failed")
+        return 1
+    }
+
+    let ev = poll_pointer()
+    while ev.present == 1 {
+        std.sys.Stdio.eprintln("Pulse macOS probe: pointer phase=${ev.phase} at (${ev.x}, ${ev.y})")
+        ev = poll_pointer()
+    }
+
+    std.sys.Stdio.eprintln("Pulse macOS probe: window closed, final counter = $counter")
+    0
+}
+
+fn dispatch(args: Vec<str>) -> u8 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed } {
+    if args.len() >= 1 && args[0] == "--headless-check" {
+        return run_headless_check()?
+    }
+    run_window_cli(args)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { MacProbeHost } {
+            provide { std.mem.Arena } {
+                dispatch(std.os.args()) ?? 1
+            }
+        }
+    }
 }
