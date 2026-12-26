@@ -33,7 +33,18 @@
         "text": "Increment"
       }
     },
-    "semantics": [],
+    "semantics": [
+      {
+        "label": "0",
+        "value": "",
+        "isButton": false
+      },
+      {
+        "label": "Increment\nIncrement",
+        "value": "0",
+        "isButton": true
+      }
+    ],
     "frameCount": 1
   },
   "taps": [
@@ -50,7 +61,7 @@
       ],
       "countAfter": 1,
       "countText": "1",
-      "semanticsValue": "",
+      "semanticsValue": "1",
       "frameCount": 2
     },
     {
@@ -66,7 +77,7 @@
       ],
       "countAfter": 2,
       "countText": "2",
-      "semanticsValue": "",
+      "semanticsValue": "2",
       "frameCount": 3
     }
   ],
@@ -78,8 +89,8 @@
     "gestureSequence": [],
     "countAfter": 2,
     "countText": "2",
-    "semanticsValue": "",
+    "semanticsValue": "2",
     "noOnTapFired": true,
-    "frameCount": 4
+    "frameCount": 3
   }
 }

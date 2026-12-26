@@ -11,12 +11,36 @@
 // The fixtures are byte-for-byte reproducible against the pinned Flutter SDK
 // (see generate_traces.sh). Do NOT regenerate expected fixtures from Pulse
 // itself: these are generated exclusively from the pinned Flutter reference.
+//
+// This harness mirrors the following upstream Flutter behavior and tests
+// (pinned SDK 6655482ec06e547f90abf8ae7590466f4415978d, paths relative to
+// /opt/homebrew/share/flutter):
+//
+//   * Counter tap trace (gesture + semantics + layout):
+//       - packages/flutter/lib/src/widgets/gesture_detector.dart  (tap recognizer)
+//       - packages/flutter/lib/src/widgets/basic.dart             (Semantics widget)
+//       - packages/flutter/test/widgets/gesture_detector_test.dart
+//       - packages/flutter/test/widgets/semantics_test.dart
+//   * Geometry / constraints cases:
+//       - packages/flutter/lib/src/rendering/box.dart             (BoxConstraints)
+//       - packages/flutter/test/rendering/box_constraints_test.dart
+//       - packages/flutter/lib/src/painting/alignment.dart        (Alignment.inscribe)
+//       - packages/flutter/test/painting/alignment_test.dart
+//       - packages/flutter/lib/src/painting/edge_insets.dart      (EdgeInsets.deflateRect)
+//       - packages/flutter/test/painting/edge_insets_test.dart
+//       - bin/cache/pkg/sky_engine/lib/ui/geometry.dart           (Rect/RRect, dart:ui)
+//   * Scheduler callback ordering:
+//       - packages/flutter/lib/src/scheduler/binding.dart         (handleDrawFrame phases)
+//       - packages/flutter/test/scheduler/binding_test.dart       (callback added
+//         during a frame runs on the next frame)
+//       - packages/flutter/test/scheduler/scheduler_test.dart
 
 import 'dart:convert';
 import 'dart:io';
 
 import 'dart:ui' as ui show Color, Offset, Rect, RRect, Size;
 
+import 'package:flutter/rendering.dart' show RenderView;
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/semantics.dart'
     show SemanticsData, SemanticsNode, SemanticsOwner;
@@ -155,10 +179,23 @@ class CounterAppState extends State<CounterApp> {
   }
 }
 
+/// Returns the [SemanticsOwner] that manages the (single) test view's semantics
+/// tree. `renderView.owner` is the view's [PipelineOwner]; its `semanticsOwner`
+/// is created once semantics are enabled via [WidgetTester.ensureSemantics].
+SemanticsOwner? semanticsOwnerOf(WidgetTester tester) {
+  for (final RenderView view in tester.binding.renderViews) {
+    final SemanticsOwner? owner = view.owner?.semanticsOwner;
+    if (owner != null) {
+      return owner;
+    }
+  }
+  return null;
+}
+
 /// Returns the "interesting" semantics nodes (non-empty label/value, or a
 /// button) in pre-order traversal, as label/value/isButton triples.
 List<Map<String, Object?>> semanticsSnapshot(WidgetTester tester) {
-  final SemanticsOwner? owner = tester.binding.rootPipelineOwner.semanticsOwner;
+  final SemanticsOwner? owner = semanticsOwnerOf(tester);
   if (owner == null) {
     return <Map<String, Object?>>[];
   }
@@ -192,7 +229,19 @@ void main() {
 
     final List<String> gestureLog = <String>[];
     int currentCount = 0;
+
+    // The frame count is observed from Flutter's frame scheduler (a persistent
+    // frame callback), not computed by the harness.
     int frameCount = 0;
+    void countFrame(Duration timestamp) {
+      frameCount += 1;
+    }
+
+    // Note: persistent frame callbacks cannot be unregistered (see
+    // SchedulerBinding.addPersistentFrameCallback); the closure below only
+    // mutates a captured local, so leaving it registered for the lifetime of
+    // the test isolate is harmless and mirrors upstream binding_test.dart.
+    SchedulerBinding.instance.addPersistentFrameCallback(countFrame);
 
     final GlobalKey<CounterAppState> appKey = GlobalKey<CounterAppState>();
 
@@ -206,7 +255,6 @@ void main() {
         ),
       ),
     );
-    frameCount += 1;
 
     String buttonValue() {
       for (final Map<String, Object?> node in semanticsSnapshot(tester)) {
@@ -216,6 +264,10 @@ void main() {
       }
       return '';
     }
+
+    // The rendered count text is read from the live widget tree via
+    // `find.text(...)`, never reconstructed from the counter variable.
+    String renderedCountText() => tester.widget<Text>(find.text('$currentCount')).data!;
 
     ui.Rect countTextRect() => tester.getRect(find.text('$currentCount'));
     ui.Rect buttonRect() => tester.getRect(find.byKey(incrementButtonKey));
@@ -233,10 +285,10 @@ void main() {
         'devicePixelRatio': 1.0,
       },
       'initial': <String, Object?>{
-        'count': 0,
-        'countText': '0',
+        'count': appKey.currentState!.count,
+        'countText': renderedCountText(),
         'layout': <String, Object?>{
-          'countText': <String, Object?>{'rect': rectToJson(countTextRect()), 'text': '0'},
+          'countText': <String, Object?>{'rect': rectToJson(countTextRect()), 'text': renderedCountText()},
           'incrementButton': <String, Object?>{'rect': rectToJson(buttonRect()), 'text': 'Increment'},
         },
         'semantics': semanticsSnapshot(tester),
@@ -251,14 +303,19 @@ void main() {
       gestureLog.clear();
       await tester.tapAt(center);
       await tester.pump();
-      frameCount += 1;
-      final int countAfter = appKey.currentState!.count;
+
+      // Assert the exact gesture callback sequence and state transition.
+      expect(gestureLog, <String>['onTapDown', 'onTapUp', 'onTap']);
+      expect(appKey.currentState!.count, i + 1);
+      expect(find.text('${i + 1}'), findsOneWidget);
+      expect(buttonValue(), '${i + 1}');
+
       taps.add(<String, Object?>{
         'label': 'tap-${i + 1}',
         'location': offsetToJson(center),
         'gestureSequence': List<String>.of(gestureLog),
-        'countAfter': countAfter,
-        'countText': '$countAfter',
+        'countAfter': appKey.currentState!.count,
+        'countText': renderedCountText(),
         'semanticsValue': buttonValue(),
         'frameCount': frameCount,
       });
@@ -270,13 +327,15 @@ void main() {
     gestureLog.clear();
     await tester.tapAt(outsideLocation);
     await tester.pump();
-    frameCount += 1;
     final int countAfterOutside = appKey.currentState!.count;
+    expect(gestureLog, isEmpty);
+    expect(countAfterOutside, 2);
+    expect(find.text('2'), findsOneWidget);
     root['adversarialTapOutside'] = <String, Object?>{
       'location': offsetToJson(outsideLocation),
       'gestureSequence': List<String>.of(gestureLog),
       'countAfter': countAfterOutside,
-      'countText': '$countAfterOutside',
+      'countText': renderedCountText(),
       'semanticsValue': buttonValue(),
       'noOnTapFired': gestureLog.isEmpty,
       'frameCount': frameCount,
@@ -493,7 +552,9 @@ void main() {
       log.add('post:PF1');
       // A post-frame callback scheduled inside another post-frame callback is
       // deferred to the NEXT frame (the current frame's list was already
-      // copied and cleared). scheduleFrameCallback schedules that next frame.
+      // copied and cleared). `scheduleFrameCallback` below schedules that next
+      // frame; the follow-up post-frame callback would NOT get a frame by
+      // itself.
       binding.addPostFrameCallback((_) => log.add('post:PF2'));
       binding.scheduleFrameCallback((_) => log.add('transient:T4'));
     });
@@ -511,6 +572,24 @@ void main() {
     await tester.pump();
     frames.add(<String, Object?>{'pump': 3, 'events': List<String>.of(log)});
     log.clear();
+
+    // Assert the exact callback ordering per frame (transient -> persistent ->
+    // post-frame), that the cancelled callback never fired, and that the
+    // post-frame callback added inside another post-frame callback runs on the
+    // next frame.
+    expect(
+      frames[0]['events'],
+      <String>['transient:T1', 'transient:T2', 'persistent:P1', 'persistent:P2', 'post:PF1'],
+    );
+    expect(
+      frames[1]['events'],
+      <String>['transient:T4', 'persistent:P1', 'persistent:P2', 'post:PF2'],
+    );
+    expect(frames[2]['events'], isEmpty);
+    final List<String> allEvents = <String>[
+      for (final Map<String, Object?> frame in frames) ...(frame['events']! as List<String>),
+    ];
+    expect(allEvents, isNot(contains('transient:T3-CANCELLED')));
 
     writeFixture('scheduler_order_trace.json', <String, Object?>{
       'schema_version': 1,
