@@ -14,8 +14,8 @@
 | `physics` | 7 / 9 | `packages/pulse_physics` | TBD | missing | — |
 | `animation` | 8 / 12 | `packages/pulse_animation` | TBD | missing | — |
 | `gestures` | 27 / 32 | `packages/pulse_gestures` | TBD (Wave 2) | missing | — |
-| `painting` | 48 / 52 | `packages/pulse_painting` | T-001 (geometry subset) / Wave 2 | missing | — |
-| `rendering` | 48 / 81 | `packages/pulse_rendering` | T-001 (BoxConstraints) / Wave 2 | missing | — |
+| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry` | T-001 (EdgeInsets, Alignment) / Wave 2 | implemented (subset verified: `EdgeInsets`, `Alignment`; colors/borders/text pending) | [T-001.md](evidence/T-001.md) |
+| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001 (BoxConstraints) / Wave 2 | implemented (subset verified: `BoxConstraints`; RenderBox tree pending) | [T-001.md](evidence/T-001.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | TBD (Wave 2) | missing | — |
 | `services` | 53 / 43 | `packages/pulse_services` | TBD | missing | — |
 | `widgets` | 186 / 387 | `packages/pulse_widgets` | TBD (Wave 2) | missing | — |
@@ -40,7 +40,7 @@
 
 | Upstream Engine Area | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
-| `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | missing | — |
+| `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | implemented (subset verified: `Offset`, `Size`, `Rect`, `Radius`, `RRect`, lerp/clamp; remaining `dart:ui` pending) | [T-001.md](evidence/T-001.md) |
 | `display_list` | 171 | `packages/pulse_display_list` | TBD (Wave 2) | missing | — |
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | TBD (Wave 2) | missing | — |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | TBD | missing | — |
