@@ -1,0 +1,69 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_scheduler
+
+@derive(Copy, Eq, Ord, Show)
+pub struct Priority { pub value: i64 }
+
+pub const PRIORITY_IDLE: Priority = Priority { value: 0 }
+pub const PRIORITY_ANIMATION: Priority = Priority { value: 100000 }
+pub const PRIORITY_TOUCH: Priority = Priority { value: 200000 }
+pub const PRIORITY_MAX_OFFSET: i64 = 10000
+
+fn bounded(offset: i64) -> i64 {
+    if offset > PRIORITY_MAX_OFFSET { return PRIORITY_MAX_OFFSET }
+    if offset < -PRIORITY_MAX_OFFSET { return -PRIORITY_MAX_OFFSET }
+    offset
+}
+
+pub fn Priority.add(p: Priority, offset: i64) -> Priority {
+    Priority { value: p.value + bounded(offset) }
+}
+
+pub fn Priority.sub(p: Priority, offset: i64) -> Priority {
+    Priority { value: p.value - bounded(offset) }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ScheduledTask {
+    pub id: u64
+    pub priority: Priority
+    pub tag: u64
+}
+
+// Max heap with monotonic IDs as FIFO tie breakers.
+fn precedes(a: ScheduledTask, b: ScheduledTask) -> bool {
+    a.priority > b.priority || (a.priority == b.priority && a.id < b.id)
+}
+
+pub fn SchedulerBinding.schedule_task(mut s: SchedulerBinding, priority: Priority, tag: u64) -> u64 {
+    let id = s.ids.alloc().raw
+    let i = s.tasks.len()
+    s.tasks.push(ScheduledTask { id, priority, tag })
+    while i > 0 {
+        let parent = (i - 1) / 2
+        if !precedes(s.tasks[i], s.tasks[parent]) { break }
+        s.tasks.swap(i, parent)
+        i = parent
+    }
+    id
+}
+
+pub fn SchedulerBinding.pop_next_task(mut s: SchedulerBinding, strategy_min_priority: Priority) -> Option<ScheduledTask> {
+    if s.tasks.is_empty() || s.tasks[0].priority < strategy_min_priority { return .None }
+    let task = s.tasks[0]
+    let n = s.tasks.len() - 1
+    s.tasks.swap(0, n)
+    s.tasks.truncate(n)
+    let i: u64 = 0
+    while 2 * i + 1 < n {
+        let child = 2 * i + 1
+        if child + 1 < n && precedes(s.tasks[child + 1], s.tasks[child]) {
+            child = child + 1
+        }
+        if !precedes(s.tasks[child], s.tasks[i]) { break }
+        s.tasks.swap(i, child)
+        i = child
+    }
+    .Some(task)
+}

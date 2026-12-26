@@ -1,0 +1,48 @@
+namespace pulse_scheduler
+
+pub struct FakeClock {
+    priv time: pulse_foundation.Duration
+}
+
+pub fn FakeClock.new(start: pulse_foundation.Duration) -> FakeClock { FakeClock { time: start } }
+pub fn FakeClock.now(c: FakeClock) -> pulse_foundation.Duration { c.time }
+pub fn FakeClock.advance(mut c: FakeClock, delta: pulse_foundation.Duration) {
+    c.time = c.time.add(delta)
+}
+pub fn FakeClock.set(mut c: FakeClock, t: pulse_foundation.Duration) { c.time = t }
+
+pub struct TestScheduler {
+    pub clock: FakeClock
+    pub binding: SchedulerBinding
+}
+
+pub fn TestScheduler.new() -> TestScheduler {
+    TestScheduler {
+        clock: FakeClock.new(pulse_foundation.DURATION_ZERO)
+        binding: SchedulerBinding.new()
+    }
+}
+
+pub fn TestScheduler.pump_frame(mut h: TestScheduler, delta: pulse_foundation.Duration) -> Vec<FiredCallback> {
+    h.clock.advance(delta)
+    let events = h.binding.begin_frame(.Some(h.clock.now()))
+    events.append_copy(h.binding.handle_draw_frame())
+    events
+}
+
+pub fn TestScheduler.pump_frames(mut h: TestScheduler, count: u64, delta: pulse_foundation.Duration) -> Vec<FiredCallback> {
+    let events = Vec.new<FiredCallback>()
+    for i in 0..count {
+        events.append_copy(h.pump_frame(delta))
+    }
+    events
+}
+
+pub fn TestScheduler.pump_until_no_frame_scheduled(mut h: TestScheduler, delta: pulse_foundation.Duration, max_frames: u64) -> u64 {
+    let count: u64 = 0
+    while count < max_frames && h.binding.has_scheduled_frame() {
+        h.pump_frame(delta)
+        count = count + 1
+    }
+    count
+}
