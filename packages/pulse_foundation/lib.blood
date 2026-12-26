@@ -1,0 +1,118 @@
+namespace pulse_foundation
+
+/// Microsecond-precision duration matching Dart's `Duration`.
+/// Upstream reference: dart:core Duration (used across Flutter scheduler, animation, gestures).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct Duration {
+    pub in_microseconds: i64
+}
+
+pub const DURATION_ZERO: Duration = Duration { in_microseconds: 0 }
+pub const MICROSECONDS_PER_MILLISECOND: i64 = 1000
+pub const MICROSECONDS_PER_SECOND: i64 = 1000000
+
+pub fn Duration.from_microseconds(us: i64) -> Duration {
+    Duration { in_microseconds: us }
+}
+
+pub fn Duration.from_milliseconds(ms: i64) -> Duration {
+    Duration { in_microseconds: ms * MICROSECONDS_PER_MILLISECOND }
+}
+
+pub fn Duration.from_seconds(s: i64) -> Duration {
+    Duration { in_microseconds: s * MICROSECONDS_PER_SECOND }
+}
+
+pub fn Duration.in_milliseconds(d: Duration) -> i64 {
+    d.in_microseconds / MICROSECONDS_PER_MILLISECOND
+}
+
+pub fn Duration.in_seconds(d: Duration) -> i64 {
+    d.in_microseconds / MICROSECONDS_PER_SECOND
+}
+
+pub fn Duration.add(a: Duration, b: Duration) -> Duration {
+    Duration { in_microseconds: a.in_microseconds + b.in_microseconds }
+}
+
+pub fn Duration.sub(a: Duration, b: Duration) -> Duration {
+    Duration { in_microseconds: a.in_microseconds - b.in_microseconds }
+}
+
+pub fn Duration.is_negative(d: Duration) -> bool {
+    d.in_microseconds < 0
+}
+
+pub fn Duration.abs(d: Duration) -> Duration {
+    if d.in_microseconds < 0 {
+        Duration { in_microseconds: -d.in_microseconds }
+    } else {
+        d
+    }
+}
+
+/// Stable identifier handle used across widgets, elements, render objects,
+/// semantics nodes, and scheduler callbacks (replaces Dart object identity).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub struct NodeId {
+    pub raw: u64
+}
+
+pub const NODE_ID_NONE: NodeId = NodeId { raw: 0 }
+
+pub fn NodeId.new(raw: u64) -> NodeId {
+    NodeId { raw }
+}
+
+pub fn NodeId.is_none(id: NodeId) -> bool {
+    id.raw == 0
+}
+
+/// Monotonic ID allocator for deterministic object identity.
+pub struct IdGen {
+    priv next: u64 = 1
+}
+
+pub fn IdGen.new() -> IdGen {
+    IdGen { next: 1 }
+}
+
+pub fn IdGen.alloc(mut g: IdGen) -> NodeId {
+    let id = NodeId { raw: g.next }
+    g.next = g.next + 1
+    id
+}
+
+/// Widget / Element key matching Flutter's `Key` / `ValueKey` hierarchy.
+/// Upstream reference: packages/flutter/lib/src/foundation/key.dart
+@derive(Eq, Hash, Show)
+pub enum Key {
+    None,
+    ValueInt(i64),
+    ValueStr(str),
+    Unique(u64),
+}
+
+/// Common foundation errors (replacing Dart ArgumentError / StateError).
+@derive(Copy, Eq, Show)
+pub enum FoundationError {
+    InvalidArgument,
+    InvalidState,
+    NotFound,
+    Disposed,
+}
+
+/// Floating-point near-equality helper matching Flutter's `nearEqual`
+/// (packages/flutter/lib/src/physics/tolerance.dart & foundation).
+pub fn near_equal(a: f64, b: f64, epsilon: f64) -> bool {
+    if a == b {
+        return true
+    }
+    let diff = a - b
+    let abs_diff = if diff < 0.0 { -diff } else { diff }
+    abs_diff <= epsilon
+}
+
+pub fn pulse_version() -> str {
+    "0.1.0-bootstrap"
+}

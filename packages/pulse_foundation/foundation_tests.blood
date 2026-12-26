@@ -1,0 +1,45 @@
+namespace pulse_foundation
+
+test "duration conversions and arithmetic" {
+    let d1 = Duration.from_milliseconds(16)
+    assert d1.in_microseconds == 16000
+    assert d1.in_milliseconds() == 16
+    assert d1.in_seconds() == 0
+
+    let d2 = Duration.from_seconds(2)
+    assert d2.in_milliseconds() == 2000
+    assert d2.in_seconds() == 2
+
+    let sum = Duration.add(d1, d2)
+    assert sum.in_microseconds == 2016000
+
+    let diff = Duration.sub(d1, d2)
+    assert diff.is_negative()
+    assert diff.abs().in_microseconds == 1984000
+    assert !DURATION_ZERO.is_negative()
+}
+
+test "id generator produces monotonic non-zero ids" {
+    let g = IdGen.new()
+    let a = g.alloc()
+    let b = g.alloc()
+    assert !a.is_none()
+    assert a.raw == 1
+    assert b.raw == 2
+    assert a != b
+    assert NODE_ID_NONE.is_none()
+}
+
+test "keys equality" {
+    assert Key.ValueInt(42) == Key.ValueInt(42)
+    assert Key.ValueInt(42) != Key.ValueInt(43)
+    assert Key.ValueStr("counter") == Key.ValueStr("counter")
+    assert Key.Unique(1) != Key.Unique(2)
+}
+
+test "near_equal handles exact, epsilon, and infinity" {
+    assert near_equal(1.0, 1.0, 0.0)
+    assert near_equal(1.0, 1.0005, 0.001)
+    assert !near_equal(1.0, 1.01, 0.001)
+    assert near_equal(std.f64.INFINITY, std.f64.INFINITY, 0.001)
+}

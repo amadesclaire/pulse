@@ -1,0 +1,11 @@
+namespace pulse_macos_probe
+
+/// Placeholder marker replaced by T-003 (macOS Host Feasibility Probe).
+pub fn probe_ready() -> bool {
+    let _v = pulse_foundation.pulse_version()
+    true
+}
+
+test "pulse_macos_probe baseline smoke" {
+    assert probe_ready()
+}

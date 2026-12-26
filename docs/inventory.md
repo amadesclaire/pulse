@@ -1,0 +1,76 @@
+# Pulse Upstream Coverage Inventory
+
+- **Pinned Flutter Reference:** `flutter/flutter` commit `6655482ec06e547f90abf8ae7590466f4415978d` (`flutter-3.47-candidate.0`, engine sync `5d531788691ec3404cac0cee66ead4007b177363`)
+- **Local Reference Checkout (read-only):** `/opt/homebrew/share/flutter`
+- **Blood Toolchain:** `blood 0.0.24 (store vintage #e480e909)`
+- **Status Legend:** `missing` | `blocked` | `bridged` | `implemented` | `verified`
+
+## 1. Framework (`packages/flutter/lib/src/*`)
+
+| Upstream Component | Upstream Files (src / test) | Pulse Target Package | Owner Ticket | Status | Evidence |
+|---|---:|---|---|---|---|
+| `foundation` | 42 / 32 | `packages/pulse_foundation` | T-000 (partial) | implemented (subset: Duration, NodeId, Key, near_equal; remaining symbols pending) | [T-000-bootstrap.md](evidence/T-000-bootstrap.md) |
+| `scheduler` | 5 / 9 | `packages/pulse_scheduler` | T-002 | missing (scaffolded) | — |
+| `physics` | 7 / 9 | `packages/pulse_physics` | TBD | missing | — |
+| `animation` | 8 / 12 | `packages/pulse_animation` | TBD | missing | — |
+| `gestures` | 27 / 32 | `packages/pulse_gestures` | TBD (Wave 2) | missing | — |
+| `painting` | 48 / 52 | `packages/pulse_painting` | T-001 (geometry subset) / Wave 2 | missing | — |
+| `rendering` | 48 / 81 | `packages/pulse_rendering` | T-001 (BoxConstraints) / Wave 2 | missing | — |
+| `semantics` | 5 / 10 | `packages/pulse_semantics` | TBD (Wave 2) | missing | — |
+| `services` | 53 / 43 | `packages/pulse_services` | TBD | missing | — |
+| `widgets` | 186 / 387 | `packages/pulse_widgets` | TBD (Wave 2) | missing | — |
+| `material` | 198 / 195 | `packages/pulse_material` | TBD | missing | — |
+| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | TBD | missing | — |
+| `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
+
+## 2. Other Upstream Dart Packages (`packages/*`)
+
+| Upstream Package | Upstream Files (lib / test) | Pulse Target | Owner Ticket | Status | Evidence |
+|---|---:|---|---|---|---|
+| `flutter_test` | 40 / 51 | `packages/pulse_test` | TBD (Wave 2) | missing | — |
+| `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | TBD | missing | — |
+| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | TBD | missing | — |
+| `flutter_driver` | 42 / 13 | `packages/pulse_driver` | TBD | missing | — |
+| `integration_test` | 12 / 7 | `packages/pulse_integration_test` | TBD | missing | — |
+| `flutter_goldens` | 2 / 2 | `packages/pulse_goldens` | TBD | missing | — |
+| `flutter_web_plugins` | 8 / 5 | `embedders/pulse_web` | TBD | missing | — |
+| `fuchsia_remote_debug_protocol` | 7 / 4 | `tools/pulse_vm_service` | TBD | missing | — |
+
+## 3. Engine & `dart:ui` (`engine/src/flutter/*`)
+
+| Upstream Engine Area | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
+|---|---:|---|---|---|---|
+| `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | missing | — |
+| `display_list` | 171 | `packages/pulse_display_list` | TBD (Wave 2) | missing | — |
+| `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | TBD (Wave 2) | missing | — |
+| `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | TBD | missing | — |
+| `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
+| `runtime` & `shell/common` | 142 | `packages/pulse_engine` | TBD | missing | — |
+
+## 4. Platform Embedders & Runners (`engine/src/flutter/shell/platform/*`)
+
+| Platform | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
+|---|---:|---|---|---|---|
+| macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe` -> `embedders/pulse_macos` | T-003 (probe) | missing (scaffolded) | — |
+| iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | TBD | missing | — |
+| Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | TBD | missing | — |
+| Linux (`linux`) | 220 | `embedders/pulse_linux` | TBD | missing | — |
+| Windows (`windows`) | 187 | `embedders/pulse_windows` | TBD | missing | — |
+| Android (`android`) | 367 | `embedders/pulse_android` | TBD | missing | — |
+| C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | TBD | missing | — |
+
+## 5. Reference Fixtures & Benchmarks
+
+| Deliverable | Target | Owner Ticket | Status | Evidence |
+|---|---|---|---|---|
+| Pinned Flutter reference traces (counter app, hit test, tap gesture, frame order, semantics) | `reference/traces/` | T-004 | missing | — |
+| Milestone 1 macOS Counter App + headless parity test | `apps/counter/` | TBD (Wave 2/3) | missing | — |
+
+## 6. External SDK & OS Dependencies Inventory
+
+| Dependency | Layer | Purpose | Status |
+|---|---|---|---|
+| macOS Cocoa / AppKit, CoreGraphics, CoreText, QuartzCore, NSAccessibility | OS Framework (macOS) | Windowing, input events, 2D/text backing surface, VoiceOver accessibility | Planned (probed in T-003) |
+| macOS Metal | OS Framework (macOS/iOS) | GPU rasterizer backend | Planned |
+| Clang / Apple SDK | Host build toolchain | Compiles Blood native binaries and minimal OS C/Obj-C FFI shims | Available on founding Mac |
+| Pinned Flutter SDK (`/opt/homebrew/share/flutter`) | Reference oracle ONLY | Generates reference traces & behavioral comparisons; never linked into Pulse | Verified (`6655482ec06e547f90abf8ae7590466f4415978d`) |

@@ -1,0 +1,7 @@
+Workspace {
+    members: [
+        "packages/*",
+        "embedders/*",
+    ]
+    toolchain: "0.0.24"
+}

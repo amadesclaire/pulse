@@ -1,0 +1,22 @@
+# Blood compiler & build artifacts
+.blood/
+*.exe
+*.dll
+*.dylib
+*.so
+*.a
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/target/
+/build/
+
+# Local overnight coordinator & worker state
+.pulse/
+
+# OS / editor noise
+.DS_Store
+*.swp
+*.swo

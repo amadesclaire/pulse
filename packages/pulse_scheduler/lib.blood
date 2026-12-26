@@ -1,0 +1,11 @@
+namespace pulse_scheduler
+
+/// Placeholder marker replaced by T-002 (Scheduler, Ticker & FakeClock).
+pub fn package_ready() -> bool {
+    let _z = pulse_foundation.DURATION_ZERO
+    true
+}
+
+test "pulse_scheduler baseline smoke" {
+    assert package_ready()
+}

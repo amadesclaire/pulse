@@ -1,0 +1,10 @@
+namespace pulse_geometry
+
+/// Placeholder marker replaced by T-001 (Geometry & BoxConstraints).
+pub fn package_ready() -> bool {
+    true
+}
+
+test "pulse_geometry baseline smoke" {
+    assert package_ready()
+}

@@ -1,0 +1,7 @@
+Package {
+    name: "pulse_scheduler"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "pulse_foundation" }
+    ]
+}
