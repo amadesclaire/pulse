@@ -1,0 +1,22 @@
+name: flutter_counter_ref
+description: >-
+  Pinned-Flutter reference fixture generator for Pulse parity verification.
+  Generates deterministic JSON reference traces (counter tap trace, geometry /
+  constraints cases, and scheduler callback ordering) using only the local
+  pinned Flutter SDK at /opt/homebrew/share/flutter.
+publish_to: none
+version: 0.0.1
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: false

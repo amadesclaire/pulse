@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "schedulerPhaseAfterFrames": "SchedulerPhase.idle",
+  "transientCallbackCountAfterFrames": 0,
+  "frames": [
+    {
+      "pump": 1,
+      "events": [
+        "transient:T1",
+        "transient:T2",
+        "persistent:P1",
+        "persistent:P2",
+        "post:PF1"
+      ]
+    },
+    {
+      "pump": 2,
+      "events": [
+        "transient:T4",
+        "persistent:P1",
+        "persistent:P2",
+        "post:PF2"
+      ]
+    },
+    {
+      "pump": 3,
+      "events": []
+    }
+  ]
+}
