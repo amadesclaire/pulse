@@ -45,7 +45,7 @@
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | T-014 | verified (`LayerNode`/`LayerKind`, `SceneBuilder`, `Scene`, `compute_paint_bounds`, `flatten`, `compute_damage_rect`) | [T-014.md](evidence/T-014.md) |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | T-018 | verified (pure-Blood software RGBA8888 `DisplayList`/`Scene` rasterizer, SrcOver blending, bitmap font, PPM export, `GoldenDiff`; GPU/Metal pending) | [T-018.md](evidence/T-018.md) |
 | `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
-| `runtime` & `shell/common` | 142 | `packages/pulse_engine` | T-027 | scaffolded | — |
+| `runtime` & `shell/common` | 142 | `packages/pulse_engine` | T-027 | verified (`ViewConfiguration`, `AppLifecycleState`, `PlatformDispatcher`, unified `PulseEngine` shell, hot-reload `reassemble` preserving `StatefulHost` state) | [T-027.md](evidence/T-027.md) |
 
 ## 4. Platform Embedders & Runners (`engine/src/flutter/shell/platform/*`)
 
