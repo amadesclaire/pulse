@@ -1,10 +1,116 @@
 namespace pulse_test
 
-/// Placeholder marker replaced by T-017 (WidgetTester, Finder, tap/drag/enter_text, pump/pump_and_settle).
-pub fn package_ready() -> bool {
-    pulse_widgets.package_ready()
+// Flutter Authors, BSD-3-Clause (LICENSE.flutter). flutter_test/lib/src/
+// widget_tester.dart and controller.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+pub fn package_ready() -> bool { pulse_widgets.package_ready() }
+
+@derive(Copy, Eq, Show)
+pub enum TestTimeoutError { FrameLimit }
+
+pub struct WidgetTester {
+    pub binding: pulse_widgets.WidgetsBinding
+    priv tree: Option<pulse_widgets.WidgetNode> = .None
+    priv specs: Map<u64, pulse_widgets.StatefulWidgetSpec>
+    priv nodes: Vec<FoundNode>
+    priv pointer: u64 = 0
+    /// Runs after each drawn frame. Return true to request another frame.
+    pub post_frame: Option<fn(u64) -> bool> = .None
 }
 
-test "pulse_test baseline smoke" {
-    assert package_ready()
+pub fn WidgetTester.new(viewport_size: pulse_geometry.Size, device_pixel_ratio: f64) -> WidgetTester {
+    let binding = pulse_widgets.WidgetsBinding.new()
+    binding.viewport_size = viewport_size
+    binding.device_pixel_ratio = device_pixel_ratio
+    WidgetTester {
+        binding,
+        specs: Map.new<u64, pulse_widgets.StatefulWidgetSpec>(),
+        nodes: Vec.new<FoundNode>(),
+    }
+}
+
+/// Register here so inspection can resolve the same pure builder at mounted State.
+pub fn WidgetTester.register_stateful_widget(mut t: WidgetTester, tag: u64, move spec: pulse_widgets.StatefulWidgetSpec) {
+    t.specs.insert(tag, spec)
+    t.binding.register_stateful_widget(tag, move spec)
+}
+
+pub fn WidgetTester.pump_widget(mut t: WidgetTester, move tree: pulse_widgets.WidgetNode) -> pulse_widgets.FrameOutput {
+    let attached = try t.binding.attach_root(tree.clone())
+    assert attached.is_ok()
+    t.tree = .Some(move tree)
+    t.pump(pulse_foundation.DURATION_ZERO)
+}
+
+/// WidgetsBinding owns the FakeClock. Even an idle pump advances it.
+pub fn WidgetTester.pump(mut t: WidgetTester, duration: pulse_foundation.Duration) -> pulse_widgets.FrameOutput {
+    let before = t.binding.frame_number()
+    let result = try t.binding.pump_frame(duration)
+    let .Ok(frame) = move result else {
+        assert false
+        return pulse_widgets.FrameOutput {
+            display_list: t.binding.last_display_list(),
+            semantics_update: t.binding.last_semantics(),
+            frame_number: t.binding.frame_number(),
+        }
+    }
+    if frame.frame_number != before {
+        let indexed = try index_frame(mut t)
+        assert indexed.is_ok()
+        if t.post_frame is .Some(callback) {
+            if callback(frame.frame_number) {
+                if t.binding.root_element_id() is .Some(root) {
+                    t.binding.mark_state_dirty(root)
+                }
+            }
+        }
+    }
+    frame
+}
+
+pub fn WidgetTester.pump_and_settle(mut t: WidgetTester, frame_interval: pulse_foundation.Duration, max_frames: u64) -> u64 fails { TestTimeoutError } {
+    let count: u64 = 0
+    while count < max_frames {
+        let _ = t.pump(frame_interval)
+        count = count + 1
+        if !t.binding.has_scheduled_frame() { return count }
+    }
+    fail TestTimeoutError.FrameLimit
+}
+
+priv fn dispatch(mut t: WidgetTester, event: pulse_gestures.PointerEvent, mut out: Vec<pulse_gestures.TapEvent>) {
+    for action in t.binding.handle_pointer_event(event) {
+        out.push(action.event)
+    }
+}
+
+pub fn WidgetTester.tap_at(mut t: WidgetTester, location: pulse_geometry.Offset) -> Vec<pulse_gestures.TapEvent> {
+    let out = Vec.new<pulse_gestures.TapEvent>()
+    t.pointer = t.pointer + 1
+    let id = t.pointer
+    dispatch(mut t, pulse_gestures.PointerEvent.down(id, location), mut out)
+    dispatch(mut t, pulse_gestures.PointerEvent.up(id, location), mut out)
+    out
+}
+
+pub fn WidgetTester.tap(mut t: WidgetTester, finder: Finder) -> Vec<pulse_gestures.TapEvent> fails { FinderError } {
+    let center = t.get_center(finder)?
+    t.tap_at(center)
+}
+
+pub fn WidgetTester.drag(mut t: WidgetTester, finder: Finder, offset: pulse_geometry.Offset, steps: u64) -> Vec<pulse_gestures.TapEvent> fails { FinderError } {
+    if steps == 0 { fail FinderError.ZeroSteps }
+    let start = t.get_center(finder)?
+    let out = Vec.new<pulse_gestures.TapEvent>()
+    t.pointer = t.pointer + 1
+    let id = t.pointer
+    dispatch(mut t, pulse_gestures.PointerEvent.down(id, start), mut out)
+    let last = start
+    for i in 0..steps {
+        let pos = start.add(offset.mul((i + 1).to_f64() / steps.to_f64()))
+        dispatch(mut t, pulse_gestures.PointerEvent.move_ev(id, pos, pos.sub(last)), mut out)
+        last = pos
+    }
+    dispatch(mut t, pulse_gestures.PointerEvent.up(id, last), mut out)
+    out
 }

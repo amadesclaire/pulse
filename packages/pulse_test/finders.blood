@@ -1,0 +1,98 @@
+namespace pulse_test
+
+// Adapted from flutter_test/lib/src/{finders,matchers,controller}.dart.
+// Copyright The Flutter Authors. See LICENSE.flutter.
+@derive(Eq, Show)
+pub enum Finder {
+    FindText { text: str },
+    FindTextContaining { substring: str },
+    FindByKey { key: pulse_foundation.Key },
+    FindBySemanticsLabel { label: str },
+    FindBySemanticsValue { value: str },
+    FindButtons,
+}
+
+@derive(Show)
+pub struct FoundNode {
+    pub id: pulse_foundation.NodeId
+    pub key: pulse_foundation.Key
+    pub rect: pulse_geometry.Rect
+    pub center: pulse_geometry.Offset
+    pub text: Option<str> = .None
+    pub label: Option<str> = .None
+    pub value: Option<str> = .None
+    pub is_button: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum FinderError { NoMatch, MultipleMatches, ZeroSteps }
+
+@derive(Copy, Eq, Show)
+pub enum WidgetMatcher { Exactly(u64), AtLeastOne }
+
+pub const finds_nothing: WidgetMatcher = .Exactly(0)
+pub const finds_one_widget: WidgetMatcher = .Exactly(1)
+pub const finds_at_least_one_widget: WidgetMatcher = .AtLeastOne
+
+pub fn finds_n_widgets(n: u64) -> WidgetMatcher { .Exactly(n) }
+
+@derive(Copy, Eq, Show)
+pub struct MatchResult {
+    pub actual: u64
+    pub matched: bool
+}
+
+@derive(Show)
+pub struct TestAssertionError {
+    pub finder: Finder
+    pub expected: WidgetMatcher
+    pub actual: u64
+}
+
+pub fn WidgetMatcher.evaluate(m: WidgetMatcher, actual: u64) -> MatchResult {
+    let matched = match m {
+        .Exactly(n) => actual == n,
+        .AtLeastOne => actual > 0,
+    }
+    MatchResult { matched, actual }
+}
+
+priv fn matches_node(f: Finder, node: FoundNode) -> bool {
+    match f {
+        .FindText { text } => node.text == .Some(text.clone()),
+        .FindTextContaining { substring } => {
+            if node.text is .Some(s) { s.contains(substring) } else { false }
+        },
+        .FindByKey { key } => node.key != .None && node.key == key,
+        .FindBySemanticsLabel { label } => node.label == .Some(label.clone()),
+        .FindBySemanticsValue { value } => node.value == .Some(value.clone()),
+        .FindButtons => node.is_button,
+    }
+}
+
+pub fn WidgetTester.find(t: WidgetTester, finder: Finder) -> Vec<FoundNode> {
+    let out = Vec.new<FoundNode>()
+    for node in t.nodes {
+        if matches_node(finder, node) { out.push(node.clone()) }
+    }
+    out
+}
+
+pub fn WidgetTester.assert_finds(t: WidgetTester, finder: Finder, matcher: WidgetMatcher) fails { TestAssertionError } {
+    let result = matcher.evaluate(t.find(finder).len())
+    if !result.matched {
+        fail TestAssertionError { finder: finder.clone(), expected: matcher, actual: result.actual }
+    }
+}
+
+pub fn WidgetTester.get_rect(t: WidgetTester, finder: Finder) -> pulse_geometry.Rect fails { FinderError } {
+    let nodes = t.find(finder)
+    if nodes.is_empty() { fail FinderError.NoMatch }
+    if nodes.len() > 1 { fail FinderError.MultipleMatches }
+    nodes[0].rect
+}
+
+pub fn WidgetTester.get_center(t: WidgetTester, finder: Finder) -> pulse_geometry.Offset fails { FinderError } {
+    let rect = t.get_rect(finder)?
+    rect.center()
+}
