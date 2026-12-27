@@ -1,0 +1,229 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/arena.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// GestureArenaMember callbacks become ArenaAction values because Blood stored
+// function pointers cannot capture. Members are pulse_foundation.NodeId
+// handles. Flutter's default-winner microtask is resolved synchronously:
+// Pulse has no implicit microtask queue, and the ticket requires that a
+// single member wins on close and that rejecting all but one makes the last
+// member win.
+
+/// Whether the gesture was accepted or rejected (`GestureDisposition`).
+@derive(Copy, Eq, Show)
+pub enum GestureDisposition {
+    Accepted,
+    Rejected,
+}
+
+/// Outcome delivered to a former arena member.
+@derive(Copy, Eq, Show)
+pub enum ArenaAction {
+    Accept { pointer: u64, member: pulse_foundation.NodeId },
+    Reject { pointer: u64, member: pulse_foundation.NodeId },
+}
+
+struct GestureArena {
+    members: Vec<pulse_foundation.NodeId>
+    is_open: bool
+    is_held: bool
+    has_pending_sweep: bool
+    eager_winner: Option<pulse_foundation.NodeId>
+}
+
+pub struct GestureArenaManager {
+    priv arenas: Map<u64, GestureArena>
+}
+
+pub fn GestureArenaManager.new() -> GestureArenaManager {
+    GestureArenaManager { arenas: Map.new<u64, GestureArena>() }
+}
+
+priv fn GestureArena.fresh() -> GestureArena {
+    GestureArena {
+        members: Vec.new<pulse_foundation.NodeId>(),
+        is_open: true,
+        is_held: false,
+        has_pending_sweep: false,
+        eager_winner: .None,
+    }
+}
+
+priv fn remove_first(members: Vec<pulse_foundation.NodeId>, member: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    let next = Vec.new<pulse_foundation.NodeId>()
+    let removed = false
+    for m in members {
+        if !removed && m == member {
+            removed = true
+        } else {
+            next.push(m)
+        }
+    }
+    next
+}
+
+priv fn contains_member(members: Vec<pulse_foundation.NodeId>, member: pulse_foundation.NodeId) -> bool {
+    for m in members {
+        if m == member {
+            return true
+        }
+    }
+    false
+}
+
+priv fn resolve_in_favor(pointer: u64, state: GestureArena, member: pulse_foundation.NodeId) -> Vec<ArenaAction> {
+    let actions = Vec.new<ArenaAction>()
+    for rejected in state.members {
+        if rejected != member {
+            actions.push(ArenaAction.Reject { pointer, member: rejected })
+        }
+    }
+    actions.push(ArenaAction.Accept { pointer, member })
+    actions
+}
+
+priv fn default_winner(pointer: u64, state: GestureArena) -> Vec<ArenaAction> {
+    let actions = Vec.new<ArenaAction>()
+    if state.members.len() == 1 {
+        actions.push(ArenaAction.Accept { pointer, member: state.members[0] })
+    }
+    actions
+}
+
+priv fn try_resolve(pointer: u64, move state: GestureArena) -> (bool, Vec<ArenaAction>, GestureArena) {
+    // Returns (resolved_and_removed, actions, state_if_kept).
+    if state.members.len() == 1 {
+        return (true, default_winner(pointer, state), state)
+    }
+    if state.members.is_empty() {
+        return (true, Vec.new<ArenaAction>(), state)
+    }
+    if state.eager_winner is .Some(winner) {
+        return (true, resolve_in_favor(pointer, state, winner), state)
+    }
+    (false, Vec.new<ArenaAction>(), state)
+}
+
+/// Add a member to the arena for `pointer`, opening the arena if needed.
+pub fn GestureArenaManager.add(mut arena: GestureArenaManager, pointer: u64, member: pulse_foundation.NodeId) {
+    if arena.arenas.contains(pointer) {
+        let state = arena.arenas.remove(pointer).unwrap_or(GestureArena.fresh())
+        assert state.is_open
+        state.members.push(member)
+        arena.arenas.insert(pointer, move state)
+    } else {
+        let state = GestureArena.fresh()
+        state.members.push(member)
+        arena.arenas.insert(pointer, move state)
+    }
+}
+
+/// Close the arena to new members and try to resolve it.
+pub fn GestureArenaManager.close(mut arena: GestureArenaManager, pointer: u64) -> Vec<ArenaAction> {
+    if !arena.arenas.contains(pointer) {
+        return Vec.new<ArenaAction>()
+    }
+    let state = arena.arenas.remove(pointer).unwrap_or(GestureArena.fresh())
+    state.is_open = false
+    let outcome = try_resolve(pointer, move state)
+    if outcome.0 {
+        outcome.1
+    } else {
+        arena.arenas.insert(pointer, move outcome.2)
+        Vec.new<ArenaAction>()
+    }
+}
+
+/// Force resolution, giving the win to the first remaining member.
+pub fn GestureArenaManager.sweep(mut arena: GestureArenaManager, pointer: u64) -> Vec<ArenaAction> {
+    if !arena.arenas.contains(pointer) {
+        return Vec.new<ArenaAction>()
+    }
+    let state = arena.arenas.remove(pointer).unwrap_or(GestureArena.fresh())
+    assert !state.is_open
+    if state.is_held {
+        state.has_pending_sweep = true
+        arena.arenas.insert(pointer, move state)
+        return Vec.new<ArenaAction>()
+    }
+    let actions = Vec.new<ArenaAction>()
+    if !state.members.is_empty() {
+        let winner = state.members[0]
+        actions.push(ArenaAction.Accept { pointer, member: winner })
+        let i: u64 = 1
+        while i < state.members.len() {
+            actions.push(ArenaAction.Reject { pointer, member: state.members[i] })
+            i = i + 1
+        }
+    }
+    actions
+}
+
+/// Prevent sweep from resolving the arena.
+pub fn GestureArenaManager.hold(mut arena: GestureArenaManager, pointer: u64) {
+    if !arena.arenas.contains(pointer) {
+        return
+    }
+    let state = arena.arenas.remove(pointer).unwrap_or(GestureArena.fresh())
+    state.is_held = true
+    arena.arenas.insert(pointer, move state)
+}
+
+/// Release a hold. If a sweep was pending, sweep now.
+pub fn GestureArenaManager.release(mut arena: GestureArenaManager, pointer: u64) -> Vec<ArenaAction> {
+    if !arena.arenas.contains(pointer) {
+        return Vec.new<ArenaAction>()
+    }
+    let state = arena.arenas.remove(pointer).unwrap_or(GestureArena.fresh())
+    state.is_held = false
+    let pending = state.has_pending_sweep
+    arena.arenas.insert(pointer, move state)
+    if pending {
+        arena.sweep(pointer)
+    } else {
+        Vec.new<ArenaAction>()
+    }
+}
+
+/// Accept or reject one member.
+pub fn GestureArenaManager.resolve(mut arena: GestureArenaManager, pointer: u64, member: pulse_foundation.NodeId, disposition: GestureDisposition) -> Vec<ArenaAction> {
+    if !arena.arenas.contains(pointer) {
+        return Vec.new<ArenaAction>()
+    }
+    let state = arena.arenas.remove(pointer).unwrap_or(GestureArena.fresh())
+    assert contains_member(state.members, member)
+    match disposition {
+        .Accepted => {
+            if state.is_open {
+                if state.eager_winner is .None {
+                    state.eager_winner = .Some(member)
+                }
+                arena.arenas.insert(pointer, move state)
+                Vec.new<ArenaAction>()
+            } else {
+                resolve_in_favor(pointer, state, member)
+            }
+        },
+        .Rejected => {
+            let actions = Vec.new<ArenaAction>()
+            actions.push(ArenaAction.Reject { pointer, member })
+            state.members = remove_first(state.members, member)
+            if state.is_open {
+                arena.arenas.insert(pointer, move state)
+                actions
+            } else {
+                let outcome = try_resolve(pointer, move state)
+                if outcome.0 {
+                    for a in outcome.1 {
+                        actions.push(a)
+                    }
+                    actions
+                } else {
+                    arena.arenas.insert(pointer, move outcome.2)
+                    actions
+                }
+            }
+        },
+    }
+}

@@ -1,0 +1,111 @@
+namespace pulse_gestures
+
+// Port of the pointer-event subset of
+// packages/flutter/lib/src/gestures/events.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse maps Flutter's PointerDownEvent / PointerMoveEvent / PointerUpEvent /
+// PointerCancelEvent onto one Copy struct tagged by PointerEventKind.
+// `transformed(offset)` applies a translation (the only transform this ticket
+// needs); Flutter's Matrix4 form is deferred to a later rendering ticket.
+
+/// `dart:ui` `PointerDeviceKind` subset used by tap recognition.
+@derive(Copy, Eq, Show)
+pub enum PointerDeviceKind {
+    Touch,
+    Mouse,
+    Stylus,
+    Trackpad,
+}
+
+/// Discriminator for the four pointer phases routed by GestureBinding.
+@derive(Copy, Eq, Show)
+pub enum PointerEventKind {
+    Down,
+    Move,
+    Up,
+    Cancel,
+}
+
+/// A pointer event in global logical pixels.
+@derive(Copy, Eq, Show)
+pub struct PointerEvent {
+    pub kind: PointerEventKind
+    pub pointer: u64
+    pub timestamp: pulse_foundation.Duration
+    pub position: pulse_geometry.Offset
+    pub delta: pulse_geometry.Offset
+    pub buttons: u64
+    pub device_kind: PointerDeviceKind
+    pub down: bool
+}
+
+pub fn PointerEvent.down(pointer: u64, position: pulse_geometry.Offset) -> PointerEvent {
+    PointerEvent {
+        kind: .Down,
+        pointer,
+        timestamp: pulse_foundation.DURATION_ZERO,
+        position,
+        delta: pulse_geometry.OFFSET_ZERO,
+        buttons: K_PRIMARY_BUTTON,
+        device_kind: .Touch,
+        down: true,
+    }
+}
+
+pub fn PointerEvent.move_ev(pointer: u64, position: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> PointerEvent {
+    PointerEvent {
+        kind: .Move,
+        pointer,
+        timestamp: pulse_foundation.DURATION_ZERO,
+        position,
+        delta,
+        buttons: K_PRIMARY_BUTTON,
+        device_kind: .Touch,
+        down: true,
+    }
+}
+
+pub fn PointerEvent.up(pointer: u64, position: pulse_geometry.Offset) -> PointerEvent {
+    PointerEvent {
+        kind: .Up,
+        pointer,
+        timestamp: pulse_foundation.DURATION_ZERO,
+        position,
+        delta: pulse_geometry.OFFSET_ZERO,
+        buttons: 0,
+        device_kind: .Touch,
+        down: false,
+    }
+}
+
+pub fn PointerEvent.cancel(pointer: u64, position: pulse_geometry.Offset) -> PointerEvent {
+    PointerEvent {
+        kind: .Cancel,
+        pointer,
+        timestamp: pulse_foundation.DURATION_ZERO,
+        position,
+        delta: pulse_geometry.OFFSET_ZERO,
+        buttons: 0,
+        device_kind: .Touch,
+        down: false,
+    }
+}
+
+/// Translate this event into a child coordinate space.
+///
+/// Matches Flutter `PointerEvent.transformed` for a pure translation: the
+/// global `position` is shifted by `offset`. A translation does not change
+/// `delta`.
+pub fn PointerEvent.transformed(e: PointerEvent, offset: pulse_geometry.Offset) -> PointerEvent {
+    PointerEvent {
+        kind: e.kind,
+        pointer: e.pointer,
+        timestamp: e.timestamp,
+        position: e.position.add(offset),
+        delta: e.delta,
+        buttons: e.buttons,
+        device_kind: e.device_kind,
+        down: e.down,
+    }
+}

@@ -1,0 +1,765 @@
+namespace pulse_gestures
+
+// Behavioral tests for pulse_gestures.
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/test/gestures/arena_test.dart
+//   packages/flutter/test/gestures/tap_test.dart
+//   packages/flutter/test/gestures/hit_test_test.dart (offset stack)
+//   packages/flutter/lib/src/gestures/{constants,events,hit_test,arena,tap}.dart
+// Counter tap order and inside/outside locations come from
+// reference/traces/fixtures/counter_tap_trace.json (T-004).
+
+priv fn nid(raw: u64) -> pulse_foundation.NodeId {
+    pulse_foundation.NodeId.new(raw)
+}
+
+priv fn off(dx: f64, dy: f64) -> pulse_geometry.Offset {
+    pulse_geometry.Offset.new(dx, dy)
+}
+
+priv fn tap_names(events: Vec<TapEvent>) -> Vec<str> {
+    let names = Vec.new<str>()
+    for e in events {
+        match e {
+            .OnTapDown { .. } => names.push("onTapDown"),
+            .OnTapUp { .. } => names.push("onTapUp"),
+            .OnTap { .. } => names.push("onTap"),
+            .OnTapCancel { .. } => names.push("onTapCancel"),
+        }
+    }
+    names
+}
+
+priv fn names_eq(got: Vec<str>, a: str, b: str, c: str) -> bool {
+    got.len() == 3 && got[0] == a && got[1] == b && got[2] == c
+}
+
+priv fn action_is_accept(a: ArenaAction, pointer: u64, member: pulse_foundation.NodeId) -> bool {
+    match a {
+        .Accept { pointer: p, member: m } => p == pointer && m == member,
+        .Reject { .. } => false,
+    }
+}
+
+priv fn action_is_reject(a: ArenaAction, pointer: u64, member: pulse_foundation.NodeId) -> bool {
+    match a {
+        .Reject { pointer: p, member: m } => p == pointer && m == member,
+        .Accept { .. } => false,
+    }
+}
+
+priv fn contains_accept(actions: Vec<ArenaAction>, pointer: u64, member: pulse_foundation.NodeId) -> bool {
+    for a in actions {
+        if action_is_accept(a, pointer, member) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn contains_reject(actions: Vec<ArenaAction>, pointer: u64, member: pulse_foundation.NodeId) -> bool {
+    for a in actions {
+        if action_is_reject(a, pointer, member) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn button_bounds() -> pulse_geometry.Rect {
+    // counter_tap_trace.json initial.layout.incrementButton.rect
+    pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0)
+}
+
+// ---------------------------------------------------------------------------
+// Constants (packages/flutter/lib/src/gestures/constants.dart, events.dart)
+// ---------------------------------------------------------------------------
+
+test "constants match Flutter kTouchSlop, kPrecisePointerHitSlop, kPrimaryButton, kSecondaryButton" {
+    assert K_TOUCH_SLOP == 18.0
+    assert K_PRECISE_POINTER_HIT_SLOP == 1.0
+    assert K_PRIMARY_BUTTON == 1
+    assert K_SECONDARY_BUTTON == 2
+}
+
+// ---------------------------------------------------------------------------
+// Pointer events (events.dart)
+// ---------------------------------------------------------------------------
+
+test "PointerEvent constructors set kind, down flag, and default primary button" {
+    let down = PointerEvent.down(1, off(10.0, 10.0))
+    assert down.kind == PointerEventKind.Down
+    assert down.pointer == 1
+    assert down.position == off(10.0, 10.0)
+    assert down.delta == pulse_geometry.OFFSET_ZERO
+    assert down.buttons == K_PRIMARY_BUTTON
+    assert down.device_kind == PointerDeviceKind.Touch
+    assert down.down
+    assert down.timestamp == pulse_foundation.DURATION_ZERO
+
+    let moved = PointerEvent.move_ev(1, off(12.0, 11.0), off(2.0, 1.0))
+    assert moved.kind == PointerEventKind.Move
+    assert moved.down
+    assert moved.delta == off(2.0, 1.0)
+
+    let up = PointerEvent.up(1, off(11.0, 9.0))
+    assert up.kind == PointerEventKind.Up
+    assert !up.down
+
+    let cancel = PointerEvent.cancel(1, off(10.0, 10.0))
+    assert cancel.kind == PointerEventKind.Cancel
+    assert !cancel.down
+}
+
+test "PointerEvent.transformed translates position by the given offset" {
+    let down = PointerEvent.down(1, off(50.0, 80.0))
+    let local = down.transformed(off(-10.0, -20.0))
+    assert local.position == off(40.0, 60.0)
+    assert local.pointer == 1
+    assert local.kind == PointerEventKind.Down
+    assert local.delta == pulse_geometry.OFFSET_ZERO
+}
+
+// ---------------------------------------------------------------------------
+// Hit testing (hit_test.dart)
+// ---------------------------------------------------------------------------
+
+test "HitTestResult records entries most-specific first and reports path/len/is_empty" {
+    let r = HitTestResult.new()
+    assert r.is_empty()
+    assert r.len() == 0
+
+    r.add(HitTestEntry { target: nid(2), local_position: off(5.0, 6.0) })
+    r.add(HitTestEntry { target: nid(1), local_position: off(15.0, 26.0) })
+    assert !r.is_empty()
+    assert r.len() == 2
+    let path = r.path()
+    assert path.len() == 2
+    assert path[0].target == nid(2)
+    assert path[0].local_position == off(5.0, 6.0)
+    assert path[1].target == nid(1)
+}
+
+test "HitTestResult push_offset/pop_offset accumulate a translation stack" {
+    let r = HitTestResult.new()
+    assert r.current_offset() == pulse_geometry.OFFSET_ZERO
+
+    // Child at (10, 20): Flutter addWithPaintOffset pushes -offset.
+    r.push_offset(off(-10.0, -20.0))
+    assert r.current_offset() == off(-10.0, -20.0)
+    assert r.to_local(off(50.0, 80.0)) == off(40.0, 60.0)
+
+    r.push_offset(off(-3.0, -4.0))
+    assert r.current_offset() == off(-13.0, -24.0)
+    r.pop_offset()
+    assert r.current_offset() == off(-10.0, -20.0)
+    r.pop_offset()
+    assert r.current_offset() == pulse_geometry.OFFSET_ZERO
+}
+
+// ---------------------------------------------------------------------------
+// Gesture arena (arena_test.dart)
+// ---------------------------------------------------------------------------
+
+test "arena_test: Should win by accepting" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let closed = arena.close(pointer)
+    assert closed.is_empty()
+    let actions = arena.resolve(pointer, first, GestureDisposition.Accepted)
+    assert contains_reject(actions, pointer, second)
+    assert contains_accept(actions, pointer, first)
+    assert !contains_accept(actions, pointer, second)
+    assert !contains_reject(actions, pointer, first)
+}
+
+test "arena_test: Should win by sweep" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let closed = arena.close(pointer)
+    assert closed.is_empty()
+    let actions = arena.sweep(pointer)
+    assert contains_accept(actions, pointer, first)
+    assert contains_reject(actions, pointer, second)
+}
+
+test "arena_test: Should win on release after hold sweep release" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let _c = arena.close(pointer)
+    arena.hold(pointer)
+    let held = arena.sweep(pointer)
+    assert held.is_empty()
+    let actions = arena.release(pointer)
+    assert contains_accept(actions, pointer, first)
+    assert contains_reject(actions, pointer, second)
+}
+
+test "arena_test: Should win on sweep after hold release sweep" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let _c = arena.close(pointer)
+    arena.hold(pointer)
+    let released = arena.release(pointer)
+    assert released.is_empty()
+    let actions = arena.sweep(pointer)
+    assert contains_accept(actions, pointer, first)
+    assert contains_reject(actions, pointer, second)
+}
+
+test "arena_test: Only first winner should win" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let _c = arena.close(pointer)
+    let first_win = arena.resolve(pointer, first, GestureDisposition.Accepted)
+    assert contains_accept(first_win, pointer, first)
+    assert contains_reject(first_win, pointer, second)
+    let second_try = arena.resolve(pointer, second, GestureDisposition.Accepted)
+    assert second_try.is_empty()
+}
+
+test "arena_test: Only first winner should win, regardless of order" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let _c = arena.close(pointer)
+    let actions = arena.resolve(pointer, second, GestureDisposition.Accepted)
+    assert contains_accept(actions, pointer, second)
+    assert contains_reject(actions, pointer, first)
+}
+
+test "arena_test: Win before close is delayed to close" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let eager = arena.resolve(pointer, first, GestureDisposition.Accepted)
+    assert eager.is_empty()
+    let actions = arena.close(pointer)
+    assert contains_accept(actions, pointer, first)
+    assert contains_reject(actions, pointer, second)
+}
+
+test "arena_test: Win before close is delayed to close, and only first winner should win" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let e1 = arena.resolve(pointer, first, GestureDisposition.Accepted)
+    let e2 = arena.resolve(pointer, second, GestureDisposition.Accepted)
+    assert e1.is_empty()
+    assert e2.is_empty()
+    let actions = arena.close(pointer)
+    assert contains_accept(actions, pointer, first)
+    assert contains_reject(actions, pointer, second)
+}
+
+test "arena_test: Win before close is delayed to close, and only first winner should win, regardless of order" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let e2 = arena.resolve(pointer, second, GestureDisposition.Accepted)
+    let e1 = arena.resolve(pointer, first, GestureDisposition.Accepted)
+    assert e2.is_empty()
+    assert e1.is_empty()
+    let actions = arena.close(pointer)
+    assert contains_accept(actions, pointer, second)
+    assert contains_reject(actions, pointer, first)
+}
+
+test "arena: single member wins on close" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 7
+    let only = nid(9)
+    arena.add(pointer, only)
+    let actions = arena.close(pointer)
+    assert contains_accept(actions, pointer, only)
+    assert actions.len() == 1
+}
+
+test "arena: rejecting all but one makes the last member win" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    let second = nid(2)
+    arena.add(pointer, first)
+    arena.add(pointer, second)
+    let _c = arena.close(pointer)
+    let rejected = arena.resolve(pointer, first, GestureDisposition.Rejected)
+    assert contains_reject(rejected, pointer, first)
+    assert contains_accept(rejected, pointer, second)
+}
+
+test "arena: held arena waits until release even after a pending sweep" {
+    let arena = GestureArenaManager.new()
+    let pointer: u64 = 4
+    let first = nid(1)
+    arena.add(pointer, first)
+    arena.add(pointer, nid(2))
+    let _c = arena.close(pointer)
+    arena.hold(pointer)
+    assert arena.sweep(pointer).is_empty()
+    assert arena.sweep(pointer).is_empty()
+    let actions = arena.release(pointer)
+    assert contains_accept(actions, pointer, first)
+}
+
+// ---------------------------------------------------------------------------
+// TapGestureRecognizer + GestureBinding (tap_test.dart, counter_tap_trace.json)
+// ---------------------------------------------------------------------------
+
+test "tap_test: Should recognize tap" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let down_events = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    // Single member wins on close, so onTapDown is emitted after down.
+    let down_names = tap_names(down_events)
+    assert down_names.len() == 1
+    assert down_names[0] == "onTapDown"
+
+    let up_events = binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None)
+    let up_names = tap_names(up_events)
+    assert up_names.len() == 2
+    assert up_names[0] == "onTapUp"
+    assert up_names[1] == "onTap"
+}
+
+test "tap_test: No duplicate tap events" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d1 = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let up1 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None))
+    assert up1.len() == 2
+    assert up1[0] == "onTapUp"
+    assert up1[1] == "onTap"
+
+    let _d2 = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None))
+    assert up2.len() == 2
+    assert up2[0] == "onTapUp"
+    assert up2[1] == "onTap"
+}
+
+test "tap_test: Distance cancels tap" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let down = tap_names(binding.dispatch_pointer_event(PointerEvent.down(3, off(10.0, 10.0)), .None))
+    assert down.len() == 1 && down[0] == "onTapDown"
+
+    // ~21px from (10,10) to (25,25) exceeds kTouchSlop (18).
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(3, off(25.0, 25.0), off(15.0, 15.0)), .None))
+    assert moved.len() == 1 && moved[0] == "onTapCancel"
+
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(3, off(25.0, 25.0)), .None))
+    assert up.is_empty()
+}
+
+test "tap_test: Short distance does not cancel tap" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(4, off(10.0, 10.0)), .None)
+    // ~17px from (10,10) to (22,22) is within kTouchSlop.
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(4, off(22.0, 22.0), off(12.0, 12.0)), .None))
+    assert moved.is_empty()
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(4, off(22.0, 22.0)), .None))
+    assert up.len() == 2
+    assert up[0] == "onTapUp"
+    assert up[1] == "onTap"
+}
+
+test "tap_test: PointerCancelEvent cancels tap" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let down = tap_names(binding.dispatch_pointer_event(PointerEvent.down(5, off(10.0, 10.0)), .None))
+    assert down.len() == 1 && down[0] == "onTapDown"
+
+    let cancel = tap_names(binding.dispatch_pointer_event(PointerEvent.cancel(5, off(10.0, 10.0)), .None))
+    assert cancel.len() == 1 && cancel[0] == "onTapCancel"
+}
+
+test "tap_test: competing recognizers — first member wins on sweep" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.register_tap(TapGestureRecognizer.new(nid(2)))
+
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    // Two members: close does not pick a winner, so onTapDown is deferred.
+    assert tap_names(down).is_empty()
+
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None)
+    let names = tap_names(up)
+    assert names_eq(names, "onTapDown", "onTapUp", "onTap")
+    match up[0] {
+        .OnTapDown { target, .. } => assert target == nid(1),
+        _ => assert false,
+    }
+}
+
+test "tap_test: Should yield to other arena members while held" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    let other = nid(99)
+
+    // Manual arena competitor: register tap, then add another member and hold
+    // before dispatching down so close cannot default-win.
+    // GestureBinding exposes arena hold via dispatch; drive the arena through
+    // a competing dummy by holding after the tap joins. We do this by
+    // dispatching down with a pre-built hit path that only includes the tap
+    // target, then using the binding's arena after injecting the competitor
+    // before close. The public dispatch path holds when a second recognizer
+    // is present; here we hold the pointer on the binding arena.
+    binding.hold_pointer(1)
+    binding.add_arena_member(1, other)
+
+    let down = tap_names(binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None))
+    assert down.is_empty()
+
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None))
+    assert up.is_empty()
+
+    let accepted = tap_names(binding.resolve_arena(1, other, GestureDisposition.Accepted))
+    assert accepted.is_empty()
+}
+
+test "tap_test: Should trigger on release of held arena" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    let other = nid(99)
+
+    binding.hold_pointer(1)
+    binding.add_arena_member(1, other)
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None))
+    assert up.is_empty()
+
+    let won = tap_names(binding.resolve_arena(1, other, GestureDisposition.Rejected))
+    assert names_eq(won, "onTapDown", "onTapUp", "onTap")
+}
+
+test "counter_tap_trace: tap inside button emits onTapDown, onTapUp, onTap" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.bounded(nid(1), button_bounds()))
+
+    let loc = off(400.0, 307.0)
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, loc), .None)
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, loc), .None)
+
+    let seq = Vec.new<str>()
+    for n in tap_names(down) {
+        seq.push(n.clone())
+    }
+    for n in tap_names(up) {
+        seq.push(n.clone())
+    }
+    assert names_eq(seq, "onTapDown", "onTapUp", "onTap")
+
+    match down[0] {
+        .OnTapDown { target, details } => {
+            assert target == nid(1)
+            assert details.global_position == loc
+            assert details.kind == PointerDeviceKind.Touch
+        },
+        _ => assert false,
+    }
+}
+
+test "tap slop boundary: distance equal to kTouchSlop still taps, greater cancels" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(0.0, 0.0)), .None)
+    // Exactly 18 logical pixels is not past kTouchSlop (Flutter uses `>`).
+    let stay = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(1, off(18.0, 0.0), off(18.0, 0.0)), .None))
+    assert stay.is_empty()
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(18.0, 0.0)), .None))
+    assert up.len() == 2
+    assert up[0] == "onTapUp"
+    assert up[1] == "onTap"
+
+    let _d2 = binding.dispatch_pointer_event(PointerEvent.down(2, off(0.0, 0.0)), .None)
+    let cancel = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(2, off(18.1, 0.0), off(18.1, 0.0)), .None))
+    assert cancel.len() == 1 && cancel[0] == "onTapCancel"
+}
+
+test "provided empty HitTestResult is a tap outside" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.bounded(nid(1), button_bounds()))
+    let empty = HitTestResult.new()
+    let down = tap_names(binding.dispatch_pointer_event(PointerEvent.down(1, off(400.0, 307.0)), .Some(empty)))
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(400.0, 307.0)), .None))
+    assert down.is_empty()
+    assert up.is_empty()
+}
+
+test "counter_tap_trace: adversarial tap outside fires no tap events" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.bounded(nid(1), button_bounds()))
+
+    let loc = off(700.0, 550.0)
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, loc), .None)
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, loc), .None)
+    assert tap_names(down).is_empty()
+    assert tap_names(up).is_empty()
+}
+
+test "GestureBinding uses a provided HitTestResult and saved path for move/up" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.register_tap(TapGestureRecognizer.new(nid(2)))
+
+    let hit = HitTestResult.new()
+    hit.add(HitTestEntry { target: nid(2), local_position: off(4.0, 5.0) })
+    hit.add(HitTestEntry { target: nid(1), local_position: off(14.0, 25.0) })
+
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .Some(hit))
+    assert tap_names(down).is_empty()
+
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None)
+    let names = tap_names(up)
+    assert names_eq(names, "onTapDown", "onTapUp", "onTap")
+    match up[0] {
+        .OnTapDown { target, details } => {
+            assert target == nid(2)
+            assert details.local_position == off(4.0, 5.0)
+            assert details.global_position == off(10.0, 10.0)
+        },
+        _ => assert false,
+    }
+}
+
+test "losing tap does not send onTapCancel when onTapDown was never sent" {
+    // Port of tap_test.dart "losing tap gesture recognizer does not send onTapCancel":
+    // a competing arena member keeps the tap from winning on close, so onTapDown
+    // is never sent; exceeding slop rejects the tap without OnTapCancel.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.add_arena_member(3, nid(99))
+
+    let down = tap_names(binding.dispatch_pointer_event(PointerEvent.down(3, off(10.0, 10.0)), .None))
+    assert down.is_empty()
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(3, off(25.0, 25.0), off(15.0, 15.0)), .None))
+    assert moved.is_empty()
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(3, off(25.0, 25.0)), .None))
+    assert up.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Review regressions (T-006 review round 1). Each mirrors upstream
+// BaseTapGestureRecognizer / PrimaryPointerGestureRecognizer /
+// OneSequenceGestureRecognizer behavior in tap.dart and recognizer.dart.
+// ---------------------------------------------------------------------------
+
+test "slop cancel leaves the recognizer ready: the next tap is recognized" {
+    // Upstream: the slop move calls resolve(rejected) then
+    // stopTrackingPointer -> didStopTrackingLastPointer -> state ready.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(1, off(40.0, 10.0), off(30.0, 0.0)), .None))
+    assert moved.len() == 1 && moved[0] == "onTapCancel"
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(40.0, 10.0)), .None))
+    assert up.is_empty()
+
+    let down2 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None))
+    assert down2.len() == 1 && down2[0] == "onTapDown"
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert up2.len() == 2 && up2[0] == "onTapUp" && up2[1] == "onTap"
+}
+
+test "slop cancel while competing (tap never won) leaves the recognizer ready" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.add_arena_member(1, nid(99))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(1, off(40.0, 10.0), off(30.0, 0.0)), .None))
+    assert moved.is_empty()
+    let _u = binding.dispatch_pointer_event(PointerEvent.up(1, off(40.0, 10.0)), .None)
+
+    let down2 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None))
+    assert down2.len() == 1 && down2[0] == "onTapDown"
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert up2.len() == 2 && up2[0] == "onTapUp" && up2[1] == "onTap"
+}
+
+test "onTapUp local position uses the down hit-test entry transform" {
+    // Upstream: startTrackingPointer(pointer, event.transform) registers the
+    // route transform; PointerRouter delivers event.transformed(transform),
+    // so up.localPosition shares the down's global->local mapping.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let hit = HitTestResult.new()
+    hit.add(HitTestEntry { target: nid(1), local_position: off(4.0, 5.0) })
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .Some(hit))
+    match down[0] {
+        .OnTapDown { details, .. } => assert details.local_position == off(4.0, 5.0),
+        _ => assert false,
+    }
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None)
+    assert tap_names(up).len() == 2
+    match up[0] {
+        .OnTapUp { details, .. } => {
+            assert details.global_position == off(11.0, 9.0)
+            assert details.local_position == off(5.0, 4.0)
+        },
+        _ => assert false,
+    }
+}
+
+test "synthesized hit test maps local positions through push_offset" {
+    let binding = GestureBinding.new()
+    let rec = TapGestureRecognizer.bounded(nid(1), button_bounds())
+    rec.local_transform = .Some(off(-340.0, -283.0))
+    binding.register_tap(rec)
+
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, off(400.0, 307.0)), .None)
+    match down[0] {
+        .OnTapDown { details, .. } => assert details.local_position == off(60.0, 24.0),
+        _ => assert false,
+    }
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, off(402.0, 309.0)), .None)
+    match up[0] {
+        .OnTapUp { details, .. } => assert details.local_position == off(62.0, 26.0),
+        _ => assert false,
+    }
+}
+
+test "new down after an unresolved up drops the old tap (addAllowedPointer reset)" {
+    // Upstream BaseTapGestureRecognizer.addAllowedPointer: state is ready
+    // after the up, and `_down != null && _up != null` triggers _reset(), so
+    // the old pointer's later arena win no longer fires a tap.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.hold_pointer(1)
+    binding.add_arena_member(1, nid(99))
+
+    let d1 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None))
+    assert d1.is_empty()
+    let u1 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(10.0, 10.0)), .None))
+    assert u1.is_empty()
+
+    let d2 = binding.dispatch_pointer_event(PointerEvent.down(2, off(30.0, 30.0)), .None)
+    assert tap_names(d2).len() == 1
+    match d2[0] {
+        .OnTapDown { details, .. } => assert details.global_position == off(30.0, 30.0),
+        _ => assert false,
+    }
+
+    // Pointer 1's arena now resolves in the tap's favor; upstream ignores it
+    // because primaryPointer is 2.
+    let late = tap_names(binding.resolve_arena(1, nid(99), GestureDisposition.Rejected))
+    assert late.is_empty()
+
+    let u2 = binding.dispatch_pointer_event(PointerEvent.up(2, off(30.0, 30.0)), .None)
+    assert tap_names(u2).len() == 2
+    match u2[0] {
+        .OnTapUp { details, .. } => assert details.global_position == off(30.0, 30.0),
+        _ => assert false,
+    }
+}
+
+test "buttons change during a move rejects the tap (event.buttons != _down.buttons)" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let mv = PointerEvent.move_ev(1, off(11.0, 10.0), off(1.0, 0.0))
+    mv.buttons = K_PRIMARY_BUTTON + K_SECONDARY_BUTTON
+    let moved = tap_names(binding.dispatch_pointer_event(mv, .None))
+    assert moved.len() == 1 && moved[0] == "onTapCancel"
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 10.0)), .None))
+    assert up.is_empty()
+
+    let _d2 = binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None)
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert up2.len() == 2 && up2[1] == "onTap"
+}
+
+test "tap_test: changing buttons before TapDown cancels without onTapCancel and allows the next tap" {
+    // Upstream runs this before the default-win microtask; Pulse resolves a
+    // lone member synchronously on close, so a competitor keeps onTapDown
+    // pending instead.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.add_arena_member(1, nid(99))
+
+    let d1 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None))
+    assert d1.is_empty()
+    let mv = PointerEvent.move_ev(1, off(10.0, 10.0), off(0.0, 0.0))
+    mv.buttons = K_PRIMARY_BUTTON + K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(mv, .None)).is_empty()
+    mv.buttons = K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(mv, .None)).is_empty()
+    assert tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(10.0, 10.0)), .None)).is_empty()
+
+    let d2 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None))
+    let u2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert d2.len() == 1 && d2[0] == "onTapDown"
+    assert u2.len() == 2 && u2[0] == "onTapUp" && u2[1] == "onTap"
+}
+
+test "non-primary-button down: ignored once the tap is accepted, rejects it while competing" {
+    // PrimaryPointerGestureRecognizer.handleNonAllowedPointer only calls
+    // resolve(rejected) when `!_gestureAccepted`.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let second = PointerEvent.down(2, off(12.0, 12.0))
+    second.buttons = K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(second, .None)).is_empty()
+    let _u2 = binding.dispatch_pointer_event(PointerEvent.up(2, off(12.0, 12.0)), .None)
+    let up1 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(10.0, 10.0)), .None))
+    assert up1.len() == 2 && up1[0] == "onTapUp" && up1[1] == "onTap"
+
+    // Competing (not yet accepted): the non-allowed down rejects the tap.
+    binding.add_arena_member(3, nid(99))
+    let d3 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(3, off(10.0, 10.0)), .None))
+    assert d3.is_empty()
+    let fourth = PointerEvent.down(4, off(12.0, 12.0))
+    fourth.buttons = K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(fourth, .None)).is_empty()
+    let _u4 = binding.dispatch_pointer_event(PointerEvent.up(4, off(12.0, 12.0)), .None)
+    let up3 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(3, off(10.0, 10.0)), .None))
+    assert up3.is_empty()
+}

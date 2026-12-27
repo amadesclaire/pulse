@@ -1,0 +1,16 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/constants.dart and the button
+// bits from events.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// `kTouchSlop`: logical pixels a pointer may travel before a tap is rejected.
+pub const K_TOUCH_SLOP: f64 = 18.0
+
+/// `kPrecisePointerHitSlop`: slop for mice and trackpads.
+pub const K_PRECISE_POINTER_HIT_SLOP: f64 = 1.0
+
+/// `kPrimaryButton` (`0x01`): touch contact, stylus contact, primary mouse.
+pub const K_PRIMARY_BUTTON: u64 = 1
+
+/// `kSecondaryButton` (`0x02`): secondary mouse / primary stylus button.
+pub const K_SECONDARY_BUTTON: u64 = 2
