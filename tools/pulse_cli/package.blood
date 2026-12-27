@@ -4,5 +4,7 @@ Package {
     entry: "pulse_cli.main"
     deps: [
         Dep { name: "pulse_foundation" }
+        Dep { name: "pulse_vm_service" }
+        Dep { name: "pulse_driver" }
     ]
 }

@@ -1,0 +1,4 @@
+// Pulse Driver automation protocol scaffold (T-039).
+pub fn driver_scaffold_ready() -> bool {
+    true
+}

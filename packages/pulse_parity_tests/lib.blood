@@ -1,0 +1,4 @@
+// Pinned Flutter differential parity test suite scaffold (T-040).
+pub fn parity_suite_scaffold_ready() -> bool {
+    true
+}

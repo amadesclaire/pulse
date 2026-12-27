@@ -8,6 +8,8 @@ Package {
         Dep { name: "pulse_display_list" }
         Dep { name: "pulse_gestures" }
         Dep { name: "pulse_semantics" }
+        Dep { name: "pulse_animation" }
+        Dep { name: "pulse_compositor" }
         Dep { name: "pulse_rendering" }
     ]
 }

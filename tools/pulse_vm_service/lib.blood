@@ -1,0 +1,4 @@
+// Pulse VM Service / Inspector protocol scaffold (T-039).
+pub fn vm_service_scaffold_ready() -> bool {
+    true
+}
