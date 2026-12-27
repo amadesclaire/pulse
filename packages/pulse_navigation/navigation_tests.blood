@@ -1,0 +1,203 @@
+// Adapted from Flutter navigator_test.dart. See LICENSE.flutter.
+namespace pulse_navigation
+
+fn page(name: str) -> RouteSettings { RouteSettings.new(.Some(name.clone()), .None) }
+
+test "Push and pop should trigger the observers" {
+    let n = NavigatorState.new("/")
+    let root = match n.current_route() { .Some(r) => r.id, .None => pulse_foundation.NODE_ID_NONE }
+    assert !n.can_pop()
+    assert !n.maybe_pop(.None)
+    let a = n.push(page("A"))
+    assert n.can_pop()
+    assert n.pop(.Some("done")) == .Some(a)
+    let events = n.take_observer_events()
+    assert events.len() == 3
+    assert events[0] == .DidPush { route_id: root, previous_route_id: .None }
+    assert events[1] == .DidPush { route_id: a, previous_route_id: .Some(root) }
+    assert events[2] == .DidPop { route_id: a, previous_route_id: .Some(root) }
+    assert n.observer_events().is_empty()
+}
+
+fn top_id(n: NavigatorState) -> pulse_foundation.NodeId {
+    match n.current_route() {
+        .Some(route) => route.id,
+        .None => { assert false; pulse_foundation.NODE_ID_NONE }
+    }
+}
+
+test "maybePop consumes a veto and propagates Bubble independently of canPop" {
+    let n = NavigatorState.new("/")
+    let a = n.push(page("A"))
+    n.set_pop_guard(a, .DoNotPop)
+    assert n.can_pop()
+    assert n.maybe_pop(.None)
+    assert top_id(n) == a
+    n.set_pop_guard(a, .Bubble)
+    assert !n.maybe_pop(.None)
+    assert n.observer_events().len() == 2
+    n.set_pop_guard(a, .Pop)
+    assert n.maybe_pop(.Some("ok"))
+    match n.last_completed_route() {
+        .Some(r) => {
+            assert r.id == a
+            assert r.result == .Some("ok")
+            assert r.lifecycle == .Disposed
+        },
+        .None => assert false
+    }
+}
+
+test "Able to pop all routes" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    n.set_pop_guard(root, .DoNotPop)
+    assert n.pop(.None) == .Some(root)
+    assert n.current_route() == .None
+    assert !n.maybe_pop(.None)
+    assert n.pop(.None) == .None
+    assert !n.remove_route(root)
+}
+
+test "named route lookup preserves arguments and rejects unknown names atomically" {
+    let n = NavigatorState.new("/")
+    let missing = try { let _id = n.push_named("A", .None)?; false } catch {
+        pulse_foundation.FoundationError.NotFound => true, _ => { assert false; false }
+    }
+    assert missing
+    assert n.history_len() == 1
+    assert n.observer_events().len() == 1
+    n.register_named_route("A", false)
+    let id = n.push_named("A", .Some("42"))?
+    match n.current_route() {
+        .Some(r) => {
+            assert r.id == id
+            assert r.settings == RouteSettings.new(.Some("A"), .Some("42"))
+            assert !r.is_opaque && r.maintain_state && !r.fullscreen_dialog
+            assert r.lifecycle == .Idle
+        },
+        .None => assert false
+    }
+}
+
+test "pushReplacement correctly reports didReplace to the observer" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    let a = n.push(page("A"))
+    let b = n.push_replacement(page("B"), .Some("answer"))
+    match n.last_completed_route() {
+        .Some(r) => assert r.result == .Some("answer"),
+        .None => assert false
+    }
+    let c = n.replace(root, page("C"))?
+    assert top_id(n) == b
+    let stale = try { let _id = n.replace(root, page("D"))?; false } catch {
+        pulse_foundation.FoundationError.NotFound => true, _ => { assert false; false }
+    }
+    assert stale
+    let events = n.take_observer_events()
+    assert events.len() == 4
+    assert events[2] == .DidReplace { new_route_id: b, old_route_id: a }
+    assert events[3] == .DidReplace { new_route_id: c, old_route_id: root }
+    assert n.remove_route(c)
+    assert !n.remove_route(c)
+    assert n.observer_events()[0] == .DidRemove { route_id: c, previous_route_id: .None }
+}
+
+test "popUntil stops at nearest name and drains if missing" {
+    let n = NavigatorState.new("/")
+    let a = n.push(page("/"))
+    let b = n.push(page("B"))
+    let c = n.push(page("C"))
+    assert n.pop_until("/") == [c, b]
+    assert top_id(n) == a
+    assert n.pop_until("unknown").len() == 2
+    assert n.history_len() == 0
+}
+
+test "pushAndRemoveUntil reports push then removals against surviving route" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    let a = n.push(page("A"))
+    let b = n.push(page("B"))
+    let _initial = n.take_observer_events()
+    let c = n.push_and_remove_until(page("C"), .Some("/"))
+    let events = n.take_observer_events()
+    assert events.len() == 3
+    assert events[0] == .DidPush { route_id: c, previous_route_id: .Some(b) }
+    assert events[1] == .DidRemove { route_id: b, previous_route_id: .Some(root) }
+    assert events[2] == .DidRemove { route_id: a, previous_route_id: .Some(root) }
+    let d = n.push_and_remove_until(page("D"), .None)
+    assert top_id(n) == d
+    assert n.history_len() == 1
+}
+
+test "keyed pages reorder without replacement and refresh arguments" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    n.update_pages([page("/"), page("A"), page("B")])
+    let b = top_id(n)
+    let _initial = n.take_observer_events()
+    n.update_pages([page("A"), page("/"), RouteSettings.new(.Some("B"), .Some("v2"))])
+    assert top_id(n) == b
+    match n.current_route() {
+        .Some(r) => assert r.settings.argument == .Some("v2"),
+        .None => assert false
+    }
+    assert n.observer_events().is_empty()
+    n.update_pages([page("/")])
+    let events = n.take_observer_events()
+    assert events.len() == 2
+    assert events[0] == .DidPop { route_id: b, previous_route_id: .Some(root) }
+    match events[1] {
+        .DidRemove { route_id, previous_route_id } => {
+            assert route_id != root && route_id != b
+            assert previous_route_id == .None
+        },
+        _ => assert false
+    }
+}
+
+test "page replacement adds before removing and only final exit pops" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    n.update_pages([page("/"), page("A")])
+    let a = top_id(n)
+    let _prior = n.take_observer_events()
+    n.update_pages([page("/"), page("B")])
+    let b = top_id(n)
+    let events = n.take_observer_events()
+    assert events.len() == 2
+    assert events[0] == .DidPush { route_id: b, previous_route_id: .Some(a) }
+    assert events[1] == .DidRemove { route_id: a, previous_route_id: .Some(root) }
+    let dialog = n.push(RouteSettings.new(.None, .None))
+    n.update_pages([page("/"), page("B")])
+    assert top_id(n) == dialog
+    n.update_pages([page("/")])
+    let removed = n.take_observer_events()
+    assert removed.len() == 3
+    assert removed[1] == .DidPop { route_id: dialog, previous_route_id: .Some(root) }
+    assert removed[2] == .DidRemove { route_id: b, previous_route_id: .Some(root) }
+    assert n.route_names() == [Option.Some("/")]
+}
+
+test "reference.dart observer trace for combined page updates" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    n.update_pages([page("/"), page("A")])
+    let a = top_id(n)
+    n.update_pages([page("/"), page("B")])
+    let b = top_id(n)
+    n.update_pages([page("/"), page("B"), page("C")])
+    let c = top_id(n)
+    n.update_pages([page("/")])
+    let events = n.take_observer_events()
+    assert events.len() == 7
+    assert events[0] == .DidPush { route_id: root, previous_route_id: .None }
+    assert events[1] == .DidPush { route_id: a, previous_route_id: .Some(root) }
+    assert events[2] == .DidPush { route_id: b, previous_route_id: .Some(a) }
+    assert events[3] == .DidRemove { route_id: a, previous_route_id: .Some(root) }
+    assert events[4] == .DidPush { route_id: c, previous_route_id: .Some(b) }
+    assert events[5] == .DidPop { route_id: c, previous_route_id: .Some(root) }
+    assert events[6] == .DidRemove { route_id: b, previous_route_id: .Some(root) }
+}
