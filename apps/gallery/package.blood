@@ -27,5 +27,8 @@ Package {
         Dep { name: "pulse_painting" }
         Dep { name: "pulse_driver" }
         Dep { name: "pulse_ui" }
+        Dep { name: "pulse_macos", allow_ffi: true }
+        Dep { name: "pulse_metal", allow_ffi: true }
+        Dep { name: "pulse_widget_previews" }
     ]
 }

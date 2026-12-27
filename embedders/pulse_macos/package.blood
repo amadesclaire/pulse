@@ -14,6 +14,7 @@ Package {
         Dep { name: "pulse_scrolling" }
         Dep { name: "pulse_text_input" }
         Dep { name: "pulse_engine" }
+        Dep { name: "pulse_metal", allow_ffi: true }
     ]
     ffi: Ffi {
         symbols: ["pulse_embedder_*"]
