@@ -52,6 +52,7 @@ pub const ITEM_COUNT: u64 = 10000
 pub const ITEM_EXTENT: f64 = 30.0
 pub const LIST_VIEWPORT: f64 = 300.0
 pub const LIST_CACHE: f64 = 30.0
+pub const FIELD_WIDTH: f64 = 360.0
 
 // ---------------------------------------------------------------------------
 // StatefulHost builders (fixed light theme; see evidence T-028 deviations)
@@ -136,8 +137,13 @@ fn build_list_and_input(app: GalleryApp, theme: pulse_material.ThemeData, loc: p
         color: .Some(theme.color_scheme.surface_container_highest),
         border_radius: .Some(pulse_geometry.Radius.circular(8.0)),
     }, pulse_widgets.padding(pulse_geometry.EdgeInsets.all(12.0), field))
+    // Like Flutter's TextField (InputDecorator inside TextSelectionGestureDetector),
+    // the whole decorated field is the tap target, so an empty field is tappable.
+    let field_area = pulse_widgets.gesture_detector_with_behavior(TEXT_FIELD_ACTION,
+        pulse_rendering.HitTestBehavior.Opaque,
+        pulse_widgets.sized_box(.Some(FIELD_WIDTH), .Some(56.0), field_box))
     let children = Vec.new<pulse_widgets.WidgetNode>()
-    children.push(pulse_widgets.sized_box(.None, .Some(56.0), field_box))
+    children.push(field_area)
     children.push(pulse_material.elevated_button(loc.back_button_tooltip, BACK_ACTION, true, theme))
     children.push(pulse_material.elevated_button("Toggle Locale", LOCALE_TOGGLE, true, theme))
     children.push(pulse_scrolling.build_list_view_widget(ITEM_COUNT, ITEM_EXTENT,
@@ -223,9 +229,15 @@ pub fn GalleryApp.navigate(mut app: GalleryApp, name: str) fails { pulse_foundat
     app.refresh()?
 }
 
-pub fn GalleryApp.navigate_back(mut app: GalleryApp) fails { pulse_foundation.FoundationError } {
-    let _ = app.engine.navigator.pop(.None)
-    app.refresh()?
+/// Back button / system back: `NavigatorState.maybePop`, which refuses to pop
+/// the last route (returns false so the platform could handle it, e.g. exit).
+pub fn GalleryApp.navigate_back(mut app: GalleryApp) -> bool fails { pulse_foundation.FoundationError } {
+    let before = app.engine.navigator.history_len()
+    let handled = app.engine.navigator.maybe_pop(.None)
+    if app.engine.navigator.history_len() != before {
+        app.refresh()?
+    }
+    handled
 }
 
 pub fn GalleryApp.toggle_theme(mut app: GalleryApp) fails { pulse_foundation.FoundationError } {
@@ -247,20 +259,101 @@ pub fn GalleryApp.toggle_locale(mut app: GalleryApp) fails { pulse_foundation.Fo
 // Interaction helpers
 // ---------------------------------------------------------------------------
 
-pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+/// The app's single `onPressed`/`onTap` handler for actions that are not
+/// StatefulHost tap handlers: navigation buttons, theme/locale toggles, Back and
+/// the TextField. Only completed `.Tap` events act (GestureDetector.onTap).
+/// Returns whether the tap was handled by the app.
+pub fn GalleryApp.handle_tap(mut app: GalleryApp, tap: pulse_widgets.ActionTap) -> bool fails { pulse_foundation.FoundationError } {
+    if tap.kind != pulse_widgets.TapKind.Tap {
+        return false
+    }
+    let id = tap.action_id
+    if id == NAV_COUNTER {
+        app.navigate("/counter")?
+    } else if id == NAV_CUPERTINO {
+        app.navigate("/cupertino")?
+    } else if id == NAV_LIST {
+        app.navigate("/list_and_input")?
+    } else if id == THEME_TOGGLE {
+        app.toggle_theme()?
+    } else if id == LOCALE_TOGGLE {
+        app.toggle_locale()?
+    } else if id == BACK_ACTION {
+        let _ = app.navigate_back()?
+    } else if id == TEXT_FIELD_ACTION {
+        if !app.text_field.handle_tap(mut app.engine.focus, TEXT_FIELD_ACTION, tap) {
+            return false
+        }
+        app.refresh()?
+    } else {
+        return false
+    }
+    true
+}
+
+/// Pointer down + up at (x, y) through `PulseEngine.dispatch_pointer` (hit test,
+/// gesture arena), then every resulting tap goes to `handle_tap`. StatefulHost
+/// actions are already applied by the engine's registered tap handlers.
+pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> fails { pulse_foundation.FoundationError } {
     let pos = pulse_geometry.Offset.new(x, y)
     let down = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
     let up = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
     let all = Vec.new<pulse_widgets.ActionTap>()
     for t in down { all.push(t.clone()) }
     for t in up { all.push(t.clone()) }
+    let handled_field = false
+    for t in all {
+        // Nested detectors (field area + inner text) may both report the field tap.
+        if t.action_id == TEXT_FIELD_ACTION && t.kind == pulse_widgets.TapKind.Tap {
+            if handled_field { continue }
+            handled_field = true
+        }
+        let _ = app.handle_tap(t)?
+    }
     all
 }
 
+/// Hardware key from the embedder: first `PulseEngine.dispatch_key` (keyboard
+/// state + default WidgetsApp Tab/Shift+Tab focus traversal); if not handled
+/// there, the key goes to the primary-focus owner, which in this app is only
+/// the TextField. Mirrors FocusManager key routing: the event reaches the
+/// focused node, not an arbitrary widget.
+pub fn GalleryApp.send_key(mut app: GalleryApp, event: pulse_services.KeyEvent) -> bool fails { pulse_foundation.FoundationError } {
+    let r = app.engine.dispatch_key(event)
+    app.text_field.focused = app.engine.focus.has_focus(app.text_field.id)
+    if r != pulse_engine.KeyEventResult.Ignored {
+        app.refresh()?
+        return true
+    }
+    if !app.text_field.focused {
+        return false
+    }
+    let res = app.text_field.handle_key_event(mut app.engine.keyboard, event, mut app.clipboard)
+    if res.handled { app.refresh()? }
+    res.handled
+}
+
+/// IME update (TextInputClient.updateEditingValue with a composing range),
+/// delivered only to the focused text field.
+pub fn GalleryApp.ime_compose(mut app: GalleryApp, text: str) -> bool fails { pulse_foundation.FoundationError } {
+    if !app.engine.focus.has_focus(app.text_field.id) { return false }
+    app.text_field.handle_ime_composing(text)
+    app.refresh()?
+    true
+}
+
+/// IME commit, delivered only to the focused text field.
+pub fn GalleryApp.ime_commit(mut app: GalleryApp, text: str) -> bool fails { pulse_foundation.FoundationError } {
+    if !app.engine.focus.has_focus(app.text_field.id) { return false }
+    app.text_field.commit_ime_text(text)
+    app.refresh()?
+    true
+}
+
 /// Tap the center of the first semantics node with `label`, returning the taps.
-pub fn tap_label(mut app: GalleryApp, update: pulse_semantics.SemanticsUpdate, label: str) -> Vec<pulse_widgets.ActionTap> {
+pub fn tap_label(mut app: GalleryApp, update: pulse_semantics.SemanticsUpdate, label: str) -> Vec<pulse_widgets.ActionTap> fails { pulse_foundation.FoundationError } {
     match find_label(update, label) {
-        .Some(n) => app.tap_at(n.rect.center().dx, n.rect.center().dy),
+        .Some(n) => app.tap_at(n.rect.center().dx, n.rect.center().dy)?,
         .None => Vec.new<pulse_widgets.ActionTap>(),
     }
 }
@@ -279,9 +372,9 @@ pub fn find_button(update: pulse_semantics.SemanticsUpdate, name: str) -> Option
 }
 
 /// Tap the center of the first button semantics node matching `name`.
-pub fn tap_button(mut app: GalleryApp, update: pulse_semantics.SemanticsUpdate, name: str) -> Vec<pulse_widgets.ActionTap> {
+pub fn tap_button(mut app: GalleryApp, update: pulse_semantics.SemanticsUpdate, name: str) -> Vec<pulse_widgets.ActionTap> fails { pulse_foundation.FoundationError } {
     match find_button(update, name) {
-        .Some(n) => app.tap_at(n.rect.center().dx, n.rect.center().dy),
+        .Some(n) => app.tap_at(n.rect.center().dx, n.rect.center().dy)?,
         .None => Vec.new<pulse_widgets.ActionTap>(),
     }
 }
@@ -292,16 +385,6 @@ pub fn did_tap(taps: Vec<pulse_widgets.ActionTap>, action_id: u64) -> bool {
         if t.action_id == action_id && t.kind == pulse_widgets.TapKind.Tap { return true }
     }
     false
-}
-
-/// Request primary focus for the text field (`FocusNode.requestFocus` +
-/// `EditableText` focused state). The empty field has a zero-width tap target, so
-/// focus is requested programmatically; tap-to-focus on a non-empty field is
-/// exercised in gallery_tests.blood (mirroring the pulse_text_input test).
-pub fn GalleryApp.focus_text_field(mut app: GalleryApp) {
-    let _ = app.engine.focus.request_focus(app.text_field.id)
-    app.text_field.focused = true
-    app.text_field.controller.ensure_selection()
 }
 
 pub fn find_label(update: pulse_semantics.SemanticsUpdate, label: str) -> Option<pulse_semantics.SemanticsData> {
@@ -390,34 +473,31 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     record(mut w, "home shows navigation buttons", has_text(f.display_list, "Counter Demo") && has_text(f.display_list, "Cupertino Demo") && has_text(f.display_list, "List & Input") && has_text(f.display_list, "Toggle Theme"))
     record(mut w, "home surface is non-empty", home_light != 0)
 
-    // -- Counter screen ------------------------------------------------------
-    let taps = tap_button(mut app, f.semantics_update, "Counter Demo")
-    let nav_ok = did_tap(taps, NAV_COUNTER)
-    app.navigate("/counter")?
+    // -- Counter screen (navigation by tap alone) ---------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Counter Demo")?
     let f = app.pump(ms(16))?
-    record(mut w, "navigation button fires", nav_ok)
-    record(mut w, "navigate to /counter", app.route() == "/counter")
+    record(mut w, "tap Counter Demo pushes /counter", did_tap(taps, NAV_COUNTER) && app.route() == "/counter" && app.engine.navigator.history_len() == 2)
     let counter0 = surface_hash(f)
     record(mut w, "counter screen renders Card+controls", has_text(f.display_list, "Count 0") && has_text(f.display_list, "Enable") && has_text(f.display_list, "Alerts") && has_text(f.display_list, "Counter"))
     record(mut w, "counter screen differs from home", counter0 != home_light)
 
-    let taps = tap_button(mut app, f.semantics_update, "Add")
+    let taps = tap_button(mut app, f.semantics_update, "Add")?
     let fab_ok = did_tap(taps, COUNTER_ACTION)
     let f = app.pump(ms(16))?
     record(mut w, "FAB tap increments", fab_ok && app.count() == 1 && has_text(f.display_list, "Count 1"))
     let counter1 = surface_hash(f)
     record(mut w, "counter pixels change on increment", counter1 != counter0)
 
-    let taps = tap_button(mut app, f.semantics_update, "Count 1")
+    let taps = tap_button(mut app, f.semantics_update, "Count 1")?
     let btn_ok = did_tap(taps, COUNTER_ACTION)
     let f = app.pump(ms(16))?
     record(mut w, "ElevatedButton tap increments", btn_ok && app.count() == 2 && has_text(f.display_list, "Count 2"))
 
-    let taps = tap_label(mut app, f.semantics_update, "Enable")
+    let taps = tap_label(mut app, f.semantics_update, "Enable")?
     let f = app.pump(ms(16))?
     record(mut w, "Checkbox toggles to checked", did_tap(taps, CHECK_ACTION) && node_value(f.semantics_update, "Enable") == .Some("checked"))
 
-    let taps = tap_label(mut app, f.semantics_update, "Alerts")
+    let taps = tap_label(mut app, f.semantics_update, "Alerts")?
     let f = app.pump(ms(16))?
     record(mut w, "Switch toggles to on", did_tap(taps, SWITCH_ACTION) && node_value(f.semantics_update, "Alerts") == .Some("on"))
 
@@ -430,59 +510,49 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     record(mut w, "hot reload applies new code", has_text(f.display_list, "Items: 2") && !has_text(f.display_list, "Count 2"))
     record(mut w, "hot reload changes pixels", surface_hash(f) != counter1)
 
-    // -- Back home + theme toggle -------------------------------------------
-    let taps = tap_button(mut app, f.semantics_update, "Back")
-    app.navigate_back()?
+    // -- Back home + theme toggle (taps alone) -------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
     let f = app.pump(ms(16))?
-    record(mut w, "back returns home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+    record(mut w, "tap Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/" && app.engine.navigator.history_len() == 1)
 
-    let taps = tap_button(mut app, f.semantics_update, "Toggle Theme")
-    app.toggle_theme()?
+    let taps = tap_button(mut app, f.semantics_update, "Toggle Theme")?
     let f = app.pump(ms(16))?
     let home_dark = surface_hash(f)
-    record(mut w, "theme toggles to dark", did_tap(taps, THEME_TOGGLE) && dark_of(app))
+    record(mut w, "tap Toggle Theme switches to dark", did_tap(taps, THEME_TOGGLE) && dark_of(app) && has_text(f.display_list, "Theme: dark"))
     record(mut w, "theme changes home pixels", home_dark != home_light)
 
     // -- Cupertino screen ----------------------------------------------------
-    let taps = tap_button(mut app, f.semantics_update, "Cupertino Demo")
-    app.navigate("/cupertino")?
+    let taps = tap_button(mut app, f.semantics_update, "Cupertino Demo")?
     let f = app.pump(ms(16))?
-    record(mut w, "navigate to /cupertino", did_tap(taps, NAV_CUPERTINO) && app.route() == "/cupertino")
+    record(mut w, "tap Cupertino Demo pushes /cupertino", did_tap(taps, NAV_CUPERTINO) && app.route() == "/cupertino")
     record(mut w, "cupertino screen renders", has_text(f.display_list, "Cupertino") && has_text(f.display_list, "Back") && find_label(f.semantics_update, "Wi-Fi").is_some())
 
-    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")
+    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")?
     let f = app.pump(ms(16))?
     record(mut w, "CupertinoSwitch toggles", did_tap(taps, CUP_SWITCH_ACTION) && node_value(f.semantics_update, "Wi-Fi") == .Some("on"))
 
-    let taps = tap_button(mut app, f.semantics_update, "Back")
-    app.navigate_back()?
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
     let f = app.pump(ms(16))?
-    record(mut w, "cupertino back to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+    record(mut w, "tap CupertinoButton Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
 
     // -- List & input screen -------------------------------------------------
-    let taps = tap_button(mut app, f.semantics_update, "List & Input")
-    app.navigate("/list_and_input")?
+    let taps = tap_button(mut app, f.semantics_update, "List & Input")?
     let f = app.pump(ms(16))?
-    record(mut w, "navigate to /list_and_input", did_tap(taps, NAV_LIST) && app.route() == "/list_and_input")
+    record(mut w, "tap List & Input pushes /list_and_input", did_tap(taps, NAV_LIST) && app.route() == "/list_and_input")
     let visible_rows = count_text(f.display_list, "Item ")
     record(mut w, "10000-item list is virtualized", visible_rows > 0 && visible_rows <= 20)
 
-    app.focus_text_field()
-    app.refresh()?
+    let taps = tap_label(mut app, f.semantics_update, "Search")?
     let _ = app.pump(ms(16))?
-    record(mut w, "text field gains focus", app.text_field.focused && app.engine.focus.primary_focus().is_some())
+    record(mut w, "tap on empty text field focuses it", did_tap(taps, TEXT_FIELD_ACTION) && app.text_field.focused && app.engine.focus.primary_focus() == .Some(app.text_field.id))
 
-    let ev_h = pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO)
-    let ev_i = pulse_services.KeyEvent.down(0, .Some("i"), pulse_foundation.DURATION_ZERO)
-    let _ = app.text_field.handle_key_event(mut app.engine.keyboard, ev_h, mut app.clipboard)
-    let _ = app.text_field.handle_key_event(mut app.engine.keyboard, ev_i, mut app.clipboard)
-    app.refresh()?
+    let ok_h = app.send_key(pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO))?
+    let ok_i = app.send_key(pulse_services.KeyEvent.down(0, .Some("i"), pulse_foundation.DURATION_ZERO))?
     let f = app.pump(ms(16))?
-    record(mut w, "keyboard typing reaches TextField", app.text_field.controller.text() == "Hi" && has_text(f.display_list, "Hi"))
+    record(mut w, "keyboard typing reaches focused TextField", ok_h && ok_i && app.text_field.controller.text() == "Hi" && has_text(f.display_list, "Hi"))
 
-    app.text_field.handle_ime_composing("字")
-    app.text_field.commit_ime_text("字")
-    app.refresh()?
+    let _ = app.ime_compose("字")?
+    let _ = app.ime_commit("字")?
     let f = app.pump(ms(16))?
     let input_typed = surface_hash(f)
     record(mut w, "IME commit appends text", app.text_field.controller.text() == "Hi字" && has_text(f.display_list, "Hi字"))
@@ -490,17 +560,23 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let _ = app.scroll.apply_user_drag(-9000.0)
     app.refresh()?
     let f = app.pump(ms(16))?
+    let scrolled = surface_hash(f)
     record(mut w, "scrolling advances the list", app.scroll.position.metrics.pixels > 0.0)
-    record(mut w, "scroll changes pixels", surface_hash(f) != input_typed)
+    record(mut w, "scroll changes pixels", scrolled != input_typed)
 
-    let taps = tap_button(mut app, f.semantics_update, "Toggle Locale")
-    app.toggle_locale()?
+    let taps = tap_button(mut app, f.semantics_update, "Toggle Locale")?
     let f = app.pump(ms(16))?
     let input_ar = surface_hash(f)
-    record(mut w, "locale toggles to ar", did_tap(taps, LOCALE_TOGGLE) && app.engine.dispatcher.locale().language_code == "ar")
+    record(mut w, "tap Toggle Locale switches to ar", did_tap(taps, LOCALE_TOGGLE) && app.engine.dispatcher.locale().language_code == "ar")
     record(mut w, "RTL direction flips", app.engine.dispatcher.text_direction() == pulse_display_list.TextDirection.Rtl)
     record(mut w, "localization localizes labels", has_text(f.display_list, "رجوع") && find_label(f.semantics_update, "بحث").is_some())
-    record(mut w, "locale changes pixels", input_ar != input_typed)
+    record(mut w, "locale changes pixels (vs post-scroll frame)", input_ar != scrolled)
+
+    // -- Back on the root route is refused (maybePop) -----------------------
+    let taps = tap_button(mut app, f.semantics_update, "رجوع")?
+    let _ = app.pump(ms(16))?
+    let root_back = app.navigate_back()?
+    record(mut w, "localized Back pops; root back is refused", did_tap(taps, BACK_ACTION) && app.route() == "/" && !root_back && app.engine.navigator.history_len() == 1)
 
     // -- Summary -------------------------------------------------------------
     let summary = "Pulse Gallery walkthrough\n"

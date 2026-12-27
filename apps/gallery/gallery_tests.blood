@@ -83,11 +83,14 @@ test "navigation push and pop maintain the NavigatorState stack" {
     app.navigate("/cupertino")?
     assert app.engine.navigator.history_len() == 3
     assert app.route() == "/cupertino"
-    app.navigate_back()?
+    assert app.navigate_back()?
     assert app.engine.navigator.history_len() == 2 && app.route() == "/counter"
-    app.navigate_back()?
+    assert app.navigate_back()?
     assert app.engine.navigator.history_len() == 1 && app.route() == "/"
     assert !app.engine.navigator.can_pop()
+    // maybePop on the last route: not handled, stack unchanged.
+    assert !app.navigate_back()?
+    assert app.engine.navigator.history_len() == 1 && app.route() == "/"
 }
 
 test "counter screen increments via FAB and button, checkbox and switch toggle" {
@@ -99,23 +102,23 @@ test "counter screen increments via FAB and button, checkbox and switch toggle" 
     assert has_text(f.display_list, "Count 0") && has_text(f.display_list, "Enable") && has_text(f.display_list, "Alerts")
     assert find_button(f.semantics_update, "Add").is_some()
 
-    let taps = tap_button(mut app, f.semantics_update, "Add")
+    let taps = tap_button(mut app, f.semantics_update, "Add")?
     let f = pump(mut app)?
     assert did_tap(taps, COUNTER_ACTION) && app.count() == 1 && has_text(f.display_list, "Count 1")
 
-    let taps = tap_button(mut app, f.semantics_update, "Count 1")
+    let taps = tap_button(mut app, f.semantics_update, "Count 1")?
     let f = pump(mut app)?
     assert did_tap(taps, COUNTER_ACTION) && app.count() == 2 && has_text(f.display_list, "Count 2")
 
-    let taps = tap_label(mut app, f.semantics_update, "Enable")
+    let taps = tap_label(mut app, f.semantics_update, "Enable")?
     let f = pump(mut app)?
     assert did_tap(taps, CHECK_ACTION) && node_value(f.semantics_update, "Enable") == .Some("checked")
 
-    let taps = tap_label(mut app, f.semantics_update, "Enable")
+    let taps = tap_label(mut app, f.semantics_update, "Enable")?
     let f = pump(mut app)?
     assert did_tap(taps, CHECK_ACTION) && node_value(f.semantics_update, "Enable") == .Some("unchecked")
 
-    let taps = tap_label(mut app, f.semantics_update, "Alerts")
+    let taps = tap_label(mut app, f.semantics_update, "Alerts")?
     let f = pump(mut app)?
     assert did_tap(taps, SWITCH_ACTION) && node_value(f.semantics_update, "Alerts") == .Some("on")
 }
@@ -139,18 +142,18 @@ test "cupertino screen renders nav bar, button and switch; switch toggles" {
     assert find_label(f.semantics_update, "Wi-Fi").is_some()
     assert node_value(f.semantics_update, "Wi-Fi") == .Some("off")
 
-    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")
+    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")?
     let f = pump(mut app)?
     assert did_tap(taps, CUP_SWITCH_ACTION) && node_value(f.semantics_update, "Wi-Fi") == .Some("on")
 
-    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")
+    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")?
     let f = pump(mut app)?
     assert did_tap(taps, CUP_SWITCH_ACTION) && node_value(f.semantics_update, "Wi-Fi") == .Some("off")
 
-    let taps = tap_button(mut app, f.semantics_update, "Back")
-    app.navigate_back()?
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
     let _ = pump(mut app)?
     assert did_tap(taps, BACK_ACTION) && app.route() == "/"
+    assert app.engine.navigator.history_len() == 1
 }
 
 test "10000-item list is virtualized and scrolling changes the visible rows" {
@@ -173,38 +176,39 @@ test "10000-item list is virtualized and scrolling changes the visible rows" {
     assert after != ""
 }
 
-test "text field focuses, types, backspaces and IME commits" {
+test "text field: tap focuses, keys route via engine focus, IME commits" {
     let app = GalleryApp.new(800.0, 600.0)
     app.refresh()?
     let _ = pump(mut app)?
     app.navigate("/list_and_input")?
-    let _ = pump(mut app)?
+    let f = pump(mut app)?
     assert !app.text_field.focused
 
-    app.focus_text_field()
+    // Unfocused field: keys and IME are not delivered.
+    assert !app.send_key(pulse_services.KeyEvent.down(0, .Some("x"), pulse_foundation.DURATION_ZERO))?
+    assert !app.ime_commit("x")?
+    assert app.text_field.controller.text() == ""
+
+    let taps = tap_label(mut app, f.semantics_update, "Search")?
+    assert did_tap(taps, TEXT_FIELD_ACTION)
     assert app.text_field.focused && app.engine.focus.primary_focus() == .Some(app.text_field.id)
 
-    let ev_h = pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO)
-    let ev_i = pulse_services.KeyEvent.down(0, .Some("i"), pulse_foundation.DURATION_ZERO)
-    let r1 = app.text_field.handle_key_event(mut app.engine.keyboard, ev_h, mut app.clipboard)
-    let r2 = app.text_field.handle_key_event(mut app.engine.keyboard, ev_i, mut app.clipboard)
-    assert r1.handled && r2.handled
+    assert app.send_key(pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO))?
+    assert app.send_key(pulse_services.KeyEvent.down(0, .Some("i"), pulse_foundation.DURATION_ZERO))?
     assert app.text_field.controller.text() == "Hi"
-    app.refresh()?
     let f = pump(mut app)?
     assert has_text(f.display_list, "Hi")
 
-    app.text_field.handle_ime_composing("字")
+    assert app.ime_compose("字")?
     assert app.text_field.controller.text() == "Hi字"
-    app.text_field.commit_ime_text("字")
+    assert app.text_field.controller.composing().is_valid()
+    assert app.ime_commit("字")?
     assert app.text_field.controller.text() == "Hi字"
     assert !app.text_field.controller.composing().is_valid()
-    app.refresh()?
     let f = pump(mut app)?
     assert has_text(f.display_list, "Hi字")
 
-    let bs = pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_BACKSPACE, .None, pulse_foundation.DURATION_ZERO)
-    let _ = app.text_field.handle_key_event(mut app.engine.keyboard, bs, mut app.clipboard)
+    assert app.send_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_BACKSPACE, .None, pulse_foundation.DURATION_ZERO))?
     assert app.text_field.controller.text() == "Hi"
 }
 
@@ -215,14 +219,8 @@ test "tap to focus works on a non-empty text field" {
     let _ = pump(mut app)?
     app.navigate("/list_and_input")?
     let f = pump(mut app)?
-    let taps = tap_label(mut app, f.semantics_update, "Search")
-    let focused = false
-    for t in taps {
-        if t.kind == pulse_widgets.TapKind.Tap {
-            if app.text_field.handle_tap(mut app.engine.focus, TEXT_FIELD_ACTION, t) { focused = true }
-        }
-    }
-    assert focused
+    let taps = tap_label(mut app, f.semantics_update, "Search")?
+    assert did_tap(taps, TEXT_FIELD_ACTION)
     assert app.text_field.focused
     assert app.engine.focus.primary_focus() == .Some(app.text_field.id)
 }
@@ -272,7 +270,7 @@ test "hot reload reassemble preserves counter state and applies new code" {
     app.navigate("/counter")?
     let f = pump(mut app)?
     for _i in 0..3 {
-        let taps = tap_button(mut app, f.semantics_update, "Add")
+        let taps = tap_button(mut app, f.semantics_update, "Add")?
         assert did_tap(taps, COUNTER_ACTION)
         f = pump(mut app)?
     }
@@ -313,4 +311,89 @@ test "GoldenDiff surface verification across screens and theme" {
     let counter = surface_of(pump(mut app)?)
     let screen_diff = pulse_rasterizer.GoldenDiff.diff_surfaces(home1, counter, 0)
     assert !screen_diff.matches && screen_diff.differing_pixels > 0
+}
+
+// ---------------------------------------------------------------------------
+// Taps alone drive the app (review findings 1-3, 5)
+// ---------------------------------------------------------------------------
+
+test "tapping a home navigation button pushes its route" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "Counter Demo")?
+    let f = pump(mut app)?
+    assert did_tap(taps, NAV_COUNTER)
+    assert app.route() == "/counter"
+    assert app.engine.navigator.history_len() == 2
+    assert has_text(f.display_list, "Count 0")
+}
+
+test "tapping Toggle Theme switches to dark" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Toggle Theme")?
+    let f = pump(mut app)?
+    assert app.engine.dispatcher.configuration().platform_brightness_dark
+    assert has_text(f.display_list, "Theme: dark")
+}
+
+test "back on the root route keeps the navigator non-empty" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate_back()?
+    let f = pump(mut app)?
+    assert app.engine.navigator.history_len() == 1
+    assert app.route() == "/"
+    assert has_text(f.display_list, "Counter Demo")
+}
+
+test "tapping the empty text field focuses it" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/list_and_input")?
+    let f = pump(mut app)?
+    assert app.text_field.controller.text() == ""
+    let _ = tap_label(mut app, f.semantics_update, "Search")?
+    assert app.text_field.focused
+    assert app.engine.focus.primary_focus() == .Some(app.text_field.id)
+}
+
+test "tapping Toggle Locale after a scroll changes pixels relative to the post-scroll frame" {
+    let app = raster(GalleryApp.new(800.0, 600.0))
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "List & Input")?
+    let _ = pump(mut app)?
+    let _ = app.scroll.apply_user_drag(-9000.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let scrolled = surface_of(f)
+    let taps = tap_button(mut app, f.semantics_update, "Toggle Locale")?
+    let f = pump(mut app)?
+    assert did_tap(taps, LOCALE_TOGGLE)
+    assert app.engine.dispatcher.locale().language_code == "ar"
+    assert has_text(f.display_list, "رجوع")
+    // Same scroll offset, only the locale differs.
+    assert first_item(f.display_list) != ""
+    let d = pulse_rasterizer.GoldenDiff.diff_surfaces(scrolled, surface_of(f), 0)
+    assert !d.matches && d.differing_pixels > 0
+    // Localized Back button still pops by tap.
+    let taps = tap_button(mut app, f.semantics_update, "رجوع")?
+    assert did_tap(taps, BACK_ACTION) && app.route() == "/"
+}
+
+test "tapping outside the text field does not focus it" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/list_and_input")?
+    let _ = pump(mut app)?
+    let taps = app.tap_at(790.0, 590.0)?
+    assert !did_tap(taps, TEXT_FIELD_ACTION)
+    assert !app.text_field.focused
+    assert app.engine.focus.primary_focus().is_none()
 }
