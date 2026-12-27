@@ -29,7 +29,7 @@
 |---|---:|---|---|---|---|
 | `flutter_test` | 40 / 51 | `packages/pulse_test` | T-017 | scaffolded (depends on T-009) | — |
 | `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | T-016 | verified (`Locale`, BCP-47 parse/format, `basic_locale_list_resolution`, RTL detection, `WidgetsLocalizations` & `MaterialLocalizations` for 7 locales) | [T-016.md](evidence/T-016.md) |
-| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | scaffolded | — |
+| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | verified (`--version`, `--help`, `doctor`, `devices`, `create` with `--overwrite` & package-name validation, `analyze`, `test`, `build`, `run`; hot reload & multi-device pending) | [T-015.md](evidence/T-015.md) |
 | `flutter_driver` | 42 / 13 | `packages/pulse_driver` | TBD | missing | — |
 | `integration_test` | 12 / 7 | `packages/pulse_integration_test` | TBD | missing | — |
 | `flutter_goldens` | 2 / 2 | `packages/pulse_goldens` | TBD | missing | — |
