@@ -51,7 +51,7 @@
 
 | Platform | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
-| macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe` -> `embedders/pulse_macos` | T-003 (probe) | verified (host feasibility probe: AppKit NSWindow/NSView, CoreGraphics/CoreText, pointer ring, NSAccessibility; full embedder pending) | [T-003.md](evidence/T-003.md) |
+| macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe`, `embedders/pulse_macos` | T-003, T-010 | verified (host probe + Milestone 1 generic CoreGraphics/CoreText DisplayList rasterizer, AppKit `NSWindow`/`NSView`, pointer ring, `NSAccessibility` bridge & ValueChanged notifications; Metal GPU & keyboard/IME plugins pending) | [T-003.md](evidence/T-003.md), [T-010.md](evidence/T-010.md) |
 | iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | TBD | missing | — |
 | Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | T-024 | scaffolded | — |
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | TBD | missing | — |
@@ -64,7 +64,7 @@
 | Deliverable | Target | Owner Ticket | Status | Evidence |
 |---|---|---|---|---|
 | Pinned Flutter reference traces (counter app, hit test, tap gesture, frame order, semantics) | `reference/traces/` | T-004 | verified (3 deterministic JSON fixtures + byte-for-byte `--verify` harness) | [T-004.md](evidence/T-004.md) |
-| Milestone 1 macOS Counter App + headless parity test | `embedders/pulse_macos`, `apps/counter/` | T-010 | scaffolded (depends on T-009) | — |
+| Milestone 1 macOS Counter App + headless parity test | `embedders/pulse_macos`, `apps/counter/` | T-010 | verified (real macOS AppKit window + `--headless-check` full pointer→hit-test→tap arena→setState→scheduled frame→DisplayList rasterization→NSAccessibility value update verified against `counter_tap_trace.json`) | [T-010.md](evidence/T-010.md) |
 
 ## 6. External SDK & OS Dependencies Inventory
 
