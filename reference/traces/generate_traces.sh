@@ -21,6 +21,12 @@ FIXTURES=(
   counter_tap_trace.json
   geometry_constraints_cases.json
   scheduler_order_trace.json
+  physics_spring_cases.json
+  animation_curve_cases.json
+  flex_layout_cases.json
+  scrolling_physics_cases.json
+  semantics_tree_cases.json
+  navigation_stack_trace.json
 )
 
 echo "==> Verifying pinned Flutter SDK revision"
@@ -50,7 +56,8 @@ echo "==> Running flutter test (output dir: $OUT_DIR)"
   cd "$REF_DIR"
   "$FLUTTER_BIN" test \
     --dart-define=PULSE_TRACES_DIR="$OUT_DIR" \
-    test/generate_fixtures_test.dart
+    test/generate_fixtures_test.dart \
+    test/generate_parity_fixtures_test.dart
 )
 
 if [[ "$mode" == "--verify" ]]; then

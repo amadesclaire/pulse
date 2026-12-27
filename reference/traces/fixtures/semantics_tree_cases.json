@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "viewport": {
+    "width": 800.0,
+    "height": 600.0,
+    "devicePixelRatio": 1.0
+  },
+  "case_count": 5,
+  "cases": [
+    {
+      "name": "counter_like_button",
+      "tree": "center_column_text_semantics_button",
+      "nodes": [
+        {
+          "label": "0",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 393.0,
+            "top": 269.0,
+            "right": 407.0,
+            "bottom": 283.0
+          }
+        },
+        {
+          "label": "Increment\nIncrement",
+          "value": "0",
+          "isButton": true,
+          "isHeader": false,
+          "rect": {
+            "left": 340.0,
+            "top": 283.0,
+            "right": 460.0,
+            "bottom": 331.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "sibling_labels",
+      "tree": "column_two_semantics_labels",
+      "nodes": [
+        {
+          "label": "Alpha",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 380.0,
+            "top": 0.0,
+            "right": 420.0,
+            "bottom": 20.0
+          }
+        },
+        {
+          "label": "Beta",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 380.0,
+            "top": 20.0,
+            "right": 420.0,
+            "bottom": 40.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "header_and_text",
+      "tree": "column_header_then_text",
+      "nodes": [
+        {
+          "label": "Title",
+          "value": "",
+          "isButton": false,
+          "isHeader": true,
+          "rect": {
+            "left": 0.0,
+            "top": 0.0,
+            "right": 80.0,
+            "bottom": 16.0
+          }
+        },
+        {
+          "label": "Body",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 0.0,
+            "top": 16.0,
+            "right": 56.0,
+            "bottom": 30.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "merged_descendants",
+      "tree": "semantics_merge_two_texts",
+      "nodes": [
+        {
+          "label": "Hello\nWorld",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 0.0,
+            "top": 0.0,
+            "right": 800.0,
+            "bottom": 600.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "explicit_child_nodes",
+      "tree": "semantics_explicit_two_labels",
+      "nodes": [
+        {
+          "label": "Group",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 0.0,
+            "top": 0.0,
+            "right": 800.0,
+            "bottom": 600.0
+          }
+        },
+        {
+          "label": "One",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 385.0,
+            "top": 0.0,
+            "right": 415.0,
+            "bottom": 10.0
+          }
+        },
+        {
+          "label": "Two",
+          "value": "",
+          "isButton": false,
+          "isHeader": false,
+          "rect": {
+            "left": 385.0,
+            "top": 10.0,
+            "right": 415.0,
+            "bottom": 20.0
+          }
+        }
+      ]
+    }
+  ]
+}

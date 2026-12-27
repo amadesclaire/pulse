@@ -1,0 +1,366 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "frictionFactors": [
+    {
+      "fraction": 0.0,
+      "factor": 0.52
+    },
+    {
+      "fraction": 0.25,
+      "factor": 0.2925
+    },
+    {
+      "fraction": 0.5,
+      "factor": 0.13
+    },
+    {
+      "fraction": 0.75,
+      "factor": 0.0325
+    },
+    {
+      "fraction": 1.0,
+      "factor": 0.0
+    }
+  ],
+  "metrics": [
+    {
+      "pixels": -50.0,
+      "minScrollExtent": 0.0,
+      "maxScrollExtent": 200.0,
+      "viewportDimension": 100.0,
+      "extentBefore": 0.0,
+      "extentAfter": 250.0,
+      "extentInside": 50.0,
+      "atEdge": false,
+      "outOfRange": true
+    },
+    {
+      "pixels": 0.0,
+      "minScrollExtent": 0.0,
+      "maxScrollExtent": 200.0,
+      "viewportDimension": 100.0,
+      "extentBefore": 0.0,
+      "extentAfter": 200.0,
+      "extentInside": 100.0,
+      "atEdge": true,
+      "outOfRange": false
+    },
+    {
+      "pixels": 40.0,
+      "minScrollExtent": 0.0,
+      "maxScrollExtent": 200.0,
+      "viewportDimension": 100.0,
+      "extentBefore": 40.0,
+      "extentAfter": 160.0,
+      "extentInside": 100.0,
+      "atEdge": false,
+      "outOfRange": false
+    },
+    {
+      "pixels": 200.0,
+      "minScrollExtent": 0.0,
+      "maxScrollExtent": 200.0,
+      "viewportDimension": 100.0,
+      "extentBefore": 200.0,
+      "extentAfter": 0.0,
+      "extentInside": 100.0,
+      "atEdge": true,
+      "outOfRange": false
+    },
+    {
+      "pixels": 250.0,
+      "minScrollExtent": 0.0,
+      "maxScrollExtent": 200.0,
+      "viewportDimension": 100.0,
+      "extentBefore": 250.0,
+      "extentAfter": 0.0,
+      "extentInside": 50.0,
+      "atEdge": false,
+      "outOfRange": true
+    }
+  ],
+  "userOffsets": [
+    {
+      "pixels": -50.0,
+      "offset": 10.0,
+      "bouncing": 1.3,
+      "clamping": 10.0,
+      "never": 10.0
+    },
+    {
+      "pixels": -50.0,
+      "offset": -10.0,
+      "bouncing": -1.872,
+      "clamping": -10.0,
+      "never": -10.0
+    },
+    {
+      "pixels": 250.0,
+      "offset": -10.0,
+      "bouncing": -1.3,
+      "clamping": -10.0,
+      "never": -10.0
+    },
+    {
+      "pixels": 202.0,
+      "offset": 10.0,
+      "bouncing": 8.702542998839295,
+      "clamping": 10.0,
+      "never": 10.0
+    },
+    {
+      "pixels": 40.0,
+      "offset": 12.0,
+      "bouncing": 12.0,
+      "clamping": 12.0,
+      "never": 12.0
+    }
+  ],
+  "boundaryConditions": [
+    {
+      "pixels": 5.0,
+      "value": -7.0,
+      "clamping": -7.0,
+      "bouncing": 0.0
+    },
+    {
+      "pixels": 0.0,
+      "value": -4.0,
+      "clamping": -4.0,
+      "bouncing": 0.0
+    },
+    {
+      "pixels": 198.0,
+      "value": 210.0,
+      "clamping": 10.0,
+      "bouncing": 0.0
+    },
+    {
+      "pixels": 200.0,
+      "value": 220.0,
+      "clamping": 20.0,
+      "bouncing": 0.0
+    },
+    {
+      "pixels": 40.0,
+      "value": 55.0,
+      "clamping": 0.0,
+      "bouncing": 0.0
+    }
+  ],
+  "bouncingBallistic": {
+    "pixels": 50.0,
+    "velocity": 80.0,
+    "samples": [
+      {
+        "t": 0.0,
+        "x": 50.0,
+        "dx": 80.0,
+        "isDone": false
+      },
+      {
+        "t": 0.05,
+        "x": 53.806271170765704,
+        "dx": 72.37801620076,
+        "isDone": false
+      },
+      {
+        "t": 0.1,
+        "x": 57.24990062654278,
+        "dx": 65.48221536446847,
+        "isDone": false
+      },
+      {
+        "t": 0.25,
+        "x": 65.73429947467962,
+        "dx": 48.49237211223897,
+        "isDone": false
+      },
+      {
+        "t": 0.5,
+        "x": 75.27171828782424,
+        "dx": 29.393876913398138,
+        "isDone": false
+      },
+      {
+        "t": 1.0,
+        "x": 84.55714049710397,
+        "dx": 10.8,
+        "isDone": true
+      }
+    ]
+  },
+  "clampingBallisticFlutter": {
+    "pixels": 50.0,
+    "velocity": 80.0,
+    "samples": [
+      {
+        "t": 0.0,
+        "x": 50.0,
+        "dx": 80.0,
+        "isDone": false
+      },
+      {
+        "t": 0.05,
+        "x": 52.28005958070725,
+        "dx": 15.546158085566077,
+        "isDone": false
+      },
+      {
+        "t": 0.1,
+        "x": 52.42088367865402,
+        "dx": 0.0,
+        "isDone": true
+      },
+      {
+        "t": 0.25,
+        "x": 52.42088367865402,
+        "dx": 0.0,
+        "isDone": true
+      },
+      {
+        "t": 0.5,
+        "x": 52.42088367865402,
+        "dx": 0.0,
+        "isDone": true
+      },
+      {
+        "t": 1.0,
+        "x": 52.42088367865402,
+        "dx": 0.0,
+        "isDone": true
+      }
+    ]
+  },
+  "clampingBallisticBoundedFriction": {
+    "pixels": 50.0,
+    "velocity": 80.0,
+    "samples": [
+      {
+        "t": 0.0,
+        "x": 50.0,
+        "dx": 80.0,
+        "isDone": false
+      },
+      {
+        "t": 0.05,
+        "x": 53.806271170765704,
+        "dx": 72.37801620076,
+        "isDone": false
+      },
+      {
+        "t": 0.1,
+        "x": 57.24990062654278,
+        "dx": 65.48221536446847,
+        "isDone": false
+      },
+      {
+        "t": 0.25,
+        "x": 65.73429947467962,
+        "dx": 48.49237211223897,
+        "isDone": false
+      },
+      {
+        "t": 0.5,
+        "x": 75.27171828782424,
+        "dx": 29.393876913398138,
+        "isDone": false
+      },
+      {
+        "t": 1.0,
+        "x": 84.55714049710397,
+        "dx": 10.8,
+        "isDone": false
+      }
+    ]
+  },
+  "bouncingSpringBack": {
+    "pixels": -40.0,
+    "velocity": 0.0,
+    "samples": [
+      {
+        "t": 0.0,
+        "x": -40.0,
+        "dx": 0.0,
+        "isDone": false
+      },
+      {
+        "t": 0.05,
+        "x": -33.89439196953897,
+        "dx": 186.9958161261859,
+        "isDone": false
+      },
+      {
+        "t": 0.1,
+        "x": -24.34981576853141,
+        "dx": 180.91406620443053,
+        "isDone": false
+      },
+      {
+        "t": 0.25,
+        "x": -6.920360504049424,
+        "dx": 61.33657805907035,
+        "isDone": false
+      },
+      {
+        "t": 0.5,
+        "x": 0.0,
+        "dx": 6.5921314705003455,
+        "isDone": true
+      },
+      {
+        "t": 1.0,
+        "x": 0.0,
+        "dx": 0.07062324030712275,
+        "isDone": true
+      }
+    ]
+  },
+  "clampingSpringBack": {
+    "pixels": -40.0,
+    "velocity": 30.0,
+    "samples": [
+      {
+        "t": 0.0,
+        "x": -40.0,
+        "dx": 0.0,
+        "isDone": false
+      },
+      {
+        "t": 0.05,
+        "x": -33.89439196953897,
+        "dx": 186.9958161261859,
+        "isDone": false
+      },
+      {
+        "t": 0.1,
+        "x": -24.34981576853141,
+        "dx": 180.91406620443053,
+        "isDone": false
+      },
+      {
+        "t": 0.25,
+        "x": -6.920360504049424,
+        "dx": 61.33657805907035,
+        "isDone": false
+      },
+      {
+        "t": 0.5,
+        "x": 0.0,
+        "dx": 6.5921314705003455,
+        "isDone": true
+      },
+      {
+        "t": 1.0,
+        "x": 0.0,
+        "dx": 0.07062324030712275,
+        "isDone": true
+      }
+    ]
+  }
+}
