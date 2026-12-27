@@ -1,0 +1,118 @@
+namespace pulse_material
+
+// Flutter theme_data.dart M3 schemes and colors.dart shade 500.
+// Copyright 2014 The Flutter Authors. See LICENSE.flutter.
+@derive(Copy, Eq, Show)
+pub enum Brightness { Light, Dark }
+
+@derive(Copy)
+pub struct Palette {
+    pub blue: pulse_display_list.Color
+    pub indigo: pulse_display_list.Color
+    pub teal: pulse_display_list.Color
+    pub red: pulse_display_list.Color
+    pub green: pulse_display_list.Color
+    pub grey: pulse_display_list.Color
+    pub white: pulse_display_list.Color
+    pub black: pulse_display_list.Color
+}
+
+pub const MaterialColors: Palette = Palette {
+    blue: pulse_display_list.Color { value: 0xFF2196F3 },
+    indigo: pulse_display_list.Color { value: 0xFF3F51B5 },
+    teal: pulse_display_list.Color { value: 0xFF009688 },
+    red: pulse_display_list.Color { value: 0xFFF44336 },
+    green: pulse_display_list.Color { value: 0xFF4CAF50 },
+    grey: pulse_display_list.Color { value: 0xFF9E9E9E },
+    white: pulse_display_list.Color { value: 0xFFFFFFFF },
+    black: pulse_display_list.Color { value: 0xFF000000 },
+}
+
+@derive(Copy, Eq, Show)
+pub struct ColorScheme {
+    pub primary: pulse_display_list.Color
+    pub on_primary: pulse_display_list.Color
+    pub secondary: pulse_display_list.Color
+    pub on_secondary: pulse_display_list.Color
+    pub surface: pulse_display_list.Color
+    pub on_surface: pulse_display_list.Color
+    pub background: pulse_display_list.Color
+    pub on_background: pulse_display_list.Color
+    pub error: pulse_display_list.Color
+    pub on_error: pulse_display_list.Color
+    pub outline: pulse_display_list.Color
+    pub primary_container: pulse_display_list.Color
+    pub on_primary_container: pulse_display_list.Color
+    pub surface_container_low: pulse_display_list.Color
+    pub surface_container_highest: pulse_display_list.Color
+}
+
+pub fn ColorScheme.light() -> ColorScheme {
+    ColorScheme {
+        primary: pulse_display_list.Color.new(0xFF6750A4),
+        on_primary: pulse_display_list.Color.new(0xFFFFFFFF),
+        secondary: pulse_display_list.Color.new(0xFF625B71),
+        on_secondary: pulse_display_list.Color.new(0xFFFFFFFF),
+        surface: pulse_display_list.Color.new(0xFFFEF7FF),
+        on_surface: pulse_display_list.Color.new(0xFF1D1B20),
+        background: pulse_display_list.Color.new(0xFFFEF7FF),
+        on_background: pulse_display_list.Color.new(0xFF1D1B20),
+        error: pulse_display_list.Color.new(0xFFB3261E),
+        on_error: pulse_display_list.Color.new(0xFFFFFFFF),
+        outline: pulse_display_list.Color.new(0xFF79747E),
+        primary_container: pulse_display_list.Color.new(0xFFEADDFF),
+        on_primary_container: pulse_display_list.Color.new(0xFF4F378B),
+        surface_container_low: pulse_display_list.Color.new(0xFFF7F2FA),
+        surface_container_highest: pulse_display_list.Color.new(0xFFE6E0E9),
+    }
+}
+
+pub fn ColorScheme.dark() -> ColorScheme {
+    ColorScheme {
+        primary: pulse_display_list.Color.new(0xFFD0BCFF),
+        on_primary: pulse_display_list.Color.new(0xFF381E72),
+        secondary: pulse_display_list.Color.new(0xFFCCC2DC),
+        on_secondary: pulse_display_list.Color.new(0xFF332D41),
+        surface: pulse_display_list.Color.new(0xFF141218),
+        on_surface: pulse_display_list.Color.new(0xFFE6E0E9),
+        background: pulse_display_list.Color.new(0xFF141218),
+        on_background: pulse_display_list.Color.new(0xFFE6E0E9),
+        error: pulse_display_list.Color.new(0xFFF2B8B5),
+        on_error: pulse_display_list.Color.new(0xFF601410),
+        outline: pulse_display_list.Color.new(0xFF938F99),
+        primary_container: pulse_display_list.Color.new(0xFF4F378B),
+        on_primary_container: pulse_display_list.Color.new(0xFFEADDFF),
+        surface_container_low: pulse_display_list.Color.new(0xFF1D1B20),
+        surface_container_highest: pulse_display_list.Color.new(0xFF36343B),
+    }
+}
+
+pub struct TextTheme {
+    pub headline_medium: pulse_display_list.TextStyle
+    pub title_large: pulse_display_list.TextStyle
+    pub body_large: pulse_display_list.TextStyle
+    pub body_medium: pulse_display_list.TextStyle
+    pub label_large: pulse_display_list.TextStyle
+}
+
+pub struct ThemeData {
+    pub brightness: Brightness
+    pub color_scheme: ColorScheme
+    pub text_theme: TextTheme
+    pub use_material3: bool
+}
+
+priv fn make_theme(brightness: Brightness, color_scheme: ColorScheme) -> ThemeData {
+    let color = color_scheme.on_surface
+    let text_theme = TextTheme {
+        headline_medium: pulse_display_list.TextStyle { color, font_size: 28.0, height: 1.29 },
+        title_large: pulse_display_list.TextStyle { color, font_size: 22.0, height: 1.27 },
+        body_large: pulse_display_list.TextStyle { color, font_size: 16.0, height: 1.5, letter_spacing: 0.5 },
+        body_medium: pulse_display_list.TextStyle { color, height: 1.43, letter_spacing: 0.25 },
+        label_large: pulse_display_list.TextStyle { color, height: 1.43, letter_spacing: 0.1, font_weight: pulse_display_list.FONT_WEIGHT_W500 },
+    }
+    ThemeData { brightness, color_scheme, text_theme, use_material3: true }
+}
+
+pub fn ThemeData.light() -> ThemeData { make_theme(.Light, ColorScheme.light()) }
+pub fn ThemeData.dark() -> ThemeData { make_theme(.Dark, ColorScheme.dark()) }
