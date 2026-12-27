@@ -307,7 +307,14 @@ void main() {
     }
 
     add('no_limit', 'ab cd ef gh', maxLines: null);
+    add('no_limit_ellipsis', 'hello world foo', maxLines: null, ellipsis: '...');
+    add('no_limit_ellipsis_hard_fit', 'a\nb\nc', maxLines: null, ellipsis: '...');
+    add('no_limit_ellipsis_after_hard', 'ab\nhello world foo', maxLines: null, ellipsis: '...');
+    add('no_limit_ellipsis_overlong', 'Hello', maxWidth: 35, maxLines: null, ellipsis: '...');
+    add('no_limit_ellipsis_wrap_words', 'ab cd', maxWidth: 35, maxLines: null, ellipsis: '...');
+    add('no_limit_ellipsis_marker_only', 'hello world foo', maxWidth: 30, maxLines: null, ellipsis: '...');
     add('limit_2', 'ab cd ef gh', maxLines: 2);
+    add('limit_2_ellipsis_overflow', 'ab cd ef gh ij', maxLines: 2, ellipsis: '...');
     add('limit_2_ellipsis', 'ab cd ef gh', maxLines: 2, ellipsis: '...');
     add('limit_3_ellipsis', 'ab cd ef gh', maxLines: 3, ellipsis: '...');
     add('limit_1_ellipsis', 'ab cd ef gh', maxLines: 1, ellipsis: '...');

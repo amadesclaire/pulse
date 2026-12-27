@@ -163,7 +163,9 @@ priv fn make_line(p: TextPainter, first: u64, stop: u64, hard: bool, truncate: b
     let marker_width = if dots { 3.0 * advance(dot_style) } else { 0.0 }
     let metrics = LineMetrics {
         line_number: p.lines.len(), start_index: index_at(p, first), end_index: index_at(p, limit),
-        hard_break: hard || dots, width: x, height, ascent, descent: height - ascent,
+        // Flutter marks an ellipsized line as a hard break only when source
+        // glyphs remain. A marker-only line (range empty) stays hard_break false.
+        hard_break: hard || (dots && limit > first), width: x, height, ascent, descent: height - ascent,
         left: aligned_left(p, width - x - marker_width), baseline: top + ascent,
     }
     Line { metrics, top, first, limit, dots, dot_style }
@@ -186,7 +188,16 @@ pub fn TextPainter.layout(mut p: TextPainter, min_width: f64, max_width: f64)
         }
         let stop = line_limit(p, first, max_width)
         let hard = stop == count || p.glyphs[stop].newline
-        let truncate = stop < count && p.lines.len() + 1 == cap
+        // Flutter ParagraphStyle: with no maxLines, ellipsis applies to the first
+        // line that overflows maxWidth and later lines are dropped. A hard break
+        // that still fits is not overflow.
+        let overflowed = stop < count && !hard
+        let at_cap = p.lines.len() + 1 == cap
+        let truncate = if p.max_lines.is_none() && p.overflow == .Ellipsis {
+            overflowed
+        } else {
+            stop < count && at_cap
+        }
         let line = make_line(p, first, stop, hard, truncate, width, top)
         top = top + line.metrics.height
         p.lines.push(move line)
@@ -280,6 +291,8 @@ pub fn TextPainter.paint(p: TextPainter, mut canvas: pulse_display_list.Canvas, 
             let stop = index_at(p, i)
             let fragment = p.text[start..stop].clone()
             if pending && i == line.limit && style == line.dot_style {
+                // Ticket contract and fixtures use ASCII "...". Flutter
+                // RenderParagraph maps TextOverflow.ellipsis to U+2026.
                 fragment.push("...")
                 pending = false
             }
