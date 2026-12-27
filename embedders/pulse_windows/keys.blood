@@ -58,11 +58,30 @@ priv fn is_eascii_printable(code_unit: u32) -> bool {
     (code_unit <= 0x7f && code_unit >= 0x20) || (code_unit <= 0xff && code_unit >= 0x80)
 }
 
-/// `KeyboardManager::ResolveKeyCode` for the modifier keys this embedder maps.
-/// `extended` is the Win32 extended-key bit (KF_EXTENDED).
-pub fn resolve_vk(vk: u32, extended: bool) -> u32 {
+/// Set-1 make codes for the two Shift keys.
+pub const SCANCODE_LSHIFT: u32 = 0x2a
+pub const SCANCODE_RSHIFT: u32 = 0x36
+
+/// `MapVirtualKey(scancode, MAPVK_VSC_TO_VK_EX)` restricted to the Shift scan
+/// codes ResolveKeyCode feeds it. Win32 returns 0 for a scan code with no
+/// mapping; so does this. Shift scan codes are layout-independent, so no
+/// keyboard-layout lookup is needed for them.
+pub fn map_shift_scancode_to_vk(scancode: u32) -> u32 {
+    if scancode == SCANCODE_LSHIFT {
+        return VK_LSHIFT
+    }
+    if scancode == SCANCODE_RSHIFT {
+        return VK_RSHIFT
+    }
+    0
+}
+
+/// `KeyboardManager::ResolveKeyCode(original, extended, scancode)`.
+/// Shift sidedness comes from the scan code (right Shift is not an extended
+/// key); Alt and Control sidedness come from the extended-key bit.
+pub fn resolve_vk(vk: u32, scancode: u32, extended: bool) -> u32 {
     if vk == VK_SHIFT || vk == VK_LSHIFT {
-        return if extended { VK_RSHIFT } else { VK_LSHIFT }
+        return map_shift_scancode_to_vk(scancode)
     }
     if vk == VK_MENU || vk == VK_LMENU {
         return if extended { VK_RMENU } else { VK_LMENU }
@@ -103,8 +122,8 @@ priv fn windows_to_logical(vk: u32) -> Option<u64> {
 
 /// `KeyboardKeyEmbedderHandler::GetLogicalKey` for a Win32 virtual-key.
 /// Scan-code numpad remapping is omitted (T-030 contract lists VK codes).
-pub fn vk_to_logical_key(vk: u32, extended: bool) -> Option<u64> {
-    let key = resolve_vk(vk, extended)
+pub fn vk_to_logical_key(vk: u32, scancode: u32, extended: bool) -> Option<u64> {
+    let key = resolve_vk(vk, scancode, extended)
     if windows_to_logical(key) is .Some(logical) {
         return .Some(logical)
     }

@@ -11,6 +11,10 @@ namespace pulse_windows
 //   engine/src/flutter/third_party/accessibility/ax/platform/ax_platform_node_win.cc
 //     GetUIAControlType: kButton -> Button, kTextField -> Edit,
 //     kStaticText -> Text, kGroup -> Pane
+//     GetPropertyValue(UIA_IsEnabledPropertyId): false only for
+//     ax::mojom::Restriction::kDisabled. accessibility_bridge.cc never sets a
+//     restriction from Flutter flags at this revision, so Flutter on Windows
+//     reports every node as enabled.
 //   engine/src/flutter/shell/platform/windows/accessibility_bridge_windows.cc
 //     VALUE_CHANGED -> ax::mojom::Event::kValueChanged
 //
@@ -52,7 +56,10 @@ pub fn uia_node_from_semantics(data: pulse_semantics.SemanticsData) -> UiaNodeSn
         control_type,
         name: data.label.clone(),
         value: data.value.clone(),
-        is_enabled: data.flags.is_enabled,
+        // Upstream parity: no kDisabled restriction is ever set (see above),
+        // so UIA_IsEnabledPropertyId is always TRUE regardless of
+        // SemanticsFlags.is_enabled.
+        is_enabled: true,
     }
 }
 

@@ -12,6 +12,11 @@
 // the ABI, matching FlutterWindow::GetDpiScale and the Blood
 // WindowsEmbedderHost translator.
 //
+// Rendering: Pulse rasterizes at the logical size (ViewConfiguration is
+// logical). WM_PAINT StretchBlts that DIB to the physical client rect, so at
+// 192 DPI an 800x600 logical frame fills a 1600x1200 client (upscaled, not
+// rendered at native resolution; see docs/evidence/T-030.md deviations).
+//
 // Live Windows compilation and GUI execution are untested on the macOS
 // founding host. This file is written so a Windows toolchain can compile it
 // against a generated pulse_embedder_abi.h.
@@ -56,6 +61,8 @@ typedef struct HostState {
     HBITMAP dib;
     void *dib_bits;
     HDC dib_dc;
+    uint32_t dib_width;
+    uint32_t dib_height;
 } HostState;
 
 static HostState g_host;
@@ -64,7 +71,10 @@ static UINT query_dpi(HWND hwnd) {
     HMODULE user32 = GetModuleHandleW(L"user32.dll");
     if (user32 != NULL) {
         typedef UINT(WINAPI * GetDpiForWindowFn)(HWND);
-        GetDpiForWindowFn fn = (GetDpiForWindowFn)GetProcAddress(user32, "GetDpiForWindow");
+        // Cast through void(*)(void) so clang/MinGW -Wcast-function-type
+        // accept the FARPROC conversion.
+        GetDpiForWindowFn fn =
+            (GetDpiForWindowFn)(void (*)(void))GetProcAddress(user32, "GetDpiForWindow");
         if (fn != NULL && hwnd != NULL) {
             UINT dpi = fn(hwnd);
             if (dpi != 0) {
@@ -112,10 +122,14 @@ static void destroy_dib(HostState *host) {
         host->dib = NULL;
         host->dib_bits = NULL;
     }
+    host->dib_width = 0;
+    host->dib_height = 0;
 }
 
 static int ensure_dib(HostState *host, uint32_t width, uint32_t height) {
-    if (host->dib != NULL && host->logical_width == width && host->logical_height == height) {
+    // Compare against the DIB's own extent: recreate_engine updates
+    // logical_width/height before calling here.
+    if (host->dib != NULL && host->dib_width == width && host->dib_height == height) {
         return 1;
     }
     destroy_dib(host);
@@ -139,6 +153,8 @@ static int ensure_dib(HostState *host, uint32_t width, uint32_t height) {
         return 0;
     }
     SelectObject(host->dib_dc, host->dib);
+    host->dib_width = width;
+    host->dib_height = height;
     return 1;
 }
 
@@ -200,7 +216,8 @@ static int pull_frame(HostState *host) {
     }
     rgba_to_bgra(rgba, host->bgra, (size_t)need);
     free(rgba);
-    if (host->dib_bits != NULL) {
+    if (host->dib_bits != NULL &&
+        (size_t)need == (size_t)host->dib_width * (size_t)host->dib_height * 4u) {
         memcpy(host->dib_bits, host->bgra, (size_t)need);
     }
     return 1;
@@ -231,21 +248,50 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         return 0;
     }
     case WM_DPICHANGED: {
-        host->dpi = HIWORD(wparam);
+        UINT new_dpi = HIWORD(wparam);
         RECT *suggested = (RECT *)lparam;
+        RECT rc;
+        host->dpi = new_dpi != 0 ? new_dpi : kDefaultDpi;
         if (suggested != NULL) {
             SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
                          suggested->right - suggested->left,
                          suggested->bottom - suggested->top,
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        // SetWindowPos only sends WM_SIZE when the size changes. Re-apply
+        // metrics here so a DPI change with an unchanged suggested size still
+        // rebuilds the logical viewport at the new scale.
+        GetClientRect(hwnd, &rc);
+        if (rc.right - rc.left > 0 && rc.bottom - rc.top > 0) {
+            host->physical_width = (UINT)(rc.right - rc.left);
+            host->physical_height = (UINT)(rc.bottom - rc.top);
+            uint32_t lw = physical_to_logical_extent(host->physical_width, host->dpi);
+            uint32_t lh = physical_to_logical_extent(host->physical_height, host->dpi);
+            if (host->engine <= 0 || lw != host->logical_width || lh != host->logical_height) {
+                recreate_engine(host);
+                pull_frame(host);
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
         return 0;
     }
     case WM_SIZE: {
-        host->physical_width = (UINT)LOWORD(lparam);
-        host->physical_height = (UINT)HIWORD(lparam);
-        if (host->physical_width == 0 || host->physical_height == 0) {
+        UINT w = (UINT)LOWORD(lparam);
+        UINT h = (UINT)HIWORD(lparam);
+        // flutter_window.cc: 0x0 is WindowStateEvent::kHide. Keep the last
+        // non-empty extent so a later DPI change or restore is well-defined.
+        if (w == 0 || h == 0) {
             return 0;
+        }
+        host->physical_width = w;
+        host->physical_height = h;
+        {
+            uint32_t lw = physical_to_logical_extent(w, host->dpi);
+            uint32_t lh = physical_to_logical_extent(h, host->dpi);
+            if (host->engine > 0 && lw == host->logical_width && lh == host->logical_height) {
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
         }
         recreate_engine(host);
         pull_frame(host);
@@ -278,8 +324,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpar
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hwnd, &ps);
         if (host->dib_dc != NULL) {
-            BitBlt(dc, 0, 0, (int)host->physical_width, (int)host->physical_height,
-                   host->dib_dc, 0, 0, SRCCOPY);
+            // The DIB holds the logical-size frame Pulse rasterizes; scale it
+            // up to the physical client so it lines up with pointer input,
+            // which send_pointer divides by dpi/96.
+            SetStretchBltMode(dc, HALFTONE);
+            SetBrushOrgEx(dc, 0, 0, NULL);
+            StretchBlt(dc, 0, 0, (int)host->physical_width, (int)host->physical_height,
+                       host->dib_dc, 0, 0, (int)host->dib_width, (int)host->dib_height,
+                       SRCCOPY);
         }
         EndPaint(hwnd, &ps);
         return 0;
