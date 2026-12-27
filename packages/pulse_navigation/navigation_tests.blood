@@ -181,6 +181,55 @@ test "page replacement adds before removing and only final exit pops" {
     assert n.route_names() == [Option.Some("/")]
 }
 
+test "replace and pushReplacement stay pageless across later page updates" {
+    let n = NavigatorState.new("/")
+    n.update_pages([page("/"), page("A")])
+    let a = top_id(n)
+    let r = n.replace(a, page("R"))?
+    assert n.route_names() == [Option.Some("/"), Option.Some("R")]
+    n.update_pages([page("/"), page("A")])
+    assert n.route_names() == [Option.Some("/"), Option.Some("R"), Option.Some("A")]
+    assert top_id(n) != r
+    n.pop(.None)
+    assert top_id(n) == r
+    assert n.route_names() == [Option.Some("/"), Option.Some("R")]
+
+    let m = NavigatorState.new("/")
+    m.update_pages([page("/"), page("A")])
+    let r2 = m.push_replacement(page("R2"), .None)
+    assert m.route_names() == [Option.Some("/"), Option.Some("R2")]
+    m.update_pages([page("/"), page("A")])
+    assert m.route_names() == [Option.Some("/"), Option.Some("R2"), Option.Some("A")]
+    m.pop(.None)
+    assert top_id(m) == r2
+    assert m.route_names() == [Option.Some("/"), Option.Some("R2")]
+
+    let mid = NavigatorState.new("/")
+    mid.update_pages([page("/"), page("A")])
+    let mid_a = top_id(mid)
+    mid.update_pages([page("/"), page("A"), page("B")])
+    let _r = mid.replace(mid_a, page("R"))?
+    assert mid.route_names() == [Option.Some("/"), Option.Some("R"), Option.Some("B")]
+    mid.update_pages([page("/"), page("A"), page("B")])
+    assert mid.route_names() == [Option.Some("/"), Option.Some("R"), Option.Some("A"), Option.Some("B")]
+
+    let root_nav = NavigatorState.new("/")
+    let root = top_id(root_nav)
+    root_nav.update_pages([page("/"), page("A")])
+    let _r0 = root_nav.replace(root, page("R0"))?
+    assert root_nav.route_names() == [Option.Some("R0"), Option.Some("A")]
+    root_nav.update_pages([page("/"), page("A")])
+    assert root_nav.route_names() == [Option.Some("R0"), Option.Some("/"), Option.Some("A")]
+
+    let drop = NavigatorState.new("/")
+    drop.update_pages([page("/"), page("A")])
+    let drop_a = top_id(drop)
+    let drop_r = drop.replace(drop_a, page("R"))?
+    drop.update_pages([page("/")])
+    assert top_id(drop) == drop_r
+    assert drop.route_names() == [Option.Some("/"), Option.Some("R")]
+}
+
 test "reference.dart observer trace for combined page updates" {
     let n = NavigatorState.new("/")
     let root = top_id(n)

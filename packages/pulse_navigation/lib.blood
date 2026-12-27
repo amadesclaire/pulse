@@ -213,7 +213,8 @@ pub fn NavigatorState.push_and_remove_until(mut n: NavigatorState, settings: Rou
 
 fn NavigatorState.swap_route(mut n: NavigatorState, index: u64, settings: RouteSettings, result: Option<str>) -> pulse_foundation.NodeId {
     let slot = n.create(settings, true)
-    slot.pageless = n.history[index].pageless
+    // Flutter NavigatorState.replace / pushReplacement install pageBased: false.
+    slot.pageless = true
     slot.entry.lifecycle = .Replace
     let id = slot.entry.id
     let old = n.history[index].clone()
