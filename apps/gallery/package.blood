@@ -23,5 +23,9 @@ Package {
         Dep { name: "pulse_cupertino" }
         Dep { name: "pulse_test" }
         Dep { name: "pulse_engine" }
+        Dep { name: "pulse_text" }
+        Dep { name: "pulse_painting" }
+        Dep { name: "pulse_driver" }
+        Dep { name: "pulse_ui" }
     ]
 }

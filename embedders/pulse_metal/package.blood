@@ -1,0 +1,19 @@
+Package {
+    name: "pulse_metal"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "pulse_foundation" }
+        Dep { name: "pulse_geometry" }
+        Dep { name: "pulse_display_list" }
+        Dep { name: "pulse_compositor" }
+        Dep { name: "pulse_rasterizer" }
+    ]
+    ffi: Ffi {
+        symbols: ["pulse_metal_*"]
+        macos: Link {
+            c_sources: ["native/metal_backend.m"]
+            frameworks: ["Metal", "Foundation"]
+            c_flags: ["-fobjc-arc"]
+        }
+    }
+}

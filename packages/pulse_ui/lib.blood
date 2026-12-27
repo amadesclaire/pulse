@@ -1,0 +1,4 @@
+// Pulse dart:ui engine surface scaffold (T-041).
+pub fn pulse_ui_scaffold_ready() -> bool {
+    true
+}

@@ -1,0 +1,4 @@
+// Pulse macOS Metal GPU rasterizer backend scaffold (T-043).
+pub fn pulse_metal_scaffold_ready() -> bool {
+    true
+}
