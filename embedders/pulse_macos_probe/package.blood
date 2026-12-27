@@ -1,7 +1,16 @@
 Package {
     name: "pulse_macos_probe"
     version: "0.1.0"
+    entry: "pulse_macos_probe.main"
     deps: [
         Dep { name: "pulse_foundation" }
     ]
+    ffi: Ffi {
+        symbols: ["pulse_macos_*"]
+        macos: Link {
+            c_sources: ["native/macos_probe.m"]
+            frameworks: ["Cocoa", "CoreGraphics", "CoreText", "QuartzCore"]
+            c_flags: ["-fobjc-arc"]
+        }
+    }
 }

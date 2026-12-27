@@ -1,11 +1,515 @@
 namespace pulse_macos_probe
 
-/// Placeholder marker replaced by T-003 (macOS Host Feasibility Probe).
-pub fn probe_ready() -> bool {
-    let _v = pulse_foundation.pulse_version()
-    true
+// ---------------------------------------------------------------------------
+// T-003: macOS host feasibility probe.
+//
+// Proves Blood 0.0.24 can drive every OS capability Milestone 1 needs: CoreText
+// text measurement, CoreGraphics offscreen rendering, NSAccessibility property
+// setters/notifications/read-back, and a real AppKit NSWindow + custom NSView
+// whose pointer events are routed to Blood while the window loop runs.
+//
+// Division of labour: the Objective-C shim (native/macos_probe.m) owns OS
+// objects and a pointer-event ring but holds no application state. Blood owns
+// the event loop (`run_host_loop`), hit-tests pointer events against the button
+// rect, decides the counter value (`CounterApp.handle`), and pushes the new
+// label + accessibility value back (`sync_host`), which schedules the redraw.
+// ---------------------------------------------------------------------------
+
+// Pointer event phases (mirror native/macos_probe.m).
+pub const PHASE_DOWN: i32 = 0
+pub const PHASE_UP: i32 = 1
+pub const PHASE_MOVE: i32 = 2
+
+// Native status codes (mirror PULSE_ERR_* in native/macos_probe.m).
+pub const ERR_INVALID_SIZE: i32 = -1
+pub const ERR_NO_HOST: i32 = -2
+pub const ERR_A11Y_MISMATCH: i32 = -3
+pub const ERR_A11Y_NIL: i32 = -4
+pub const ERR_WINDOW: i32 = -5
+
+// `pulse_macos_host_a11y_read` selectors.
+pub const A11Y_VALUE: i32 = 0
+pub const A11Y_LABEL: i32 = 1
+pub const A11Y_ROLE: i32 = 2
+
+pub const COUNTER_FONT_SIZE: f64 = 24.0
+
+/// CoreText text size (mirrors `PulseTextSize`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct TextSize {
+    pub width: f64
+    pub height: f64
 }
 
-test "pulse_macos_probe baseline smoke" {
-    assert probe_ready()
+/// Offscreen render result (mirrors `PulseRenderResult`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct RenderResult {
+    pub hash: u64
+    pub non_bg_pixels: u64
+    pub status: i32
+}
+
+/// Polled pointer event in view (top-left) coordinates (mirrors `PulsePointerEvent`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct PointerEvent {
+    pub x: f64
+    pub y: f64
+    pub phase: i32
+    pub present: i32
+}
+
+/// Headless a11y probe status (mirrors `PulseA11yStatus`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct A11yStatus {
+    pub status: i32
+    pub value_len: i32
+}
+
+/// Result of the headless NSAccessibility probe.
+pub struct A11yProbe {
+    pub ok: i32
+    pub read_back: str
+    /// Number of calls needed (2 means the first buffer was detected as truncated and regrown).
+    pub attempts: i32
+}
+
+/// Axis-aligned rectangle in view (top-left) coordinates.
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+pub fn Rect.contains(r: Rect, x: f64, y: f64) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// Errors surfaced by the probe's host API.
+@derive(Copy, Eq, Show)
+pub enum ProbeError {
+    Native { code: i32 }
+    Truncated { needed: i32 }
+    /// Host's painted pixels or AX value/label disagree with Blood's counter.
+    Mismatch { counter: i32 }
+}
+
+/// C ABI host shim. Wired at the root (`main`/tests) via `provide { MacProbeHost }`.
+extern service MacProbeHost {
+    fn measure_text(text: std.ffi.CStr, font_size: f64) -> TextSize = "pulse_macos_measure_text"
+    fn render_surface(label: std.ffi.CStr, width: f64, height: f64, font_size: f64) -> RenderResult = "pulse_macos_render_surface"
+    fn probe_a11y_value(label: std.ffi.CStr, initial: std.ffi.CStr, updated: std.ffi.CStr, mut out: [u8]) -> A11yStatus = "pulse_macos_probe_a11y_value"
+    fn poll_pointer_event() -> PointerEvent = "pulse_macos_poll_pointer_event"
+    fn inject_pointer_event(x: f64, y: f64, phase: i32) -> i32 = "pulse_macos_inject_pointer_event"
+    fn queued_pointer_events() -> i32 = "pulse_macos_queued_pointer_events"
+    fn dropped_pointer_events() -> i32 = "pulse_macos_dropped_pointer_events"
+    fn reset_pointer_events() -> i32 = "pulse_macos_reset_pointer_events"
+    fn test_invoke_callback() -> i32 = "pulse_macos_test_invoke_callback"
+    fn host_create(width: f64, height: f64, windowed: i32, auto_close_ms: i32) -> i32 = "pulse_macos_host_create"
+    fn host_destroy() -> i32 = "pulse_macos_host_destroy"
+    fn host_is_windowed() -> i32 = "pulse_macos_host_is_windowed"
+    fn host_set_content(text: std.ffi.CStr, font_size: f64, bx: f64, by: f64, bw: f64, bh: f64, a11y_label: std.ffi.CStr, a11y_value: std.ffi.CStr) -> i32 = "pulse_macos_host_set_content"
+    fn host_pump(timeout_ms: i32) -> i32 = "pulse_macos_host_pump"
+    fn host_inject_mouse(x: f64, y: f64, phase: i32) -> i32 = "pulse_macos_host_inject_mouse"
+    fn host_display() -> i32 = "pulse_macos_host_display"
+    fn host_last_paint() -> RenderResult = "pulse_macos_host_last_paint"
+    fn host_a11y_read(which: i32, mut out: [u8]) -> i32 = "pulse_macos_host_a11y_read"
+    fn host_a11y_notifications() -> i32 = "pulse_macos_host_a11y_notifications"
+}
+
+/// Blood-exported callback (C -> Blood, called by symbol from the shim).
+/// Proves the `@export` path links and runs. `@export` fns cannot capture state,
+/// so stateful event delivery uses the polled ring instead (see evidence).
+@export("pulse_macos_on_pointer") pub fn on_pointer(x: f64, y: f64, phase: i32) -> i32 {
+    phase * 1000 + (x + y).to_i32()
+}
+
+// ---------------------------------------------------------------------------
+// Headless primitives
+// ---------------------------------------------------------------------------
+
+/// Measure a UTF-8 string with CoreText (headless-safe).
+pub fn measure(text: str, font_size: f64) -> TextSize needs { MacProbeHost, std.mem.Arena } fails { std.Malformed } {
+    let c = std.ffi.CStr.from_str(text)?
+    MacProbeHost.measure_text(c, font_size)
+}
+
+/// Render background + centered button + label into an offscreen RGBA8888
+/// surface; returns FNV-1a hash and non-background pixel count (status 1), or
+/// status -1 for an invalid size.
+pub fn render(label: str, width: f64, height: f64, font_size: f64) -> RenderResult needs { MacProbeHost, std.mem.Arena } fails { std.Malformed } {
+    let c = std.ffi.CStr.from_str(label)?
+    MacProbeHost.render_surface(c, width, height, font_size)
+}
+
+/// Trim a NUL-padded buffer to `len` bytes and decode it.
+priv fn decode_buf(buf: Vec<u8>, len: u64) -> str fails { std.Malformed } {
+    std.text.from_utf8(std.Vec.slice(buf, 0, len))?
+}
+
+/// Headless NSAccessibility round-trip with an explicit initial buffer size.
+/// If the native side reports a value longer than the buffer (truncation), the
+/// buffer is regrown to the reported length and the probe re-run once.
+pub fn probe_a11y_cap(label: str, initial: str, updated: str, capacity: u64) -> A11yProbe needs { MacProbeHost, std.mem.Arena } fails { std.Malformed, ProbeError } {
+    let cl = std.ffi.CStr.from_str(label)?
+    let ci = std.ffi.CStr.from_str(initial)?
+    let cu = std.ffi.CStr.from_str(updated)?
+    let cap = capacity
+    let attempts: i32 = 0
+    loop {
+        attempts = attempts + 1
+        let buf = std.Vec.filled<u8>(cap, 0u8)
+        let st = MacProbeHost.probe_a11y_value(cl, ci, cu, mut std.Vec.view_of_mut(mut buf))
+        if st.status < 0 {
+            fail ProbeError.Native { code: st.status }
+        }
+        let needed = st.value_len.to_u64()
+        if needed >= cap {
+            if attempts >= 2 {
+                fail ProbeError.Truncated { needed: st.value_len }
+            }
+            cap = needed + 1
+            continue
+        }
+        let read_back = decode_buf(buf, needed)?
+        break A11yProbe { ok: st.status, read_back, attempts }
+    }
+}
+
+/// Headless NSAccessibility round-trip (64-byte initial buffer).
+pub fn probe_a11y(label: str, initial: str, updated: str) -> A11yProbe needs { MacProbeHost, std.mem.Arena } fails { std.Malformed, ProbeError } {
+    probe_a11y_cap(label, initial, updated, 64)?
+}
+
+/// Poll the next queued pointer event (present == 0 when empty).
+pub fn poll_pointer() -> PointerEvent needs { MacProbeHost } {
+    MacProbeHost.poll_pointer_event()
+}
+
+/// Invoke the Blood `@export` callback from C and return its result.
+pub fn invoke_callback_roundtrip() -> i32 needs { MacProbeHost } {
+    MacProbeHost.test_invoke_callback()
+}
+
+// ---------------------------------------------------------------------------
+// Counter app state, owned by Blood.
+// ---------------------------------------------------------------------------
+
+/// The probe layout: button centered, 60% x 30% of the surface (matches
+/// `pulse_macos_render_surface`'s internal layout).
+pub fn counter_button_rect(width: f64, height: f64) -> Rect {
+    let bw = width * 0.6
+    let bh = height * 0.3
+    Rect { x: (width - bw) / 2.0, y: (height - bh) / 2.0, w: bw, h: bh }
+}
+
+@derive(Copy, Show)
+pub struct CounterApp {
+    pub counter: i32
+    /// True between a pointer down inside the button and the matching up.
+    pub pressed: bool
+    pub button: Rect
+    pub width: f64
+    pub height: f64
+}
+
+pub fn CounterApp.new(width: f64, height: f64) -> CounterApp {
+    CounterApp { counter: 0, pressed: false, button: counter_button_rect(width, height), width, height }
+}
+
+/// Probe tap rule: down inside the button arms it; up inside an armed button
+/// increments. Down outside, or up outside after an inside down, does nothing.
+/// (A probe simplification of TapGestureRecognizer; no slop/timeouts here.)
+/// Returns true if the counter changed (i.e. a redraw is needed).
+pub fn CounterApp.handle(mut app: CounterApp, ev: PointerEvent) -> bool {
+    if ev.present != 1 {
+        return false
+    }
+    let inside = app.button.contains(ev.x, ev.y)
+    if ev.phase == PHASE_DOWN {
+        app.pressed = inside
+        return false
+    }
+    if ev.phase == PHASE_UP {
+        let fire = app.pressed && inside
+        app.pressed = false
+        if fire {
+            app.counter = app.counter + 1
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Host (window or offscreen view) driven from Blood.
+// ---------------------------------------------------------------------------
+
+priv fn check(code: i32) -> i32 fails { ProbeError } {
+    if code < 0 {
+        fail ProbeError.Native { code: code }
+    }
+    code
+}
+
+/// Create the host. windowed = false creates the NSView offscreen.
+pub fn host_open(width: f64, height: f64, windowed: bool, auto_close_ms: i32) -> i32 needs { MacProbeHost } fails { ProbeError } {
+    let w: i32 = if windowed { 1 } else { 0 }
+    check(MacProbeHost.host_create(width, height, w, auto_close_ms))?
+}
+
+pub fn host_close() -> i32 needs { MacProbeHost } {
+    MacProbeHost.host_destroy()
+}
+
+/// Push the app's current label + accessibility value to the host (schedules a redraw).
+pub fn sync_host(app: CounterApp) -> i32 needs { MacProbeHost, std.mem.Arena } fails { std.Malformed, ProbeError } {
+    let text = std.ffi.CStr.from_str("${app.counter}")?
+    let value = std.ffi.CStr.from_str("${app.counter}")?
+    let b = app.button
+    check(MacProbeHost.host_set_content(text, COUNTER_FONT_SIZE, b.x, b.y, b.w, b.h, c"Counter", value))?
+}
+
+/// Read an accessibility attribute back from the host view through AppKit.
+/// Detects truncation: if the native length is >= the buffer, regrow and retry once.
+pub fn host_a11y(which: i32, capacity: u64) -> str needs { MacProbeHost } fails { std.Malformed, ProbeError } {
+    let cap = capacity
+    let attempts: i32 = 0
+    loop {
+        attempts = attempts + 1
+        let buf = std.Vec.filled<u8>(cap, 0u8)
+        let n = check(MacProbeHost.host_a11y_read(which, mut std.Vec.view_of_mut(mut buf)))?
+        let needed = n.to_u64()
+        if needed >= cap {
+            if attempts >= 2 {
+                fail ProbeError.Truncated { needed: n }
+            }
+            cap = needed + 1
+            continue
+        }
+        break decode_buf(buf, needed)?
+    }
+}
+
+/// Drain every queued pointer event into the app. Returns true if any event
+/// changed the counter (and therefore the host was re-synced).
+pub fn drain_events(mut app: CounterApp) -> bool needs { MacProbeHost, std.mem.Arena } fails { std.Malformed, ProbeError } {
+    let changed = false
+    let ev = poll_pointer()
+    while ev.present == 1 {
+        if app.handle(ev) {
+            changed = true
+        }
+        ev = poll_pointer()
+    }
+    if changed {
+        sync_host(app)?
+    }
+    changed
+}
+
+/// Verify the host reflects `app`: accessible value/label read back through
+/// AppKit, and the view's last drawRect: painted exactly what
+/// `pulse_macos_render_surface` renders for the same label.
+pub fn host_matches(app: CounterApp) -> bool needs { MacProbeHost, std.mem.Arena } fails { std.Malformed, ProbeError } {
+    let value = host_a11y(A11Y_VALUE, 16)?
+    let label = host_a11y(A11Y_LABEL, 16)?
+    let painted = MacProbeHost.host_last_paint()
+    let expected = render("${app.counter}", app.width, app.height, COUNTER_FONT_SIZE)?
+    value == "${app.counter}" && label == "Counter" && painted.status > 0 && painted.hash == expected.hash
+}
+
+/// After `sync_host` scheduled a redraw, pump until the view's drawRect: count
+/// exceeds `before` (at most 60 x 16 ms). In a real window the view is
+/// layer-backed and AppKit paints on a later run-loop pass, not synchronously.
+/// Returns the number of pumps waited, or fails Native(ERR_WINDOW) on timeout.
+pub fn await_paint(before: i32) -> i32 needs { MacProbeHost } fails { ProbeError } {
+    loop (n: i32 = 0) {
+        MacProbeHost.host_display()
+        if MacProbeHost.host_last_paint().status > before {
+            break n
+        }
+        if n >= 60 {
+            fail ProbeError.Native { code: ERR_WINDOW }
+        }
+        check(MacProbeHost.host_pump(16))?
+        continue(n + 1)
+    }
+}
+
+/// The Blood-owned window loop: pump AppKit, route pointer events to the app,
+/// re-sync on change. Runs until the window closes or auto-close elapses.
+/// If `auto_clicks` > 0, one synthetic click (down+up at the button centre) is
+/// posted into NSApp's event queue every 5 pumps (after the first pump has
+/// painted "0") until `auto_clicks` are sent,
+/// so each click is dispatched, handled and redrawn in its own iteration.
+pub fn run_host_loop(mut app: CounterApp, auto_clicks: i32) -> i32 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed, ProbeError } {
+    let cx = app.button.x + app.button.w / 2.0
+    let cy = app.button.y + app.button.h / 2.0
+    let frames: i32 = 0
+    let sent: i32 = 0
+    loop {
+        if sent < auto_clicks && frames > 0 && frames % 5 == 0 {
+            check(MacProbeHost.host_inject_mouse(cx, cy, PHASE_DOWN))?
+            check(MacProbeHost.host_inject_mouse(cx, cy, PHASE_UP))?
+            sent = sent + 1
+        }
+        let alive = check(MacProbeHost.host_pump(16))?
+        let before = MacProbeHost.host_last_paint().status
+        if drain_events(mut app)? {
+            let waited = await_paint(before)?
+            let draws = MacProbeHost.host_last_paint().status
+            let value = host_a11y(A11Y_VALUE, 16)?
+            let ok = host_matches(app)?
+            std.sys.Stdio.eprintln("Pulse macOS probe: counter -> ${app.counter} (ax_value=$value draws=$draws paint_after_pumps=$waited painted_matches=$ok)")
+            if !ok {
+                fail ProbeError.Mismatch { counter: app.counter }
+            }
+        }
+        frames = frames + 1
+        if alive == 0 {
+            break frames
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+/// Headless end-to-end click on the offscreen host view: synthesized NSEvent ->
+/// view mouseDown:/mouseUp: -> ring -> Blood hit test -> counter -> set_content
+/// -> drawRect: + NSAccessibility. Returns the number of failed checks.
+pub fn headless_click_check() -> u64 needs { MacProbeHost, std.mem.Arena } fails { std.Malformed, ProbeError } {
+    let failures: u64 = 0
+    let app = CounterApp.new(200.0, 100.0)
+    host_open(app.width, app.height, false, 0)?
+    defer host_close()
+    sync_host(app)?
+    MacProbeHost.host_display()
+    if !host_matches(app)? {
+        failures = failures + 1
+    }
+    let cx = app.button.x + app.button.w / 2.0
+    let cy = app.button.y + app.button.h / 2.0
+    MacProbeHost.host_inject_mouse(cx, cy, PHASE_DOWN)
+    MacProbeHost.host_inject_mouse(cx, cy, PHASE_UP)
+    drain_events(mut app)?
+    MacProbeHost.host_display()
+    if app.counter != 1 || !host_matches(app)? {
+        failures = failures + 1
+    }
+    failures
+}
+
+fn run_headless_check() -> u8 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed, ProbeError } {
+    let failures: u64 = 0
+
+    // 1. CoreText measurement.
+    let m0 = measure("0", 24.0)?
+    let m1 = measure("1", 24.0)?
+    if m0.width <= 0.0 || m1.width <= 0.0 || m0.height <= 0.0 {
+        std.sys.Stdio.eprintln("FAIL coretext measure")
+        failures = failures + 1
+    }
+
+    // 2. CoreGraphics render: non-zero, deterministic, "0" vs "1" differ.
+    let r0a = render("0", 200.0, 100.0, 24.0)?
+    let r0b = render("0", 200.0, 100.0, 24.0)?
+    let r1 = render("1", 200.0, 100.0, 24.0)?
+    if r0a.status != 1 || r0a.hash == 0 || r0a.non_bg_pixels == 0 || r0a.hash != r0b.hash || r0a.hash == r1.hash {
+        std.sys.Stdio.eprintln("FAIL coregraphics render")
+        failures = failures + 1
+    }
+
+    // 3. NSAccessibility setter round-trip "0" -> "1".
+    let a = probe_a11y("Counter", "0", "1")?
+    if a.ok != 1 || a.read_back != "1" {
+        std.sys.Stdio.eprintln("FAIL nsaccessibility value")
+        failures = failures + 1
+    }
+
+    // 4. @export callback.
+    if invoke_callback_roundtrip() != 47 {
+        std.sys.Stdio.eprintln("FAIL export callback")
+        failures = failures + 1
+    }
+
+    // 5. Event routing through the offscreen host view into Blood and back.
+    let hc = headless_click_check()?
+    if hc != 0 {
+        std.sys.Stdio.eprintln("FAIL headless host click")
+        failures = failures + hc
+    }
+
+    if failures == 0 {
+        std.sys.Stdio.eprintln("Pulse macOS probe: headless-check OK")
+        0
+    } else {
+        std.sys.Stdio.eprintln("Pulse macOS probe: headless-check FAILED ($failures)")
+        1
+    }
+}
+
+priv fn flag_value(args: Vec<str>, name: str) -> i32 {
+    let out: i32 = 0
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == name && i + 1 < args.len() {
+            out = (std.num.parse_i64(args[i + 1]) ?? 0).to_i32()
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// Real window. `--auto-close-ms N` closes after N ms; `--auto-click K` posts K
+/// synthetic clicks at the button centre into NSApp's event queue (real AppKit
+/// dispatch) and exits non-zero unless counter, AX value and painted pixels all
+/// reflect K.
+fn run_window_cli(args: Vec<str>) -> u8 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed, ProbeError } {
+    let auto_close_ms = flag_value(args, "--auto-close-ms")
+    let auto_click = flag_value(args, "--auto-click")
+    if auto_click > 0 && auto_close_ms <= 0 {
+        auto_close_ms = 1500
+    }
+    let app = CounterApp.new(400.0, 300.0)
+    std.sys.Stdio.eprintln("Pulse macOS probe: opening AppKit window (auto_close_ms=$auto_close_ms auto_click=$auto_click)")
+    host_open(app.width, app.height, true, auto_close_ms)?
+    defer host_close()
+    sync_host(app)?
+
+    let frames = run_host_loop(mut app, auto_click)?
+    MacProbeHost.host_display()
+    let ok = host_matches(app)?
+    let painted = MacProbeHost.host_last_paint()
+    let value = host_a11y(A11Y_VALUE, 16)?
+    let notes = MacProbeHost.host_a11y_notifications()
+    std.sys.Stdio.eprintln("Pulse macOS probe: closed after $frames pumps; counter=${app.counter} ax_value=$value draws=${painted.status} ax_notifications=$notes host_matches=$ok")
+    if !ok {
+        return 1
+    }
+    if auto_click > 0 && (app.counter != auto_click || painted.status < auto_click + 1 || notes != auto_click + 1) {
+        std.sys.Stdio.eprintln("Pulse macOS probe: expected counter=$auto_click, draws>=${auto_click + 1}, ax_notifications=${auto_click + 1}")
+        return 1
+    }
+    0
+}
+
+fn dispatch(args: Vec<str>) -> u8 needs { MacProbeHost, std.mem.Arena, std.sys.Stdio } fails { std.Malformed, ProbeError } {
+    if args.len() >= 1 && args[0] == "--headless-check" {
+        return run_headless_check()?
+    }
+    run_window_cli(args)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { MacProbeHost } {
+            provide { std.mem.Arena } {
+                dispatch(std.os.args()) ?? 1
+            }
+        }
+    }
 }

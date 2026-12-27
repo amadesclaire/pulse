@@ -1,0 +1,234 @@
+namespace pulse_macos_probe
+
+// T-003 unit tests. All run without a GUI session: CoreText, CoreGraphics,
+// NSAccessibility (offscreen NSView), the pointer ring, the @export callback,
+// and the full click path through an OFFSCREEN PulseHostView (synthesized
+// NSEvent -> view mouseDown:/mouseUp: -> ring -> Blood hit test -> counter ->
+// set_content -> drawRect: + NSAccessibility read-back). The windowed path uses
+// the same code with a real NSWindow (`main --auto-click`, see evidence).
+
+@target(os: "macos")
+test "coretext measure_text returns positive dimensions" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let a = measure("0", 24.0)?
+            let b = measure("1", 24.0)?
+            let long = measure("Counter 123", 24.0)?
+            assert a.width > 0.0
+            assert a.height > 0.0
+            assert b.width > 0.0
+            assert long.width > a.width
+            let none = measure("0", 0.0)?
+            assert none.width == 0.0
+        }
+    }
+}
+
+@target(os: "macos")
+test "offscreen render is deterministic and differs between 0 and 1" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let r0a = render("0", 200.0, 100.0, 24.0)?
+            let r0b = render("0", 200.0, 100.0, 24.0)?
+            let r1 = render("1", 200.0, 100.0, 24.0)?
+            assert r0a.status == 1
+            assert r0a.hash != 0
+            assert r0a.non_bg_pixels > 0
+            assert r0a.hash == r0b.hash
+            assert r0a.non_bg_pixels == r0b.non_bg_pixels
+            assert r0a.hash != r1.hash
+            let bad = render("0", 0.0, 100.0, 24.0)?
+            assert bad.status == ERR_INVALID_SIZE
+        }
+    }
+}
+
+@target(os: "macos")
+test "nsaccessibility setter value updates from 0 to 1 and reads back via AppKit" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let a = probe_a11y("Counter", "0", "1")?
+            assert a.ok == 1
+            assert a.read_back == "1"
+            assert a.attempts == 1
+        }
+    }
+}
+
+@target(os: "macos")
+test "nsaccessibility value truncation is detected and the buffer regrown" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let long = "Counter value 0123456789 0123456789 0123456789 0123456789 0123456789 end"
+            // 8-byte buffer: native reports the full length, Blood retries with a fitting buffer.
+            let a = probe_a11y_cap("Counter", "0", long, 8)?
+            assert a.ok == 1
+            assert a.attempts == 2
+            assert a.read_back == long
+            // Exactly len bytes leaves no room for NUL: still detected as truncated.
+            let b = probe_a11y_cap("Counter", "0", "12345", 5)?
+            assert b.attempts == 2
+            assert b.read_back == "12345"
+            // len + 1 fits first time.
+            let c = probe_a11y_cap("Counter", "0", "12345", 6)?
+            assert c.attempts == 1
+            assert c.read_back == "12345"
+        }
+    }
+}
+
+@target(os: "macos")
+test "polled pointer ring delivers events in order" {
+    provide { MacProbeHost } {
+        MacProbeHost.reset_pointer_events()
+        assert MacProbeHost.queued_pointer_events() == 0
+        MacProbeHost.inject_pointer_event(10.0, 20.0, PHASE_DOWN)
+        MacProbeHost.inject_pointer_event(30.0, 40.0, PHASE_UP)
+        assert MacProbeHost.queued_pointer_events() == 2
+        let down = poll_pointer()
+        assert down.present == 1
+        assert down.phase == PHASE_DOWN
+        assert down.x == 10.0
+        assert down.y == 20.0
+        let up = poll_pointer()
+        assert up.present == 1
+        assert up.phase == PHASE_UP
+        assert up.x == 30.0
+        assert up.y == 40.0
+        assert poll_pointer().present == 0
+        assert MacProbeHost.dropped_pointer_events() == 0
+    }
+}
+
+@target(os: "macos")
+test "export callback roundtrips C to Blood and back" {
+    provide { MacProbeHost } {
+        // on_pointer(12.5, 34.5, 0) = 0*1000 + (12.5 + 34.5).to_i32() = 47
+        assert invoke_callback_roundtrip() == 47
+    }
+}
+
+priv fn ev(x: f64, y: f64, phase: i32) -> PointerEvent {
+    PointerEvent { x, y, phase, present: 1 }
+}
+
+test "counter tap rule: hit testing decides increments in Blood" {
+    let app = CounterApp.new(200.0, 100.0)
+    // Button is (40, 35, 120, 30).
+    assert app.button == Rect { x: 40.0, y: 35.0, w: 120.0, h: 30.0 }
+    // Down + up inside -> increment.
+    assert !app.handle(ev(100.0, 50.0, PHASE_DOWN))
+    assert app.pressed
+    assert app.handle(ev(101.0, 51.0, PHASE_UP))
+    assert app.counter == 1
+    assert !app.pressed
+    // Down outside, up inside -> no increment.
+    assert !app.handle(ev(5.0, 5.0, PHASE_DOWN))
+    assert !app.handle(ev(100.0, 50.0, PHASE_UP))
+    // Down inside, up outside -> no increment, disarmed.
+    assert !app.handle(ev(100.0, 50.0, PHASE_DOWN))
+    assert !app.handle(ev(199.0, 99.0, PHASE_UP))
+    assert !app.pressed
+    // Stray up and non-present events -> nothing.
+    assert !app.handle(ev(100.0, 50.0, PHASE_UP))
+    assert !app.handle(PointerEvent { x: 100.0, y: 50.0, phase: PHASE_UP, present: 0 })
+    // Edges: right/bottom edges are exclusive.
+    assert app.button.contains(40.0, 35.0)
+    assert !app.button.contains(160.0, 50.0)
+    assert app.counter == 1
+}
+
+@target(os: "macos")
+test "host click routes through NSView into Blood, redraws the number and updates AX value" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let app = CounterApp.new(200.0, 100.0)
+            host_open(app.width, app.height, false, 0)?
+            assert MacProbeHost.host_is_windowed() == 0
+            sync_host(app)?
+            let draws0 = MacProbeHost.host_display()
+            assert draws0 == 1
+            assert host_matches(app)?
+            let paint0 = MacProbeHost.host_last_paint()
+            assert host_a11y(A11Y_ROLE, 32)? == "AXButton"
+            let notes0 = MacProbeHost.host_a11y_notifications()
+            assert notes0 == 1
+
+            // Click outside the button: events reach Blood, but nothing changes or redraws.
+            MacProbeHost.host_inject_mouse(5.0, 5.0, PHASE_DOWN)
+            MacProbeHost.host_inject_mouse(5.0, 5.0, PHASE_UP)
+            assert MacProbeHost.queued_pointer_events() == 2
+            assert !drain_events(mut app)?
+            assert MacProbeHost.host_display() == 1
+            assert app.counter == 0
+
+            // Click the button centre (view coords, top-left origin).
+            MacProbeHost.host_inject_mouse(100.0, 50.0, PHASE_DOWN)
+            MacProbeHost.host_inject_mouse(100.0, 50.0, PHASE_UP)
+            let down = poll_pointer()
+            assert down.phase == PHASE_DOWN
+            assert down.x == 100.0
+            assert down.y == 50.0
+            assert app.handle(down) == false
+            let up = poll_pointer()
+            assert app.handle(up)
+            sync_host(app)?
+            assert MacProbeHost.host_display() == 2
+            assert app.counter == 1
+            assert host_a11y(A11Y_VALUE, 16)? == "1"
+            assert host_matches(app)?
+            let paint1 = MacProbeHost.host_last_paint()
+            assert paint1.hash != paint0.hash
+            assert MacProbeHost.host_a11y_notifications() == 2
+
+            // Same value pushed again: no extra value-changed notification.
+            sync_host(app)?
+            assert MacProbeHost.host_a11y_notifications() == 2
+            let _ = host_close()
+            assert MacProbeHost.host_display() == ERR_NO_HOST
+        }
+    }
+}
+
+@target(os: "macos")
+test "host accessibility read detects truncation" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            let app = CounterApp.new(200.0, 100.0)
+            host_open(app.width, app.height, false, 0)?
+            sync_host(app)?
+            // Raw: "Counter" is 7 bytes; a 4-byte buffer gets "Cou\0" and length 7 (>= 4).
+            let buf = std.Vec.filled<u8>(4, 255u8)
+            let n = MacProbeHost.host_a11y_read(A11Y_LABEL, mut std.Vec.view_of_mut(mut buf))
+            assert n == 7
+            assert buf[0] == 67u8
+            assert buf[3] == 0u8
+            // Wrapper regrows and returns the full label.
+            assert host_a11y(A11Y_LABEL, 4)? == "Counter"
+            let _ = host_close()
+        }
+    }
+}
+
+@target(os: "macos")
+test "host api rejects invalid sizes and missing host" {
+    provide { MacProbeHost } {
+        let _ = host_close()
+        assert MacProbeHost.host_create(0.0, 10.0, 0, 0) == ERR_INVALID_SIZE
+        assert MacProbeHost.host_create(10.0, 20000.0, 0, 0) == ERR_INVALID_SIZE
+        assert MacProbeHost.host_pump(0) == ERR_NO_HOST
+        assert MacProbeHost.host_inject_mouse(1.0, 1.0, PHASE_DOWN) == ERR_NO_HOST
+        assert MacProbeHost.host_last_paint().status == ERR_NO_HOST
+        let buf = std.Vec.filled<u8>(8, 0u8)
+        assert MacProbeHost.host_a11y_read(A11Y_VALUE, mut std.Vec.view_of_mut(mut buf)) == ERR_NO_HOST
+    }
+}
+
+@target(os: "macos")
+test "headless click check used by --headless-check passes" {
+    provide { MacProbeHost } {
+        provide { std.mem.Arena } {
+            assert headless_click_check()? == 0
+        }
+    }
+}
