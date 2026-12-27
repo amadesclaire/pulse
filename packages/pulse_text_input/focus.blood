@@ -1,0 +1,135 @@
+namespace pulse_text_input
+
+// Port of FocusNode / FocusManager from
+// packages/flutter/lib/src/widgets/focus_manager.dart and the traversal filter
+// `_canRequestTraversalFocus` in focus_traversal.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter).
+//
+// Pulse keeps a flat registration list instead of a FocusScope tree. Tab /
+// Shift+Tab walk that list, skip `skip_traversal` and `!can_request_focus`
+// nodes, and wrap. `request_focus` still succeeds for skip_traversal nodes,
+// matching Flutter (skipTraversal only affects traversal).
+
+/// A node that can receive primary focus (`FocusNode`).
+pub struct FocusNode {
+    pub id: pulse_foundation.NodeId = pulse_foundation.NODE_ID_NONE
+    pub can_request_focus: bool = true
+    pub skip_traversal: bool = false
+    pub debug_label: str
+}
+
+/// `FocusNode(debugLabel: label)` with Flutter defaults.
+pub fn FocusNode.new(label: str) -> FocusNode {
+    FocusNode { debug_label: label.clone() }
+}
+
+/// One primary-focus transition recorded by `FocusManager`.
+@derive(Copy, Eq)
+pub struct FocusChangeEvent {
+    pub previous: Option<pulse_foundation.NodeId>
+    pub current: Option<pulse_foundation.NodeId>
+}
+
+/// Owns registered focus nodes and the current primary focus.
+pub struct FocusManager {
+    priv ids: pulse_foundation.IdGen
+    priv nodes: Vec<FocusNode>
+    priv primary: Option<pulse_foundation.NodeId>
+    priv events: Vec<FocusChangeEvent>
+}
+
+pub fn FocusManager.new() -> FocusManager {
+    FocusManager { ids: pulse_foundation.IdGen.new(), nodes: [], primary: .None, events: [] }
+}
+
+/// Registers `node`, assigns a fresh id, and returns that id.
+pub fn FocusManager.register_node(mut m: FocusManager, node: FocusNode) -> pulse_foundation.NodeId {
+    let id = m.ids.alloc()
+    let entry = node.clone()
+    entry.id = id
+    m.nodes.push(move entry)
+    id
+}
+
+/// Detaches `id`. If it held primary focus, focus is released.
+pub fn FocusManager.unregister_node(mut m: FocusManager, id: pulse_foundation.NodeId) {
+    m.unfocus(id)
+    m.nodes.retain { n => n.id != id }
+}
+
+pub fn FocusManager.primary_focus(m: FocusManager) -> Option<pulse_foundation.NodeId> {
+    m.primary
+}
+
+pub fn FocusManager.has_focus(m: FocusManager, id: pulse_foundation.NodeId) -> bool {
+    m.primary == .Some(id)
+}
+
+pub fn FocusManager.focus_events(m: FocusManager) -> Vec<FocusChangeEvent> {
+    m.events.clone()
+}
+
+fn FocusManager.change(mut m: FocusManager, current: Option<pulse_foundation.NodeId>) {
+    if m.primary != current {
+        m.events.push(FocusChangeEvent { previous: m.primary, current })
+        m.primary = current
+    }
+}
+
+/// `FocusNode.requestFocus`: succeeds only when the node is registered and
+/// `can_request_focus` is true.
+pub fn FocusManager.request_focus(mut m: FocusManager, id: pulse_foundation.NodeId) -> bool {
+    for n in m.nodes {
+        if n.id == id && n.can_request_focus {
+            m.change(.Some(id))
+            return true
+        }
+    }
+    false
+}
+
+/// `FocusNode.unfocus`: clears primary focus when `id` currently holds it.
+pub fn FocusManager.unfocus(mut m: FocusManager, id: pulse_foundation.NodeId) {
+    if m.has_focus(id) {
+        m.change(.None)
+    }
+}
+
+fn FocusManager.traversable(n: FocusNode) -> bool {
+    n.can_request_focus && !n.skip_traversal
+}
+
+fn FocusManager.traverse(mut m: FocusManager, backwards: bool) -> Option<pulse_foundation.NodeId> {
+    let count = m.nodes.len()
+    if count == 0 {
+        return .None
+    }
+    // Start from the focused index, or from just before the first / after the
+    // last node when nothing is focused, so Tab lands on the first traversable
+    // node and Shift+Tab on the last.
+    let index = if backwards { 0u64 } else { count - 1 }
+    for i in 0..count {
+        if m.has_focus(m.nodes[i].id) {
+            index = i
+        }
+    }
+    for _step in 0..count {
+        index = (index + (if backwards { count - 1 } else { 1 })) % count
+        if FocusManager.traversable(m.nodes[index].clone()) {
+            let id = m.nodes[index].id
+            m.change(.Some(id))
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// Tab: next traversable node, wrapping around the registration list.
+pub fn FocusManager.next_focus(mut m: FocusManager) -> Option<pulse_foundation.NodeId> {
+    m.traverse(false)
+}
+
+/// Shift+Tab: previous traversable node, wrapping around the registration list.
+pub fn FocusManager.previous_focus(mut m: FocusManager) -> Option<pulse_foundation.NodeId> {
+    m.traverse(true)
+}

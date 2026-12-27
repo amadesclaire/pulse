@@ -1,0 +1,274 @@
+namespace pulse_text_input
+
+// Port of EditableText keyboard editing and IME composing from
+// packages/flutter/lib/src/widgets/editable_text.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter).
+//
+// Clipboard is a caller-owned `str` (Pulse has no platform Clipboard yet).
+// Home / End logical ids match Flutter's keyboard_key.g.dart because
+// pulse_services does not export them.
+
+/// Flutter `LogicalKeyboardKey.end`.
+pub const LOGICAL_KEY_END: u64 = 0x00100000305
+/// Flutter `LogicalKeyboardKey.home`.
+pub const LOGICAL_KEY_HOME: u64 = 0x00100000306
+
+/// Result of one `handle_key_event` dispatch.
+@derive(Copy, Eq)
+pub struct EditableTextResult {
+    pub handled: bool
+    pub submitted: bool
+}
+
+pub fn EditableTextResult.ignored() -> EditableTextResult {
+    EditableTextResult { handled: false, submitted: false }
+}
+
+pub fn EditableTextResult.handled() -> EditableTextResult {
+    EditableTextResult { handled: true, submitted: false }
+}
+
+pub fn EditableTextResult.submitted() -> EditableTextResult {
+    EditableTextResult { handled: true, submitted: true }
+}
+
+/// Focus + editing state for one text field (`EditableText` / `TextField`).
+pub struct TextFieldState {
+    pub id: pulse_foundation.NodeId
+    pub controller: TextEditingController
+    pub focused: bool = false
+    pub read_only: bool = false
+    pub obscure_text: bool = false
+}
+
+pub fn TextFieldState.new(id: pulse_foundation.NodeId, initial_text: str) -> TextFieldState {
+    TextFieldState { id, controller: TextEditingController.new(initial_text) }
+}
+
+fn command_pressed(kb: pulse_services.HardwareKeyboard) -> bool {
+    kb.is_meta_pressed() || kb.is_ctrl_pressed()
+}
+
+fn is_ascii_letter(key: u64, letter: u64) -> bool {
+    key == letter || key == letter - 32
+}
+
+fn prev_offset(text: str, offset: i64) -> i64 {
+    if offset <= 0 {
+        return 0
+    }
+    text.floor_char_boundary(offset.to_u64() - 1).to_i64()
+}
+
+fn next_offset(text: str, offset: i64) -> i64 {
+    let len = text.len().to_i64()
+    if offset >= len {
+        return len
+    }
+    let decoded = std.text.decode_char(text, offset.to_u64())
+    offset + decoded.len.to_i64()
+}
+
+fn selected_text(value: pulse_services.TextEditingValue) -> str {
+    if !value.selection.is_valid() || value.selection.is_collapsed() {
+        return ""
+    }
+    pulse_services.TextRange.new(value.selection.start(), value.selection.end()).text_inside(value.text)
+}
+
+fn splice_text(text: str, start: i64, end: i64, inserted: str) -> str {
+    let before = text[0..start.to_u64()].clone()
+    let after = text[end.to_u64()..text.len()].clone()
+    let out = before
+    out.push(inserted)
+    out.push(after)
+    out
+}
+
+fn composing_or_selection_range(value: pulse_services.TextEditingValue) -> pulse_services.TextRange {
+    if value.is_composing_range_valid() && !value.composing.is_collapsed() {
+        return value.composing
+    }
+    if value.selection.is_valid() {
+        return pulse_services.TextRange.new(value.selection.start(), value.selection.end())
+    }
+    let end = value.text.len().to_i64()
+    pulse_services.TextRange.collapsed(end)
+}
+
+fn apply_replacement(mut c: TextEditingController, start: i64, end: i64, inserted: str, composing: pulse_services.TextRange) {
+    let text = splice_text(c.text(), start, end, inserted)
+    let caret = start + inserted.len().to_i64()
+    c.set_value(pulse_services.TextEditingValue.new(
+        text,
+        pulse_services.TextSelection.collapsed(caret, .Downstream),
+        composing,
+    ))
+}
+
+fn move_caret(mut c: TextEditingController, offset: i64, extend: bool) {
+    c.ensure_selection()
+    let value = c.value()
+    if extend {
+        let next = value.selection.extend_to(pulse_services.TextPosition.at(offset))
+        let _ = c.set_selection(next)
+    } else {
+        c.set_value(value.move_cursor(offset))
+    }
+}
+
+/// Request focus when this field's GestureDetector reports a completed tap.
+pub fn TextFieldState.handle_tap(mut f: TextFieldState, mut m: FocusManager, action_id: u64, tap: pulse_widgets.ActionTap) -> bool {
+    if tap.action_id != action_id {
+        return false
+    }
+    if tap.kind != pulse_widgets.TapKind.Tap {
+        return false
+    }
+    if !m.request_focus(f.id) {
+        return false
+    }
+    f.focused = true
+    f.controller.ensure_selection()
+    true
+}
+
+/// Replace the active composing range, or the current selection, with preedit.
+pub fn TextFieldState.handle_ime_composing(mut f: TextFieldState, composing_text: str) {
+    if !f.focused || f.read_only {
+        return
+    }
+    f.controller.ensure_selection()
+    let value = f.controller.value()
+    let range = composing_or_selection_range(value)
+    let start = range.start
+    let end = range.end
+    if composing_text.is_empty() {
+        apply_replacement(mut f.controller, start, end, "", pulse_services.TEXT_RANGE_EMPTY)
+        return
+    }
+    let composing = pulse_services.TextRange.new(start, start + composing_text.len().to_i64())
+    apply_replacement(mut f.controller, start, end, composing_text, composing)
+}
+
+/// Commit IME text into the composing range (or the current selection).
+pub fn TextFieldState.commit_ime_text(mut f: TextFieldState, committed_text: str) {
+    if !f.focused || f.read_only {
+        return
+    }
+    f.controller.ensure_selection()
+    let value = f.controller.value()
+    let range = composing_or_selection_range(value)
+    apply_replacement(mut f.controller, range.start, range.end, committed_text, pulse_services.TEXT_RANGE_EMPTY)
+}
+
+/// Handle one hardware key. Updates `kb`, edits `clipboard` on copy/cut/paste,
+/// and ignores input when the field is unfocused or read-only.
+pub fn TextFieldState.handle_key_event(mut f: TextFieldState, mut kb: pulse_services.HardwareKeyboard, event: pulse_services.KeyEvent, mut clipboard: str) -> EditableTextResult {
+    kb.handle_key_event(event)
+    if event.kind == .Up {
+        return EditableTextResult.ignored()
+    }
+    if !f.focused || f.read_only {
+        return EditableTextResult.ignored()
+    }
+    f.controller.ensure_selection()
+
+    let key = event.logical_key
+    if key == pulse_services.LOGICAL_KEY_SHIFT_LEFT
+        || key == pulse_services.LOGICAL_KEY_SHIFT_RIGHT
+        || key == pulse_services.LOGICAL_KEY_CONTROL_LEFT
+        || key == pulse_services.LOGICAL_KEY_CONTROL_RIGHT
+        || key == pulse_services.LOGICAL_KEY_META_LEFT
+        || key == pulse_services.LOGICAL_KEY_META_RIGHT
+        || key == pulse_services.LOGICAL_KEY_ALT_LEFT
+        || key == pulse_services.LOGICAL_KEY_ALT_RIGHT
+    {
+        return EditableTextResult.handled()
+    }
+
+    if command_pressed(kb) {
+        if is_ascii_letter(key, pulse_services.LOGICAL_KEY_A) {
+            f.controller.set_value(f.controller.value().select_all())
+            return EditableTextResult.handled()
+        }
+        if is_ascii_letter(key, pulse_services.logical_key_for_ascii(99)) {
+            if !f.obscure_text {
+                let copied = selected_text(f.controller.value())
+                if !copied.is_empty() {
+                    clipboard = copied
+                }
+            }
+            return EditableTextResult.handled()
+        }
+        if is_ascii_letter(key, pulse_services.logical_key_for_ascii(120)) {
+            if !f.obscure_text {
+                let copied = selected_text(f.controller.value())
+                if !copied.is_empty() {
+                    clipboard = copied
+                    f.controller.set_value(f.controller.value().backspace())
+                }
+            }
+            return EditableTextResult.handled()
+        }
+        if is_ascii_letter(key, pulse_services.logical_key_for_ascii(118)) {
+            if !clipboard.is_empty() {
+                f.controller.set_value(f.controller.value().insert_text(clipboard))
+            }
+            return EditableTextResult.handled()
+        }
+        return EditableTextResult.handled()
+    }
+
+    if key == pulse_services.LOGICAL_KEY_ENTER {
+        return EditableTextResult.submitted()
+    }
+    if key == pulse_services.LOGICAL_KEY_BACKSPACE {
+        f.controller.set_value(f.controller.value().backspace())
+        return EditableTextResult.handled()
+    }
+    if key == pulse_services.LOGICAL_KEY_DELETE {
+        f.controller.set_value(f.controller.value().delete_forward())
+        return EditableTextResult.handled()
+    }
+
+    let shift = kb.is_shift_pressed()
+    if key == pulse_services.LOGICAL_KEY_ARROW_LEFT {
+        let value = f.controller.value()
+        if !shift && !value.selection.is_collapsed() {
+            move_caret(mut f.controller, value.selection.start(), false)
+        } else {
+            move_caret(mut f.controller, prev_offset(value.text, value.selection.extent_offset), shift)
+        }
+        return EditableTextResult.handled()
+    }
+    if key == pulse_services.LOGICAL_KEY_ARROW_RIGHT {
+        let value = f.controller.value()
+        if !shift && !value.selection.is_collapsed() {
+            move_caret(mut f.controller, value.selection.end(), false)
+        } else {
+            move_caret(mut f.controller, next_offset(value.text, value.selection.extent_offset), shift)
+        }
+        return EditableTextResult.handled()
+    }
+    if key == LOGICAL_KEY_HOME {
+        move_caret(mut f.controller, 0, shift)
+        return EditableTextResult.handled()
+    }
+    if key == LOGICAL_KEY_END {
+        move_caret(mut f.controller, f.controller.text().len().to_i64(), shift)
+        return EditableTextResult.handled()
+    }
+
+    if event.character is .Some(ch) {
+        if !ch.is_empty() {
+            f.controller.set_value(f.controller.value().insert_text(ch))
+            return EditableTextResult.handled()
+        }
+    }
+    if key == pulse_services.LOGICAL_KEY_SPACE {
+        f.controller.set_value(f.controller.value().insert_text(" "))
+        return EditableTextResult.handled()
+    }
+    EditableTextResult.ignored()
+}

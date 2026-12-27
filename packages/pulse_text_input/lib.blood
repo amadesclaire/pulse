@@ -1,6 +1,24 @@
 namespace pulse_text_input
 
-/// Placeholder marker replaced by T-023 (FocusNode, FocusManager, TextEditingController, EditableText, IME composing, TextField).
+// pulse_text_input: Blood port of Flutter focus management and editable text.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   packages/flutter/lib/src/widgets/focus_manager.dart     -> focus.blood
+//   packages/flutter/lib/src/widgets/focus_traversal.dart   -> FocusManager.next_focus / previous_focus
+//   packages/flutter/lib/src/widgets/editable_text.dart     -> editing.blood, editable.blood
+//   packages/flutter/lib/src/rendering/editable.dart        -> text_field.blood semantics
+//   packages/flutter/lib/src/material/text_field.dart       -> text_field.blood
+//
+// API mapping:
+//   FocusNode / FocusManager object identity -> pulse_foundation.NodeId
+//   TextEditingController.value              -> TextEditingController wrapping pulse_services.TextEditingValue
+//   EditableText keyboard / IME              -> TextFieldState.handle_key_event / handle_ime_composing
+//   TextField.build                          -> build_text_field_widget
+//
+// Deviations are listed in docs/evidence/T-023.md.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _o = pulse_geometry.OFFSET_ZERO
     true
