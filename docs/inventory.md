@@ -18,9 +18,9 @@
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | verified (`BoxConstraints`, `PipelineOwner`, `RenderView`, `PositionedBox`, `ConstrainedBox`, `Padding`, `Flex`, `Paragraph`, `DecoratedBox`, `PointerListener`, `SemanticsAnnotations`, hit test, paint, semantics flush; slivers/scrolling pending) | [T-001.md](evidence/T-001.md), [T-008.md](evidence/T-008.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
 | `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
-| `widgets` | 186 / 387 | `packages/pulse_widgets` | T-009 | queued (unblocked by T-008) | — |
-| `material` | 198 / 195 | `packages/pulse_material` | Wave 4 | scaffolded (depends on T-009) | — |
-| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | Wave 4 | scaffolded (depends on T-009) | — |
+| `widgets` | 186 / 387 | `packages/pulse_widgets` | T-009 | verified (`WidgetNode`/`WidgetKind`, `Element`, `BuildOwner`, `WidgetsBinding`, `StatefulHost`, `Text`/`Center`/`Align`/`Padding`/`SizedBox`/`ConstrainedBox`/`DecoratedBox`/`Container`/`Column`/`Row`/`GestureDetector`/`Semantics`, headless Flutter counter parity; scrolling/text-field/navigation widgets pending) | [T-009.md](evidence/T-009.md) |
+| `material` | 198 / 195 | `packages/pulse_material` | T-020 | queued (unblocked by T-009) | — |
+| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | T-021 | queued (unblocked by T-009) | — |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
 
 ## 2. Other Upstream Dart Packages (`packages/*`)
