@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>API mapping &amp; deviations — pulse docs</title>
+<meta name="description" content="Mapping Flutter and Dart APIs onto Pulse Blood symbols, plus documented behavioral deviations and substitutes.">
+<meta name="theme-color" content="#090909">
+<link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<a class="skip-link" href="#content">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html">
+      <svg width="24" height="26" viewBox="0 0 13 14" aria-hidden="true">
+        <path fill="#ff393e" d="M6 0h1v2h1v2h1v1h1v2h1v2h1v3h-1v1h-2v1H4v-1H2v-1H1V9h1V7h1V5h1V4h1V2h1Z"/>
+        <path fill="#090909" d="M2 9h2V7h1V6h1v5h1V9h4v1H8v2H5V8H4v2H2Z"/>
+      </svg>
+      pulse<small>docs</small>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+        <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" fill="currentColor">
+          <rect width="16" height="2" y="0"/><rect width="16" height="2" y="6"/><rect width="16" height="2" y="12"/>
+        </svg>
+        <span>Menu</span>
+      </button>
+      <ul id="site-menu" class="site-menu" popover="auto">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="cli.html">CLI</a></li>
+        <li><a href="architecture.html">Architecture</a></li>
+        <li><a href="api.html" aria-current="page">API</a></li>
+        <li><a href="platforms.html">Platforms</a></li>
+        <li><a href="https://github.com/amadesclaire/pulse">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="content" class="wrap" tabindex="-1">
+  <div class="page-head">
+    <span class="eyebrow">04 / API Mapping &amp; Deviations</span>
+    <h1>API mapping &amp; deviations</h1>
+    <p>How Flutter and Dart symbols at <code>flutter/flutter@6655482ec</code> map onto Pulse Blood packages, alongside every observable difference caused by Blood 0.0.24 or current package scope.</p>
+  </div>
+
+  <div class="panel" aria-label="Pulse API examples">
+    <div class="bar">
+      <span class="glyph" aria-hidden="true">›_</span>
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="API code samples">
+        <button type="button" role="tab" id="api-tab-ui" aria-selected="true" focusgroupstart>Path &amp; Filters</button>
+        <button type="button" role="tab" id="api-tab-grid" aria-selected="false">GridView</button>
+        <button type="button" role="tab" id="api-tab-mat" aria-selected="false">Material</button>
+        <button type="button" role="tab" id="api-tab-svc" aria-selected="false">Services</button>
+      </div>
+      <span class="copy-wrap">
+        <button type="button" class="copy" command="--copy" commandfor="api-panels" aria-label="Copy API example">Copy</button>
+        <span class="copy-tip" role="status"></span>
+      </span>
+    </div>
+    <div id="api-panels" class="panel-body">
+      <div role="tabpanel" aria-labelledby="api-tab-ui" data-copy="let path = pulse_ui.Path.new()
+path.add_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 40.0, 20.0))
+let mixed = pulse_ui.blend_color(pulse_ui.BlendMode.Multiply,
+    pulse_display_list.Color { value: 0xFFFF0000 },
+    pulse_display_list.Color { value: 0xFF00FF00 })
+let primary = pulse_display_list.Color { value: 0xFF6750A4 }
+let filtered = pulse_ui.ColorFilter.saturation(0.0).apply(primary) ?? primary">
+        <pre><span class="kw">let</span> path = pulse_ui.Path.new()
+path.add_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 40.0, 20.0))
+<span class="kw">let</span> mixed = pulse_ui.blend_color(pulse_ui.BlendMode.Multiply,
+    pulse_display_list.Color { value: 0xFFFF0000 },
+    pulse_display_list.Color { value: 0xFF00FF00 })
+<span class="kw">let</span> primary = pulse_display_list.Color { value: 0xFF6750A4 }
+<span class="kw">let</span> filtered = pulse_ui.ColorFilter.saturation(0.0).apply(primary) ?? primary</pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="api-tab-grid" hidden="until-found" data-copy="let layout = pulse_scrolling.grid_layout_fixed(
+    2, 10.0, 10.0, 1.0, .None, 210.0, false
+)
+// child_cross_axis_extent == 100.0, cross_axis_stride == 110.0
+// layout.geometry_for_child_index(2).scroll_offset == 110.0">
+        <pre><span class="kw">let</span> layout = pulse_scrolling.grid_layout_fixed(
+    2, 10.0, 10.0, 1.0, .None, 210.0, false
+)
+<span class="cmt">// child_cross_axis_extent == 100.0, cross_axis_stride == 110.0</span>
+<span class="cmt">// layout.geometry_for_child_index(2).scroll_offset == 110.0</span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="api-tab-mat" hidden="until-found" data-copy="let theme = pulse_material.ThemeData.light()
+let slider = pulse_material.material_slider(0.25, &quot;Volume&quot;, SLIDER_ACTION, true, theme)
+let btn = pulse_material.elevated_button(&quot;Confirm&quot;, DIALOG_OK, true, theme)">
+        <pre><span class="kw">let</span> theme = pulse_material.ThemeData.light()
+<span class="kw">let</span> slider = pulse_material.material_slider(0.25, <span class="str">"Volume"</span>, SLIDER_ACTION, true, theme)
+<span class="kw">let</span> btn = pulse_material.elevated_button(<span class="str">"Confirm"</span>, DIALOG_OK, true, theme)</pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="api-tab-svc" hidden="until-found" data-copy="match pulse_services.Clipboard.set_data(mut r, pulse_services.ClipboardData.new(&quot;Hello world&quot;)) {
+    .Success(_) => assert true,
+    _ => assert false,
+}">
+        <pre><span class="kw">match</span> pulse_services.Clipboard.set_data(<span class="kw">mut</span> r, pulse_services.ClipboardData.new(<span class="str">"Hello world"</span>)) {
+    .Success(_) =&gt; <span class="kw">assert</span> true,
+    _ =&gt; <span class="kw">assert</span> false,
+}
+<span class="cmt">// Sends method "Clipboard.setData" with {"text": "Hello world"}</span></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="manual">
+    <aside>
+      <div class="aside-group">
+        <span class="label">ON THIS PAGE</span>
+        <nav aria-label="On this page">
+          <a href="#conventions">Mapping conventions</a>
+          <a href="#ui">Foundation &amp; dart:ui</a>
+          <a href="#widgets">Widgets &amp; layout</a>
+          <a href="#kits">Material &amp; Cupertino</a>
+          <a href="#services">Services, web &amp; previews</a>
+          <a href="#deviations">Documented deviations</a>
+        </nav>
+      </div>
+      <div class="aside-group">
+        <span class="label">MANUAL</span>
+        <nav aria-label="Manual sections">
+          <a href="index.html">01 Overview</a>
+          <a href="cli.html">02 CLI &amp; workflow</a>
+          <a href="architecture.html">03 Architecture</a>
+          <a href="api.html" class="current">04 API &amp; deviations</a>
+          <a href="platforms.html">05 Platforms</a>
+        </nav>
+      </div>
+    </aside>
+
+    <article>
+      <section id="conventions">
+        <h2><small>01</small>Mapping conventions</h2>
+        <p>Every Pulse package <code>lib.blood</code> header lists its upstream Flutter source files, and evidence files under <code>docs/evidence/</code> pair each Blood test with the Flutter test it mirrors.</p>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-conv">
+          <table>
+            <caption id="tbl-conv">Flutter / Dart idioms mapped to Pulse Blood</caption>
+            <thead>
+              <tr>
+                <th scope="col">Flutter / Dart</th>
+                <th scope="col">Pulse Blood</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>package:flutter/...</code></th>
+                <td data-label="Pulse Blood">Dotted package namespace (<code>pulse_widgets.text</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row">Dart getters (<code>rect.width</code>)</th>
+                <td data-label="Pulse Blood">Zero-arg methods (<code>rect.width()</code>) or public fields (<code>rect.left</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row">Named constructors (<code>Rect.fromLTWH</code>)</th>
+                <td data-label="Pulse Blood">Snake-case constructors (<code>Rect.from_ltwh</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Widget</code> subclasses</th>
+                <td data-label="Pulse Blood"><code>pulse_widgets.WidgetKind</code> variants and builder functions</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>State.setState</code></th>
+                <td data-label="Pulse Blood"><code>WidgetsBinding.set_state</code> / <code>StatefulHost</code> <code>i64</code> table</td>
+              </tr>
+              <tr>
+                <th scope="row">Capturing <code>onPressed</code> closures</th>
+                <td data-label="Pulse Blood">Non-capturing <code>fn</code> plus <code>action_id</code> / <code>TapHandler</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Future</code> / <code>async</code></th>
+                <td data-label="Pulse Blood">Synchronous calls with typed <code>fails { ... }</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>dart:ui</code> <code>Picture</code></th>
+                <td data-label="Pulse Blood"><code>pulse_display_list.DisplayList</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>runApp</code></th>
+                <td data-label="Pulse Blood"><code>PulseEngine.attach_app</code> or <code>PulseEngine.mount_widget</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>flutter test</code> / <code>flutter run</code></th>
+                <td data-label="Pulse Blood"><code>blood test</code> / <code>pulse run</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="ui">
+        <h2><small>02</small>Foundation &amp; dart:ui</h2>
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-ui">
+          <table>
+            <caption id="tbl-ui">Foundation, geometry, scheduler and dart:ui equivalents</caption>
+            <thead>
+              <tr>
+                <th scope="col">Flutter / dart:ui</th>
+                <th scope="col">Pulse symbol</th>
+                <th scope="col">Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>Duration</code>, <code>ChangeNotifier</code>, <code>ValueNotifier</code></th>
+                <td data-label="Pulse symbol"><code>pulse_foundation.*</code></td>
+                <td data-label="Notes">Plus <code>NodeId</code>, <code>ObserverList</code>, <code>DiagnosticsNode</code>, <code>WriteBuffer</code>/<code>ReadBuffer</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Offset</code>, <code>Size</code>, <code>Rect</code>, <code>RRect</code>, <code>EdgeInsets</code>, <code>BoxConstraints</code></th>
+                <td data-label="Pulse symbol"><code>pulse_geometry.*</code></td>
+                <td data-label="Notes"><code>Rect.from_ltwh</code>, <code>EdgeInsets.all</code>, <code>Matrix4</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>SchedulerBinding</code>, <code>Ticker</code></th>
+                <td data-label="Pulse symbol"><code>pulse_scheduler.*</code></td>
+                <td data-label="Notes">Deterministic <code>FakeClock</code> &amp; <code>TestScheduler</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Color</code>, <code>Paint</code>, <code>Canvas</code>, <code>TextStyle</code></th>
+                <td data-label="Pulse symbol"><code>pulse_display_list.*</code></td>
+                <td data-label="Notes"><code>Canvas.build</code> yields immutable <code>DisplayList</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Path</code>, <code>BlendMode</code> (0..28), <code>ColorFilter</code>, <code>ImageFilter</code>, <code>MaskFilter</code></th>
+                <td data-label="Pulse symbol"><code>pulse_ui.*</code></td>
+                <td data-label="Notes">Includes <code>ColorFilter.saturation</code> luminance matrix and <code>blend_color</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Image</code>, <code>ImageDescriptor</code>, <code>Codec</code></th>
+                <td data-label="Pulse symbol"><code>pulse_ui.Image</code> + <code>ImageStore</code></td>
+                <td data-label="Notes">Explicit lifetime; PNG, BMP and PPM decode/encode</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Impeller</code> Metal backend</th>
+                <td data-label="Pulse symbol"><code>pulse_metal.MetalRasterizer</code></td>
+                <td data-label="Notes"><code>rasterize_display_list</code>, <code>rasterize_scene</code>, gradients &amp; shadows</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="widgets">
+        <h2><small>03</small>Widgets &amp; layout</h2>
+        <p>Core widgets, navigation, virtualized scrolling and text input are split across <code>pulse_widgets</code>, <code>pulse_navigation</code>, <code>pulse_scrolling</code> and <code>pulse_text_input</code>.</p>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-widgets">
+          <table>
+            <caption id="tbl-widgets">Core widgets, T-046 layout additions, scrolling and text input</caption>
+            <thead>
+              <tr>
+                <th scope="col">Flutter</th>
+                <th scope="col">Pulse builder / type</th>
+                <th scope="col">Package</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>Text</code>, <code>Padding</code>, <code>Align</code>, <code>Center</code>, <code>SizedBox</code>, <code>Column</code>, <code>Row</code></th>
+                <td data-label="Pulse"><code>text</code>, <code>text_styled</code>, <code>padding</code>, <code>align</code>, <code>center</code>, <code>sized_box</code>, <code>column</code>, <code>row</code></td>
+                <td data-label="Package"><code>pulse_widgets</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Stack</code>, <code>Positioned</code>, <code>Expanded</code>, <code>Flexible</code>, <code>Opacity</code>, <code>ClipRect</code>, <code>Transform</code></th>
+                <td data-label="Pulse"><code>stack</code>, <code>positioned</code>, <code>expanded</code>, <code>flexible</code>, <code>opacity</code>, <code>clip_rect</code>, <code>transform_translate</code></td>
+                <td data-label="Package"><code>pulse_widgets</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Wrap</code>, <code>AspectRatio</code>, <code>FractionallySizedBox</code>, <code>FittedBox</code>, <code>IndexedStack</code>, <code>Image</code></th>
+                <td data-label="Pulse"><code>wrap</code>, <code>aspect_ratio</code>, <code>fractionally_sized_box</code>, <code>fitted_box</code>, <code>indexed_stack</code>, <code>image</code></td>
+                <td data-label="Package"><code>pulse_widgets</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>MediaQuery</code>, <code>Hero</code>, <code>Draggable</code> / <code>DragTarget</code>, <code>Form</code>, <code>Overlay</code></th>
+                <td data-label="Pulse"><code>media_query_of</code>, <code>HeroController</code>, <code>DragManager</code>, <code>Form</code>, <code>Overlay</code></td>
+                <td data-label="Package"><code>pulse_widgets</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>GestureDetector</code>, <code>StatefulWidget</code></th>
+                <td data-label="Pulse"><code>gesture_detector</code>, <code>stateful_host</code> + <code>StatefulWidgetSpec</code></td>
+                <td data-label="Package"><code>pulse_widgets</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>Navigator</code>, <code>Route</code>, <code>maybePop</code></th>
+                <td data-label="Pulse"><code>NavigatorState</code>, <code>push</code>, <code>maybe_pop</code>, <code>update_pages</code></td>
+                <td data-label="Package"><code>pulse_navigation</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>ListView</code>, <code>GridView.count</code>, <code>ScrollController</code></th>
+                <td data-label="Pulse"><code>build_list_view_widget</code>, <code>grid_view_count</code>, <code>grid_layout_fixed</code>, <code>ScrollController</code></td>
+                <td data-label="Package"><code>pulse_scrolling</code></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>TextField</code>, <code>EditableText</code>, <code>FocusManager</code></th>
+                <td data-label="Pulse"><code>build_text_field_widget</code>, <code>TextEditingController</code>, <code>FocusManager</code></td>
+                <td data-label="Package"><code>pulse_text_input</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="kits">
+        <h2><small>04</small>Material &amp; Cupertino</h2>
+        <p>Material 3 and Cupertino builders return immutable <code>WidgetNode</code> surfaces. The caller owns widget state and rebuilds the tree on actions.</p>
+
+        <h3>Material 3 (<code>pulse_material</code>)</h3>
+        <dl>
+          <dt>Theme &amp; chrome</dt>
+          <dd><code>ThemeData.light()</code> / <code>dark()</code>, <code>ColorScheme</code>, <code>MaterialColors</code>, <code>TextTheme</code>, <code>material_scaffold</code>, <code>material_app_bar</code>, <code>material_drawer</code>, <code>material_navigation_bar</code>, <code>material_tab_bar</code>.</dd>
+          <dt>Buttons &amp; inputs</dt>
+          <dd><code>elevated_button</code>, <code>text_button</code>, <code>icon_button</code>, <code>floating_action_button</code>, <code>material_checkbox</code>, <code>material_switch</code>, <code>material_radio</code>, <code>material_slider</code>, <code>material_dropdown_button</code>, <code>material_popup_menu</code>.</dd>
+          <dt>Surfaces, feedback &amp; data</dt>
+          <dd><code>material_card</code>, <code>material_list_tile</code>, <code>material_alert_dialog</code>, <code>material_bottom_sheet</code>, <code>material_snack_bar</code>, <code>material_tooltip</code>, <code>material_badge</code> / <code>material_badge_count</code>, <code>linear_progress_indicator</code>, <code>circular_progress_indicator</code>, <code>material_expansion_tile</code>, <code>material_stepper</code>, <code>material_data_table</code>, <code>chip</code>, <code>divider</code>.</dd>
+        </dl>
+
+        <h3>Cupertino (<code>pulse_cupertino</code>)</h3>
+        <dl>
+          <dt>Theme &amp; navigation</dt>
+          <dd><code>CupertinoThemeData.light()</code> / <code>dark()</code>, <code>CupertinoColors</code>, <code>cupertino_page_scaffold</code>, <code>cupertino_navigation_bar</code>, <code>cupertino_tab_scaffold</code>, <code>cupertino_tab_bar</code>.</dd>
+          <dt>Controls &amp; dialogs</dt>
+          <dd><code>cupertino_button</code>, <code>cupertino_switch</code>, <code>cupertino_slider</code> (tap-inert, matching Flutter’s LTR Cupertino slider test), <code>cupertino_text_field</code>, <code>cupertino_activity_indicator</code>, <code>cupertino_list_tile</code>, <code>cupertino_alert_dialog</code>, <code>cupertino_action_sheet</code>, <code>cupertino_context_menu</code>, <code>cupertino_picker</code> / <code>cupertino_date_picker</code>, <code>cupertino_segmented_control</code> / <code>cupertino_sliding_segmented_control</code>.</dd>
+        </dl>
+      </section>
+
+      <section id="services">
+        <h2><small>05</small>Services, web &amp; previews</h2>
+        <dl>
+          <dt>Platform channels &amp; codecs (pulse_services)</dt>
+          <dd><code>StandardMessageCodec</code>, <code>StandardMethodCodec</code>, <code>BinaryCodec</code>, <code>StringCodec</code>, <code>JSONMessageCodec</code>, <code>JSONMethodCodec</code>, <code>MethodChannel</code>, <code>BasicMessageChannel</code>, <code>EventChannel</code>, and <code>SystemChannels</code> (<code>platform</code>, <code>restoration</code>, <code>navigation</code>, <code>lifecycle</code>, <code>key_event</code>, <code>system</code>). Channels take <code>mut router</code> explicitly because Blood handlers cannot capture it.</dd>
+          <dt>System services (pulse_services)</dt>
+          <dd><code>Clipboard</code> (<code>set_data</code>, <code>get_data</code>, <code>has_strings</code>), <code>HapticFeedback</code>, <code>SystemChrome</code>, <code>SystemNavigator</code>, <code>MemoryAssetBundle</code> / <code>PlatformAssetBundle</code>, <code>RestorationManager</code> / <code>RestorationBucket</code>, <code>HardwareKeyboard</code>.</dd>
+          <dt>Localizations (pulse_localizations)</dt>
+          <dd>BCP-47 <code>Locale</code> parsing, <code>basic_locale_list_resolution</code>, RTL detection, and <code>WidgetsLocalizations</code> / <code>MaterialLocalizations</code> for 7 locales including <code>en</code> and <code>ar</code> (<code>رجوع</code> / <code>بحث</code>).</dd>
+          <dt>Web plugins (pulse_web_plugins)</dt>
+          <dd><code>HashUrlStrategy</code>, <code>PathUrlStrategy</code>, <code>UrlStrategyStore</code>, <code>PlatformLocation</code>, <code>Registrar</code>, <code>PluginRegistry</code>, <code>extract_pathname</code> and <code>check_base_href</code>.</dd>
+          <dt>Widget previews (pulse_widget_previews)</dt>
+          <dd>Explicit <code>Preview</code> + <code>PreviewRegistry</code> + <code>PreviewHost.render_all</code> emitting RGBA8888/PPM snapshots, semantics JSON, <code>catalog_json</code> and <code>compare_golden</code>.</dd>
+        </dl>
+      </section>
+
+      <section id="deviations">
+        <h2><small>06</small>Documented deviations</h2>
+        <p>Where Blood 0.0.24 or the current implementation differs visibly from Flutter, Pulse documents the difference and pins the substitute with tests:</p>
+
+        <dl>
+          <dt>String indexing: UTF-8 bytes vs UTF-16 code units</dt>
+          <dd>Blood strings are UTF-8 byte sequences (<code>"héllo".len() == 6</code> in Pulse vs <code>5</code> in Dart).</dd>
+          <dt>StatefulHost state is i64</dt>
+          <dd><code>StatefulHost</code> stores a single <code>i64</code> per host. Richer app state (such as <code>TextField</code> strings, scroll offsets or slider values) lives on the app struct and rebuilds the tree.</dd>
+          <dt>Modal surfaces &amp; overlays</dt>
+          <dd>Dialogs, drawers, bottom sheets, dropdown/popup menus, tooltips, snack bars and action sheets are value-built surfaces without built-in modal routes, scrim animations or positioning overlays. The caller controls placement, visibility and modal barrier filtering.</dd>
+          <dt>Tap-only GestureDetector &amp; layout limits</dt>
+          <dd>Material sliders report a tap action rather than continuous drag thumbs (Cupertino sliders stay tap-inert like Flutter). <code>Opacity</code> multiplies draw colors without <code>saveLayer</code>. <code>Wrap</code> is LTR vertical-down only. <code>Image</code> renders a solid placeholder at the widget layer. <code>pulse_ui.Path</code> uses flattened polygons for boolean ops and is not yet a filled canvas op.</dd>
+          <dt>Synchronous channels &amp; JSON limits</dt>
+          <dd>Channel handlers, <code>Future</code> and <code>Stream</code> equivalents return synchronously. Method error envelopes omit stack traces. JSON integers are <code>i64</code>. <code>NetworkAssetBundle</code> and <code>loadBuffer</code> are absent.</dd>
+          <dt>Rasterization &amp; Metal GPU</dt>
+          <dd>Software and preview surfaces rasterize in logical pixels (DPR is validated and recorded but does not scale the bitmap). <code>pulse_metal</code> executes real Metal compute/render shaders and reads pixels back into a <code>Surface</code> (no on-screen <code>CAMetalLayer</code> yet); f32 GPU gradient math may differ from CPU f64 by at most one 8-bit step, and shadow blur runs on CPU because Metal rejects <code>double</code>.</dd>
+          <dt>No source annotations or mutable module globals</dt>
+          <dd>Widget previews register explicitly with an ID instead of <code>@Preview</code> annotations, and web URL strategies live on an explicit <code>UrlStrategyStore</code> rather than a mutable global.</dd>
+        </dl>
+      </section>
+
+      <nav class="pager" aria-label="Pagination">
+        <a href="architecture.html">
+          <small>Previous page</small>
+          <strong>← Architecture &amp; Blood 0.0.24</strong>
+        </a>
+        <a class="next" href="platforms.html">
+          <small>Next page</small>
+          <strong>Platforms &amp; coverage →</strong>
+        </a>
+      </nav>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>pulse v0.1.0-bootstrap · BSD-3-Clause · Blood 0.0.24</span>
+    <a href="#top">Back to top ↑</a>
+  </div>
+</footer>
+
+<script src="docs.js" defer></script>
+</body>
+</html>

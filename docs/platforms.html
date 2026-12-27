@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Platforms &amp; coverage — pulse docs</title>
+<meta name="description" content="Pulse platform embedders (macOS, Metal GPU, C ABI, Web, Linux, Windows, iOS, Android), upstream coverage inventory and known gaps.">
+<meta name="theme-color" content="#090909">
+<link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<a class="skip-link" href="#content">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html">
+      <svg width="24" height="26" viewBox="0 0 13 14" aria-hidden="true">
+        <path fill="#ff393e" d="M6 0h1v2h1v2h1v1h1v2h1v2h1v3h-1v1h-2v1H4v-1H2v-1H1V9h1V7h1V5h1V4h1V2h1Z"/>
+        <path fill="#090909" d="M2 9h2V7h1V6h1v5h1V9h4v1H8v2H5V8H4v2H2Z"/>
+      </svg>
+      pulse<small>docs</small>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+        <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" fill="currentColor">
+          <rect width="16" height="2" y="0"/><rect width="16" height="2" y="6"/><rect width="16" height="2" y="12"/>
+        </svg>
+        <span>Menu</span>
+      </button>
+      <ul id="site-menu" class="site-menu" popover="auto">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="cli.html">CLI</a></li>
+        <li><a href="architecture.html">Architecture</a></li>
+        <li><a href="api.html">API</a></li>
+        <li><a href="platforms.html" aria-current="page">Platforms</a></li>
+        <li><a href="https://github.com/amadesclaire/pulse">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="content" class="wrap" tabindex="-1">
+  <div class="page-head">
+    <span class="eyebrow">05 / Embedders &amp; Coverage Ledger</span>
+    <h1>Platforms &amp; coverage</h1>
+    <p>Every platform embedder, host verification command, temporary bridge boundary and upstream inventory area — keeping verified behavior and untested targets clearly separated.</p>
+  </div>
+
+  <div class="panel" aria-label="Embedder verification commands">
+    <div class="bar">
+      <span class="glyph" aria-hidden="true">›_</span>
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Platform verification commands">
+        <button type="button" role="tab" id="plat-tab-metal" aria-selected="true" focusgroupstart>macOS</button>
+        <button type="button" role="tab" id="plat-tab-cabi" aria-selected="false">C ABI</button>
+        <button type="button" role="tab" id="plat-tab-linux" aria-selected="false">Linux</button>
+        <button type="button" role="tab" id="plat-tab-web" aria-selected="false">Web</button>
+      </div>
+      <span class="copy-wrap">
+        <button type="button" class="copy" command="--copy" commandfor="plat-panels" aria-label="Copy embedder check">Copy</button>
+        <span class="copy-tip" role="status"></span>
+      </span>
+    </div>
+    <div id="plat-panels" class="panel-body">
+      <div role="tabpanel" aria-labelledby="plat-tab-metal" data-copy="blood test embedders/pulse_macos --show-output
+blood test embedders/pulse_metal --show-output
+blood build pulse_gallery_app.main -o /tmp/pulse_gallery &amp;&amp; /tmp/pulse_gallery --metal-check">
+        <pre><span class="prompt">$ </span>blood test embedders/pulse_macos --show-output
+<span class="prompt">$ </span>blood test embedders/pulse_metal --show-output
+<span class="prompt">$ </span>blood build pulse_gallery_app.main -o /tmp/pulse_gallery &amp;&amp; /tmp/pulse_gallery --metal-check
+<span class="output">device=Apple M5
+steps=10 failed=0</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="plat-tab-cabi" hidden="until-found" data-copy="bash embedders/pulse_embedder_abi/verify_c_abi.sh">
+        <pre><span class="prompt">$ </span>bash embedders/pulse_embedder_abi/verify_c_abi.sh
+<span class="output"># compiles --emit staticlib --emit-header and links a clang C host
+C ABI VERIFY OK</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="plat-tab-linux" hidden="until-found" data-copy="bash embedders/pulse_linux/native/verify_host.sh">
+        <pre><span class="prompt">$ </span>bash embedders/pulse_linux/native/verify_host.sh
+<span class="output"># headless C host run + -DHAVE_GTK3 stub syntax check
+== verify OK</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="plat-tab-web" hidden="until-found" data-copy="node embedders/pulse_web/web/host_verify.js">
+        <pre><span class="prompt">$ </span>node embedders/pulse_web/web/host_verify.js
+<span class="output"># verifies Canvas2D, DOM ARIA semantics and URL strategy helpers
+passed, 0 failed</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="manual">
+    <aside>
+      <div class="aside-group">
+        <span class="label">ON THIS PAGE</span>
+        <nav aria-label="On this page">
+          <a href="#embedders">Embedder matrix</a>
+          <a href="#macos-metal">macOS &amp; Metal GPU</a>
+          <a href="#bridges">C ABI &amp; temporary slots</a>
+          <a href="#inventory">Upstream inventory</a>
+          <a href="#external">External dependencies</a>
+          <a href="#gaps">Untested &amp; open gaps</a>
+        </nav>
+      </div>
+      <div class="aside-group">
+        <span class="label">MANUAL</span>
+        <nav aria-label="Manual sections">
+          <a href="index.html">01 Overview</a>
+          <a href="cli.html">02 CLI &amp; workflow</a>
+          <a href="architecture.html">03 Architecture</a>
+          <a href="api.html">04 API &amp; deviations</a>
+          <a href="platforms.html" class="current">05 Platforms</a>
+        </nav>
+      </div>
+    </aside>
+
+    <article>
+      <section id="embedders">
+        <h2><small>01</small>Embedder matrix</h2>
+        <p>All 8 embedder targets live under <code>embedders/</code>. macOS and Metal GPU run live on the founding Mac; other OS hosts are verified via Blood unit tests, headless C/JS host harnesses and syntax checks, with live OS runtimes explicitly marked untested.</p>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-emb">
+          <table>
+            <caption id="tbl-emb">Platform embedders and observed verification status</caption>
+            <thead>
+              <tr>
+                <th scope="col">Embedder</th>
+                <th scope="col">Status</th>
+                <th scope="col">What is implemented &amp; verified</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>pulse_macos</code></th>
+                <td data-label="Status"><span class="tag tag-ok">verified live</span></td>
+                <td data-label="Details">AppKit <code>NSWindow</code>/<code>NSView</code>, CoreGraphics/CoreText rasterizer, pointer ring, keycode/modifier map, <code>NSTextInputClient</code> IME, scroll wheel, resize, <code>NSAccessibility</code>, Metal RGBA blit.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_metal</code></th>
+                <td data-label="Status"><span class="tag tag-ok">verified GPU</span></td>
+                <td data-label="Details">Apple Metal compute/render rasterizer with dynamic clip buffers, linear/radial gradients, box shadows and <code>GoldenDiff</code> parity against software rasterizer on Apple Silicon.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_embedder_abi</code></th>
+                <td data-label="Status"><span class="tag tag-part">partial (C store)</span></td>
+                <td data-label="Details"><code>@export</code> C Embedder API via <code>--emit staticlib --emit-header</code>, verified end-to-end with a <code>clang</code> C host. Uses tracked temporary <code>native/store.c</code>.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_web</code></th>
+                <td data-label="Status"><span class="tag tag-part">partial (Node)</span></td>
+                <td data-label="Details"><code>@export</code> Web/Wasm ABI, <code>WebSurfaceHost</code>, Canvas2D &amp; DOM ARIA runner (<code>pulse_host.js</code>). Verified in Node; uses tracked temporary <code>native/slot.c</code>. Live browser run untested.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_linux</code></th>
+                <td data-label="Status"><span class="tag tag-part">headless</span></td>
+                <td data-label="Details">GDK keysym map, POSIX locale parser, DisplayMetrics, ATK semantics mapper/diff, GTK3/Cairo C host verified headlessly + <code>-DHAVE_GTK3</code> stub check. Live GTK3 window untested on macOS.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_windows</code></th>
+                <td data-label="Status"><span class="tag tag-part">headless</span></td>
+                <td data-label="Details">Win32 VK keymap, DPI scaling, UIA accessibility mapper, <code>WindowsEmbedderHost</code> and Win32/DIBSection C host. Live Windows runtime untested on macOS.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_ios</code></th>
+                <td data-label="Status"><span class="tag tag-part">headless</span></td>
+                <td data-label="Details">UIKit touch, safe-area, trait, VoiceOver bridge, <code>IosEmbedderHost</code>, Obj-C <code>PulseIosViewController</code> + Simulator smoke app. Live device runtime untested.</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>pulse_android</code></th>
+                <td data-label="Status"><span class="tag tag-part">headless</span></td>
+                <td data-label="Details"><code>MotionEvent</code>/<code>KeyEvent</code>/Back/TalkBack bridge, <code>AndroidEmbedderHost</code>, JNI <code>pulse_jni.c</code> + Kotlin <code>PulseActivity</code>. Live Android runtime untested on macOS.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="macos-metal">
+        <h2><small>02</small>macOS &amp; Metal GPU</h2>
+        <p>The macOS embedder supports two verified presentation paths:</p>
+        <dl>
+          <dt>CoreGraphics / CoreText (pulse_macos.raster)</dt>
+          <dd>Used by <code>apps/counter</code> (both live AppKit window and <code>--headless-check</code>). Renders crisp CoreText glyphs directly into the AppKit view bitmap and syncs every node with <code>NSAccessibility</code>.</dd>
+          <dt>Apple Metal GPU (pulse_macos.raster_metal)</dt>
+          <dd>Added in T-050 on top of T-043’s <code>pulse_metal</code> compute kernels. Rasterizes the display list on the Apple GPU, blits the top-left RGBA rows into the AppKit surface bitmap and presents the frame. Verified by <code>apps/gallery --metal-check</code>, which opens a real 800×600 <code>NSWindow</code>, checks every host pixel against the GPU surface, queries <code>NSAccessibility</code> for “Counter Demo”, injects a host pointer tap and verifies the transition to <code>/counter</code>.</dd>
+        </dl>
+      </section>
+
+      <section id="bridges">
+        <h2><small>03</small>C ABI &amp; temporary slots</h2>
+        <p>Pulse enforces a strict rule for temporary bridges: every bridge must have a tested boundary, a visible partial status and a clear replacement condition.</p>
+        <dl>
+          <dt>embedders/pulse_embedder_abi/native/store.c</dt>
+          <dd>Temporary C state store backing the <code>@export</code> C Embedder ABI handle table. Verified by <code>verify_c_abi.sh</code>.</dd>
+          <dt>embedders/pulse_web/native/slot.c</dt>
+          <dd>Temporary C state slot backing the <code>@export</code> Web/Wasm ABI. Verified by <code>host_verify.js</code> and <code>blood test embedders/pulse_web</code>.</dd>
+        </dl>
+        <p>Replacing both files depends on Blood gaining mutable module state or opaque ABI handle storage. Neither bridges or calls any Flutter engine code.</p>
+      </section>
+
+      <section id="inventory">
+        <h2><small>04</small>Upstream inventory</h2>
+        <p>Summary of <code>docs/inventory.md</code> mapped against <code>flutter/flutter@6655482ec</code> (50 merged tickets, T-000 through T-050):</p>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-inv">
+          <table>
+            <caption id="tbl-inv">Upstream Flutter areas covered across framework, packages and engine</caption>
+            <thead>
+              <tr>
+                <th scope="col">Upstream area</th>
+                <th scope="col">Pulse target</th>
+                <th scope="col">Tickets</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Framework (<code>foundation</code> → <code>widgets</code>)</th>
+                <td data-label="Target"><code>pulse_foundation</code> … <code>pulse_widgets</code>, <code>pulse_navigation</code>, <code>pulse_scrolling</code>, <code>pulse_text_input</code></td>
+                <td data-label="Tickets">T-000 .. T-046</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Material 3 &amp; Cupertino</th>
+                <td data-label="Target"><code>pulse_material</code>, <code>pulse_cupertino</code></td>
+                <td data-label="Tickets">T-020, T-021, T-038, T-047</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>flutter_test</code>, <code>flutter_driver</code>, <code>integration_test</code></th>
+                <td data-label="Target"><code>pulse_test</code>, <code>pulse_driver</code>, <code>apps/gallery</code></td>
+                <td data-label="Tickets">T-017, T-028, T-039, T-044</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>flutter_localizations</code>, <code>flutter_web_plugins</code>, <code>widget_previews</code></th>
+                <td data-label="Target"><code>pulse_localizations</code>, <code>pulse_web_plugins</code>, <code>pulse_widget_previews</code></td>
+                <td data-label="Tickets">T-016, T-045, T-048</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>flutter_tools</code> &amp; VM service</th>
+                <td data-label="Target"><code>tools/pulse_cli</code>, <code>tools/pulse_vm_service</code></td>
+                <td data-label="Tickets">T-015, T-039</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Engine: <code>lib/ui</code>, <code>display_list</code>, <code>flow</code>, <code>txt</code>, <code>shell</code></th>
+                <td data-label="Target"><code>pulse_ui</code>, <code>pulse_display_list</code>, <code>pulse_compositor</code>, <code>pulse_text</code>, <code>pulse_engine</code></td>
+                <td data-label="Tickets">T-001, T-005, T-014, T-027, T-033, T-041</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row">Rasterizer &amp; Impeller role</th>
+                <td data-label="Target"><code>pulse_rasterizer</code>, <code>embedders/pulse_metal</code></td>
+                <td data-label="Tickets">T-018, T-043, T-050</td>
+                <td data-label="Status"><span class="tag tag-ok">verified</span></td>
+              </tr>
+              <tr>
+                <th scope="row"><code>flutter_goldens</code></th>
+                <td data-label="Target"><code>pulse_rasterizer.GoldenDiff</code>, <code>apps/gallery</code></td>
+                <td data-label="Tickets">T-018, T-028</td>
+                <td data-label="Status"><span class="tag tag-part">implemented</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="external">
+        <h2><small>05</small>External dependencies</h2>
+        <dl>
+          <dt>macOS Cocoa / AppKit, CoreGraphics, CoreText, QuartzCore, NSAccessibility</dt>
+          <dd>OS frameworks providing native windowing, event input, 2D/text backing surfaces and VoiceOver accessibility.</dd>
+          <dt>Apple Metal</dt>
+          <dd>OS GPU compute and render framework powering <code>embedders/pulse_metal</code> on Apple Silicon.</dd>
+          <dt>Clang / Apple SDK</dt>
+          <dd>Host toolchain compiling Blood native artifacts and minimal C/Obj-C OS FFI shims.</dd>
+          <dt>Pinned Flutter SDK (reference oracle only)</dt>
+          <dd>Read-only checkout at <code>/opt/homebrew/share/flutter</code> used exclusively to generate and verify the 9 JSON reference traces; never linked into any Pulse binary.</dd>
+        </dl>
+      </section>
+
+      <section id="gaps">
+        <h2><small>06</small>Untested &amp; open gaps</h2>
+        <p>Passing <code>scripts/verify_full.sh</code> on macOS does not claim coverage of the following items, which remain explicitly open:</p>
+        <ul>
+          <li>Live window / device runs on Linux GTK3, Windows Win32, iOS UIKit, Android and web browsers.</li>
+          <li>Interactive live gallery event loop (keyboard/IME/scroll on the native macOS window) and Retina <code>backingScaleFactor ≠ 1</code> DPR-scaled rasterization.</li>
+          <li>On-screen <code>CAMetalLayer</code> / <code>IOSurface</code> front-back presenter (current Metal path blits GPU pixels into the AppKit bitmap), Intel Mac GPUs and iOS Metal.</li>
+          <li><code>wasm32-wasip1</code> web artifact packaging (blocked on Apple Clang lacking a wasm32 backend) and mobile APK/AAB/iOS store packaging.</li>
+          <li>Flutter/Impeller pixel-identical golden images for gallery screens and Metal output.</li>
+          <li>OS-driven brightness and accessibility callbacks, modal Material routes, drag-dismiss sheets, wheel picker physics and full Material/Cupertino catalog parity beyond the inventory ledger.</li>
+          <li>Published Pulse SDK release archive and aligning missing per-package <code>LICENSE.flutter</code> copies across the remaining 11 packages (covered today by <code>THIRD_PARTY_NOTICES.md</code>).</li>
+        </ul>
+      </section>
+
+      <nav class="pager" aria-label="Pagination">
+        <a href="api.html">
+          <small>Previous page</small>
+          <strong>← API mapping &amp; deviations</strong>
+        </a>
+        <a class="next" href="index.html">
+          <small>Back to start</small>
+          <strong>Overview &amp; quickstart →</strong>
+        </a>
+      </nav>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>pulse v0.1.0-bootstrap · BSD-3-Clause · Blood 0.0.24</span>
+    <a href="#top">Back to top ↑</a>
+  </div>
+</footer>
+
+<script src="docs.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>pulse — Flutter in Blood</title>
+<meta name="description" content="Pulse is an independent port of Flutter written in Blood. Build, test, hot-reload and ship native apps without Dart.">
+<meta name="theme-color" content="#090909">
+<link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<a class="skip-link" href="#content">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html">
+      <svg width="24" height="26" viewBox="0 0 13 14" aria-hidden="true">
+        <path fill="#ff393e" d="M6 0h1v2h1v2h1v1h1v2h1v2h1v3h-1v1h-2v1H4v-1H2v-1H1V9h1V7h1V5h1V4h1V2h1Z"/>
+        <path fill="#090909" d="M2 9h2V7h1V6h1v5h1V9h4v1H8v2H5V8H4v2H2Z"/>
+      </svg>
+      pulse<small>docs</small>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+        <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" fill="currentColor">
+          <rect width="16" height="2" y="0"/><rect width="16" height="2" y="6"/><rect width="16" height="2" y="12"/>
+        </svg>
+        <span>Menu</span>
+      </button>
+      <ul id="site-menu" class="site-menu" popover="auto">
+        <li><a href="index.html" aria-current="page">Overview</a></li>
+        <li><a href="cli.html">CLI</a></li>
+        <li><a href="architecture.html">Architecture</a></li>
+        <li><a href="api.html">API</a></li>
+        <li><a href="platforms.html">Platforms</a></li>
+        <li><a href="https://github.com/amadesclaire/pulse">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="content" class="wrap" tabindex="-1">
+  <div class="hero">
+    <div class="art" aria-hidden="true">
+      <canvas width="1200" height="900" data-art="pulse"></canvas>
+    </div>
+    <div class="intro">
+      <h1 aria-label="pulse">
+        <svg viewBox="0 0 96 30" role="img" aria-label="pulse" fill="currentColor">
+          <path fill-rule="evenodd" d="M0 6h16v2h2v14h-2v2H6v6H0Z M6 10v10h6V10Z M20 6h6v14h6V6h6v18H22v-2h-2Z M40 0h8v20h2v4h-6v-2h-2V4h-2Z M54 6h12v2h2v2H58v3h8v2h2v7h-2v2H52v-4h10v-3h-8v-2h-2V8h2Z M72 6h12v2h2v9H76v3h10v4H72v-2h-2V8h2Z M76 10v3h4v-3Z"/>
+          <path fill="#ff393e" d="M90 18h6v6h-6Z"/>
+        </svg>
+      </h1>
+      <p>Flutter, ported to Blood.<br>Build, test and ship native apps without Dart.</p>
+      <div class="actions">
+        <a href="#install">Get started <span aria-hidden="true">↓</span></a>
+        <a href="cli.html">CLI reference <span aria-hidden="true">→</span></a>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel" aria-label="Interactive command examples">
+    <div class="bar">
+      <span class="glyph" aria-hidden="true">›_</span>
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Pulse workflows">
+        <button type="button" role="tab" id="tab-verify" aria-selected="true" focusgroupstart>Verify</button>
+        <button type="button" role="tab" id="tab-gallery" aria-selected="false">Gallery</button>
+        <button type="button" role="tab" id="tab-counter" aria-selected="false">Counter</button>
+        <button type="button" role="tab" id="tab-cli" aria-selected="false">CLI</button>
+        <button type="button" role="tab" id="tab-metal" aria-selected="false">Metal</button>
+      </div>
+      <span class="copy-wrap">
+        <button type="button" class="copy" command="--copy" commandfor="hero-panels" aria-label="Copy example commands">Copy</button>
+        <span class="copy-tip" role="status"></span>
+      </span>
+    </div>
+    <div id="hero-panels" class="panel-body">
+      <div role="tabpanel" aria-labelledby="tab-verify" data-copy="export PATH=&quot;$HOME/.blood/bin:$PATH&quot;
+bash scripts/verify.sh">
+        <pre><span class="prompt">$ </span>export PATH=<span class="value">"$HOME/.blood/bin:$PATH"</span>
+<span class="prompt">$ </span>bash scripts/verify.sh
+<span class="output">blood 0.0.24 (store vintage #e480e909)
+ok: check
+ok listed=0 picked=1164 executed=1164 passed=1164 failed=0 skipped=0 refused=0
+==&gt; verify OK</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="tab-gallery" hidden="until-found" data-copy="blood build pulse_gallery_app.main -o /tmp/pulse_gallery
+/tmp/pulse_gallery">
+        <pre><span class="prompt">$ </span>blood build pulse_gallery_app.main -o /tmp/pulse_gallery
+<span class="prompt">$ </span>/tmp/pulse_gallery
+<span class="output">Pulse Gallery walkthrough
+steps=61 failed=0</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="tab-counter" hidden="until-found" data-copy="blood build pulse_counter_app.main -o /tmp/pulse_counter
+/tmp/pulse_counter --headless-check">
+        <pre><span class="prompt">$ </span>blood build pulse_counter_app.main -o /tmp/pulse_counter
+<span class="prompt">$ </span>/tmp/pulse_counter --headless-check
+<span class="output">frame=1 hash=… AX=0 button=true static=true notifications=0
+frame=2 hash=… AX=1 button=true static=true notifications=1
+frame=3 hash=… AX=2 button=true static=true notifications=2</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="tab-cli" hidden="until-found" data-copy="blood build pulse_cli.main -o /tmp/pulse
+/tmp/pulse create /tmp/my_pulse_app --name my_pulse_app
+/tmp/pulse build macos -o /tmp/pulse_pkg/macos pulse_cli.main">
+        <pre><span class="prompt">$ </span>blood build pulse_cli.main -o /tmp/pulse
+<span class="prompt">$ </span>/tmp/pulse create /tmp/my_pulse_app --name my_pulse_app
+<span class="output">Created Pulse app 'my_pulse_app' in /tmp/my_pulse_app</span>
+<span class="prompt">$ </span>/tmp/pulse build macos -o /tmp/pulse_pkg/macos pulse_cli.main
+<span class="output">Built macos artifact in /tmp/pulse_pkg/macos/app</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="tab-metal" hidden="until-found" data-copy="blood build pulse_gallery_app.main -o /tmp/pulse_gallery
+/tmp/pulse_gallery --metal-check">
+        <pre><span class="prompt">$ </span>blood build pulse_gallery_app.main -o /tmp/pulse_gallery
+<span class="prompt">$ </span>/tmp/pulse_gallery --metal-check
+<span class="output">device=Apple M5
+steps=10 failed=0</span>
+<span class="prompt">$ </span><span class="cursor" aria-hidden="true"></span></pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="manual">
+    <aside>
+      <div class="aside-group">
+        <span class="label">ON THIS PAGE</span>
+        <nav aria-label="On this page">
+          <a href="#install">Get started</a>
+          <a href="#verify">Verify workspace</a>
+          <a href="#samples">Run the samples</a>
+          <a href="#layout">Repository layout</a>
+          <a href="#pins">Pins &amp; provenance</a>
+          <a href="#pages">Manual index</a>
+        </nav>
+      </div>
+      <div class="aside-group">
+        <span class="label">MANUAL</span>
+        <nav aria-label="Manual sections">
+          <a href="index.html" class="current">01 Overview</a>
+          <a href="cli.html">02 CLI &amp; workflow</a>
+          <a href="architecture.html">03 Architecture</a>
+          <a href="api.html">04 API &amp; deviations</a>
+          <a href="platforms.html">05 Platforms</a>
+        </nav>
+      </div>
+    </aside>
+
+    <article>
+      <section id="install">
+        <h2><small>01</small>Get started</h2>
+        <p>Pulse is an independent port of Flutter written in <a href="https://blood-lang.org/">Blood</a>. It reproduces Flutter’s observable behavior — layout, hit testing, gesture arenas, scheduling, semantics, Material 3, Cupertino, text layout, rasterization and developer tooling — against a pinned Flutter checkout. It is not a Dart transpiler and never links or embeds the Flutter engine.</p>
+
+        <div class="stats" aria-label="Observed verification counts">
+          <div class="stat"><strong>1,164</strong><span>Blood tests passing</span></div>
+          <div class="stat"><strong>29</strong><span>pulse_* packages</span></div>
+          <div class="stat"><strong>9 / 9</strong><span>Flutter trace fixtures</span></div>
+          <div class="stat"><strong>61</strong><span>Gallery e2e steps</span></div>
+        </div>
+
+        <h3>Requirements</h3>
+        <dl>
+          <dt>Blood 0.0.24</dt>
+          <dd>Pinned toolchain <code>blood 0.0.24 (store vintage #e480e909)</code> on <code>PATH</code> (<code>~/.blood/bin/blood</code> on macOS).</dd>
+          <dt>C / Clang compiler</dt>
+          <dd>Required to link native binaries and OS FFI shims (Apple Clang 17 verified on macOS).</dd>
+          <dt>macOS &amp; Node.js</dt>
+          <dd>macOS is needed for the live AppKit counter window and Metal GPU tests; Node.js (v24+) runs the web host check. Headless Blood tests run without them.</dd>
+          <dt>Pinned Flutter checkout (optional)</dt>
+          <dd>Read-only oracle at <code>/opt/homebrew/share/flutter</code> (<code>6655482ec06e547f90abf8ae7590466f4415978d</code>) — only needed by <code>scripts/verify_full.sh</code> to regenerate and verify the 9 reference trace fixtures.</dd>
+        </dl>
+
+        <pre>git clone https://github.com/amadesclaire/pulse.git
+cd pulse
+export PATH="$HOME/.blood/bin:$PATH"
+blood --version
+blood check &amp;&amp; blood test</pre>
+      </section>
+
+      <section id="verify">
+        <h2><small>02</small>Verify the workspace</h2>
+        <p>Run <code>scripts/verify.sh</code> for the fast workspace gate: toolchain check, type check, full Blood test suite, smoke builds of <code>pulse_counter_app</code>, <code>pulse_gallery_app</code> and <code>pulse_cli</code>, and <code>blood lint</code>.</p>
+        <pre>bash scripts/verify.sh</pre>
+
+        <h3>Full release matrix</h3>
+        <p>Run <code>scripts/verify_full.sh</code> to execute all 10 verification stages and assert every stage’s expected success line, not only its exit status. Set <code>PULSE_VERIFY_LOG_DIR=/some/dir</code> to keep per-stage logs.</p>
+        <pre>bash scripts/verify_full.sh</pre>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-matrix">
+          <table>
+            <caption id="tbl-matrix">10-stage full verification matrix observed on macOS (base 0e206bf)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Stage</th>
+                <th scope="col">Command</th>
+                <th scope="col">Verified output</th>
+                <th scope="col">Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>pins</code></th>
+                <td data-label="Command"><code>blood --version</code>, Flutter <code>HEAD</code></td>
+                <td data-label="Verified output"><code>blood 0.0.24</code>, <code>6655482e…</code></td>
+                <td data-label="Time">0s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>workspace</code></th>
+                <td data-label="Command"><code>scripts/verify.sh</code></td>
+                <td data-label="Verified output"><code>passed=1164 failed=0</code>, <code>verify OK</code></td>
+                <td data-label="Time">72s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>c-abi</code></th>
+                <td data-label="Command"><code>embedders/pulse_embedder_abi/verify_c_abi.sh</code></td>
+                <td data-label="Verified output"><code>C ABI VERIFY OK</code></td>
+                <td data-label="Time">1s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>linux-host</code></th>
+                <td data-label="Command"><code>embedders/pulse_linux/native/verify_host.sh</code></td>
+                <td data-label="Verified output">Headless host + GTK stub check, <code>== verify OK</code></td>
+                <td data-label="Time">0s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>web-host</code></th>
+                <td data-label="Command"><code>node embedders/pulse_web/web/host_verify.js</code></td>
+                <td data-label="Verified output"><code>N passed, 0 failed</code></td>
+                <td data-label="Time">0s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>cli-resident</code></th>
+                <td data-label="Command"><code>tools/pulse_cli/resident_test.sh</code></td>
+                <td data-label="Verified output">Attach, tap, reload, edit, bad reload, exit</td>
+                <td data-label="Time">4s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>counter</code></th>
+                <td data-label="Command"><code>pulse_counter_app --headless-check</code></td>
+                <td data-label="Verified output"><code>frame=3 … AX=2</code></td>
+                <td data-label="Time">1s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>gallery</code></th>
+                <td data-label="Command"><code>pulse_gallery_app</code></td>
+                <td data-label="Verified output"><code>steps=61 failed=0</code></td>
+                <td data-label="Time">1s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>benchmarks</code></th>
+                <td data-label="Command"><code>pulse_benchmarks</code> (<code>--release</code>)</td>
+                <td data-label="Verified output">6 checksummed kernels</td>
+                <td data-label="Time">0s</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>traces</code></th>
+                <td data-label="Command"><code>reference/traces/generate_traces.sh --verify</code></td>
+                <td data-label="Verified output">9 / 9 fixtures byte-identical to Flutter</td>
+                <td data-label="Time">4s</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="samples">
+        <h2><small>03</small>Run the samples</h2>
+
+        <h3>Gallery showcase</h3>
+        <p><code>apps/gallery</code> drives <code>pulse_engine.PulseEngine</code> through Material 3, Cupertino, navigation, 10,000-row virtualized scrolling, text input &amp; IME, <code>en</code>/<code>ar</code> RTL localization, layout widgets, <code>pulse_ui</code> filters, software rasterization and hot reload.</p>
+        <pre>blood test apps/gallery --show-output
+blood build pulse_gallery_app.main -o /tmp/pulse_gallery
+/tmp/pulse_gallery
+/tmp/pulse_gallery --metal-check</pre>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-routes">
+          <table>
+            <caption id="tbl-routes">Routes exercised by the 61-step gallery walkthrough</caption>
+            <thead>
+              <tr>
+                <th scope="col">Route</th>
+                <th scope="col">What it exercises</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row"><code>/</code></th>
+                <td data-label="Exercises">Material 3 home, light/dark theme toggle, navigation</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>/counter</code></th>
+                <td data-label="Exercises">Counter, checkbox, switch, FAB, in-process hot reload</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>/cupertino</code></th>
+                <td data-label="Exercises">Cupertino page scaffold, navigation bar, button, switch</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>/list_and_input</code></th>
+                <td data-label="Exercises">10,000-row virtualized list, TextField, IME compose/commit, en/ar RTL</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>/material_kit</code></th>
+                <td data-label="Exercises">TabBar, ListTile, progress indicators, SnackBar, Drawer, Slider, AlertDialog</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>/cupertino_kit</code></th>
+                <td data-label="Exercises">CupertinoTabScaffold, inert Slider, TextField, AlertDialog</td>
+              </tr>
+              <tr>
+                <th scope="row"><code>/layout</code></th>
+                <td data-label="Exercises">Stack/Positioned, Opacity, ClipRect, Transform.translate, Path bounds, BlendMode.Multiply, ColorFilter.saturation</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>macOS counter</h3>
+        <p><code>apps/counter</code> implements Milestone 1: pointer press and release travel through hit testing, the gesture arena, <code>setState</code>, scheduled frames, CoreGraphics/CoreText rasterization, and macOS <code>NSAccessibility</code> updates. Pass <code>--headless-check</code> to verify against the pinned Flutter fixture, or run with no arguments to open the live AppKit window.</p>
+        <pre>blood test apps/counter --show-output
+blood build pulse_counter_app.main -o /tmp/pulse_counter
+/tmp/pulse_counter --headless-check
+/tmp/pulse_counter</pre>
+      </section>
+
+      <section id="layout">
+        <h2><small>04</small>Repository layout</h2>
+        <dl>
+          <dt>packages/pulse_*</dt>
+          <dd>29 Blood packages covering foundation, geometry, scheduler, physics, animation, gestures, painting, display list, rendering, semantics, services, widgets, navigation, scrolling, text input, Material 3, Cupertino, localizations, text, <code>dart:ui</code>, compositor, rasterizer, engine, web plugins, widget previews, test, driver, benchmarks and parity tests.</dd>
+          <dt>embedders/</dt>
+          <dd>Platform embedders and hosts for macOS (AppKit + CoreGraphics/CoreText), Apple Metal GPU, C Embedder ABI, Web/Wasm, Linux (GTK3/Cairo), Windows (Win32), iOS (UIKit) and Android (JNI/Kotlin).</dd>
+          <dt>apps/counter &amp; apps/gallery</dt>
+          <dd>Milestone 1 macOS counter app and the 7-route full-stack gallery showcase with <code>--metal-check</code>.</dd>
+          <dt>tools/pulse_cli &amp; tools/pulse_vm_service</dt>
+          <dd>Developer CLI (<code>doctor</code>, <code>create</code>, <code>test</code>, <code>build</code>, <code>run</code>, <code>reload</code>, <code>attach</code>, <code>inspect</code>) and the JSON-RPC 2.0 inspector/driver service.</dd>
+          <dt>reference/traces/</dt>
+          <dd>Executable pinned Flutter reference harness and 9 deterministic JSON fixtures verified byte-for-byte.</dd>
+          <dt>scripts/ &amp; docs/</dt>
+          <dd><code>verify.sh</code> workspace gate, <code>verify_full.sh</code> 10-stage release gate, markdown specs and per-ticket evidence under <code>docs/evidence/</code>.</dd>
+        </dl>
+      </section>
+
+      <section id="pins">
+        <h2><small>05</small>Pins &amp; provenance</h2>
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-pins">
+          <table>
+            <caption id="tbl-pins">Pinned reference revisions and toolchain versions</caption>
+            <thead>
+              <tr>
+                <th scope="col">Pin</th>
+                <th scope="col">Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Flutter reference</th>
+                <td data-label="Value"><code>flutter/flutter</code> <code>6655482ec06e547f90abf8ae7590466f4415978d</code> (tag <code>3.47.1</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row">Flutter engine sync</th>
+                <td data-label="Value"><code>5d531788691ec3404cac0cee66ead4007b177363</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Blood toolchain</th>
+                <td data-label="Value"><code>blood 0.0.24 (store vintage #e480e909)</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Pulse version</th>
+                <td data-label="Value"><code>0.1.0-bootstrap</code> (<code>pulse_foundation.pulse_version()</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="note">
+          <b>License &amp; attribution.</b> Pulse adapts Flutter sources under the BSD 3-Clause license; full copyright notices live in <code>THIRD_PARTY_NOTICES.md</code>. The local Flutter checkout is read-only and serves strictly as an executable behavioral oracle.
+        </div>
+      </section>
+
+      <section id="pages">
+        <h2><small>06</small>Manual index</h2>
+        <div class="cards">
+          <a class="card" href="cli.html">
+            <span class="card-num">02 / TOOLING</span>
+            <strong>CLI &amp; release workflow →</strong>
+            <p>All 12 CLI commands, app scaffolding, resident hot reload, VM service JSON-RPC, packaging and benchmarks.</p>
+          </a>
+          <a class="card" href="architecture.html">
+            <span class="card-num">03 / DESIGN</span>
+            <strong>Architecture &amp; Blood 0.0.24 →</strong>
+            <p>Arena + NodeId storage, frame pipeline, all 29 packages, Blood syntax rules and parity testing.</p>
+          </a>
+          <a class="card" href="api.html">
+            <span class="card-num">04 / REFERENCE</span>
+            <strong>API mapping &amp; deviations →</strong>
+            <p>Dart-to-Blood conventions, widgets, Material 3, Cupertino, services, web plugins and known deviations.</p>
+          </a>
+          <a class="card" href="platforms.html">
+            <span class="card-num">05 / TARGETS</span>
+            <strong>Platforms &amp; coverage →</strong>
+            <p>macOS AppKit, Apple Metal GPU, C Embedder ABI, Web/Wasm, Linux, Windows, iOS, Android and inventory ledger.</p>
+          </a>
+        </div>
+      </section>
+
+      <nav class="pager" aria-label="Pagination">
+        <a class="next" href="cli.html">
+          <small>Next page</small>
+          <strong>CLI &amp; release workflow →</strong>
+        </a>
+      </nav>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>pulse v0.1.0-bootstrap · BSD-3-Clause · Blood 0.0.24</span>
+    <a href="#top">Back to top ↑</a>
+  </div>
+</footer>
+
+<script src="docs.js" defer></script>
+</body>
+</html>

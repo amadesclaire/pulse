@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Architecture &amp; Blood 0.0.24 — pulse docs</title>
+<meta name="description" content="How Pulse represents Flutter's widget, render, layer and semantics trees in Blood 0.0.24 without garbage collection or dynamic dispatch.">
+<meta name="theme-color" content="#090909">
+<link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<a class="skip-link" href="#content">Skip to content</a>
+
+<header class="site-header">
+  <div class="wrap header-inner">
+    <a class="brand" href="index.html">
+      <svg width="24" height="26" viewBox="0 0 13 14" aria-hidden="true">
+        <path fill="#ff393e" d="M6 0h1v2h1v2h1v1h1v2h1v2h1v3h-1v1h-2v1H4v-1H2v-1H1V9h1V7h1V5h1V4h1V2h1Z"/>
+        <path fill="#090909" d="M2 9h2V7h1V6h1v5h1V9h4v1H8v2H5V8H4v2H2Z"/>
+      </svg>
+      pulse<small>docs</small>
+    </a>
+    <nav class="site-nav" aria-label="Primary">
+      <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+        <svg width="16" height="14" viewBox="0 0 16 14" aria-hidden="true" fill="currentColor">
+          <rect width="16" height="2" y="0"/><rect width="16" height="2" y="6"/><rect width="16" height="2" y="12"/>
+        </svg>
+        <span>Menu</span>
+      </button>
+      <ul id="site-menu" class="site-menu" popover="auto">
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="cli.html">CLI</a></li>
+        <li><a href="architecture.html" aria-current="page">Architecture</a></li>
+        <li><a href="api.html">API</a></li>
+        <li><a href="platforms.html">Platforms</a></li>
+        <li><a href="https://github.com/amadesclaire/pulse">GitHub ↗</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+
+<main id="content" class="wrap" tabindex="-1">
+  <div class="page-head">
+    <span class="eyebrow">03 / Architecture &amp; Blood 0.0.24</span>
+    <h1>Architecture &amp; Blood</h1>
+    <p>Blood 0.0.24 has no garbage collector, no <code>dyn</code> trait objects and no capturing stored closures. Pulse uses owner arenas keyed by <code>NodeId</code>, tagged enums, action IDs and algebraic effects to reproduce Flutter’s exact frame pipeline.</p>
+  </div>
+
+  <div class="panel" aria-label="Blood architecture snippets">
+    <div class="bar">
+      <span class="glyph" aria-hidden="true">›_</span>
+      <div class="tablist" role="tablist" focusgroup="tablist nomemory" aria-label="Blood code patterns">
+        <button type="button" role="tab" id="arch-tab-state" aria-selected="true" focusgroupstart>StatefulHost</button>
+        <button type="button" role="tab" id="arch-tab-pointer" aria-selected="false">Pointer → Frame</button>
+        <button type="button" role="tab" id="arch-tab-ffi" aria-selected="false">macOS FFI</button>
+        <button type="button" role="tab" id="arch-tab-effects" aria-selected="false">Effects &amp; Errors</button>
+      </div>
+      <span class="copy-wrap">
+        <button type="button" class="copy" command="--copy" commandfor="arch-panels" aria-label="Copy Blood snippet">Copy</button>
+        <span class="copy-tip" role="status"></span>
+      </span>
+    </div>
+    <div id="arch-panels" class="panel-body">
+      <div role="tabpanel" aria-labelledby="arch-tab-state" data-copy="fn increment(state: i64) -> i64 {
+    state + 1
+}
+
+fn counter_build(state: i64) -> pulse_widgets.WidgetNode {
+    pulse_material.elevated_button(
+        &quot;Count $state&quot;,
+        COUNTER_ACTION,
+        true,
+        pulse_material.ThemeData.light(),
+    )
+}">
+        <pre><span class="cmt">// Non-capturing fn pointers + action IDs replace Dart closures</span>
+<span class="kw">fn</span> increment(state: i64) -&gt; i64 {
+    state + 1
+}
+
+<span class="kw">fn</span> counter_build(state: i64) -&gt; pulse_widgets.WidgetNode {
+    pulse_material.elevated_button(
+        <span class="str">"Count $state"</span>, COUNTER_ACTION, true, pulse_material.ThemeData.light()
+    )
+}</pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="arch-tab-pointer" hidden="until-found" data-copy="app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
+app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
+let frame = b.pump_frame(pulse_foundation.Duration.from_microseconds(16667))?
+pulse_macos.sync(handle, frame.semantics_update)?
+pulse_macos.raster(handle, frame.display_list)?">
+        <pre><span class="cmt">// Pointer press -&gt; hit test -&gt; gesture arena -&gt; setState -&gt; frame -&gt; raster</span>
+app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
+app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
+<span class="kw">let</span> frame = b.pump_frame(pulse_foundation.Duration.from_microseconds(16667))?
+pulse_macos.sync(handle, frame.semantics_update)?
+pulse_macos.raster(handle, frame.display_list)?</pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="arch-tab-ffi" hidden="until-found" data-copy="extern service MacHost {
+    fn pulse_macos_ping() -> i32 = &quot;pulse_macos_ping&quot;
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, pulse_macos.Host } {
+        if run(std.os.args()) ?? false { 0 } else { 1 }
+    }
+}">
+        <pre><span class="cmt">// OS services are declared as extern services and provided at the root</span>
+<span class="kw">extern service</span> MacHost {
+    <span class="kw">fn</span> pulse_macos_ping() -&gt; i32 = <span class="str">"pulse_macos_ping"</span>
+}
+
+<span class="kw">pub fn</span> main() -&gt; u8 {
+    <span class="kw">provide</span> { std.sys.Host, pulse_macos.Host } {
+        <span class="kw">if</span> run(std.os.args()) ?? false { 0 } <span class="kw">else</span> { 1 }
+    }
+}</pre>
+      </div>
+      <div role="tabpanel" aria-labelledby="arch-tab-effects" hidden="until-found" data-copy="pub fn present(handle: i32, mut b: pulse_widgets.WidgetsBinding, dt: i64) -> u64
+    needs { pulse_macos.Host }
+    fails { pulse_foundation.FoundationError, std.Malformed }
+{
+    let frame = b.pump_frame(pulse_foundation.Duration.from_microseconds(dt))?
+    pulse_macos.sync(handle, frame.semantics_update)?
+    pulse_macos.raster(handle, frame.display_list)?
+}">
+        <pre><span class="cmt">// Explicit effect &amp; failure sets keep host I/O testable and pure cores clean</span>
+<span class="kw">pub fn</span> present(handle: i32, <span class="kw">mut</span> b: pulse_widgets.WidgetsBinding, dt: i64) -&gt; u64
+    <span class="kw">needs</span> { pulse_macos.Host }
+    <span class="kw">fails</span> { pulse_foundation.FoundationError, std.Malformed }
+{
+    <span class="kw">let</span> frame = b.pump_frame(pulse_foundation.Duration.from_microseconds(dt))?
+    pulse_macos.sync(handle, frame.semantics_update)?
+    pulse_macos.raster(handle, frame.display_list)?
+}</pre>
+      </div>
+    </div>
+  </div>
+
+  <div class="manual">
+    <aside>
+      <div class="aside-group">
+        <span class="label">ON THIS PAGE</span>
+        <nav aria-label="On this page">
+          <a href="#representation">Blood representation</a>
+          <a href="#pipeline">Frame &amp; input pipeline</a>
+          <a href="#packages">Package graph</a>
+          <a href="#blood-syntax">Blood 0.0.24 rules</a>
+          <a href="#testing">Testing &amp; parity</a>
+        </nav>
+      </div>
+      <div class="aside-group">
+        <span class="label">MANUAL</span>
+        <nav aria-label="Manual sections">
+          <a href="index.html">01 Overview</a>
+          <a href="cli.html">02 CLI &amp; workflow</a>
+          <a href="architecture.html" class="current">03 Architecture</a>
+          <a href="api.html">04 API &amp; deviations</a>
+          <a href="platforms.html">05 Platforms</a>
+        </nav>
+      </div>
+    </aside>
+
+    <article>
+      <section id="representation">
+        <h2><small>01</small>Blood representation</h2>
+        <p>Five architectural decisions let Pulse preserve Flutter’s exact semantics inside Blood’s affine, GC-free ownership model:</p>
+        <dl>
+          <dt>Arena / slab storage + NodeId</dt>
+          <dd>Widgets, Elements, RenderObjects, Layers and SemanticsNodes live in typed slot tables owned by <code>BuildOwner</code>, <code>PipelineOwner</code>, <code>SceneBuilder</code> and <code>SemanticsOwner</code>, addressed by non-zero monotonic <code>pulse_foundation.NodeId</code> (<code>u64</code>). This avoids cyclic pointers, gives deterministic disposal and keeps dirty-list traversal O(1).</dd>
+          <dt>Closed tagged enums + services</dt>
+          <dd>Widget kinds, render objects, display-list ops and gesture recognizers are represented as tagged enums with exhaustive pattern matching. Host boundaries (clock, platform dispatcher, accessibility bridge, native windows) use Blood <code>service</code> / <code>extern service</code> effects.</dd>
+          <dt>Explicit action IDs &amp; handlers</dt>
+          <dd>Stored <code>fn(...)</code> pointers in Blood 0.0.24 cannot capture state. Frame callbacks, <code>ChangeNotifier</code> listeners, gesture handlers and buttons use explicit callback IDs, <code>action_id</code> dispatch or app-owned state tables.</dd>
+          <dt>Typed fails &amp; invariants</dt>
+          <dd>Recoverable contract violations return typed <code>fails { ... }</code> errors (such as <code>FoundationError</code>); internal invariants use <code>assert</code> and <code>requires</code>.</dd>
+          <dt>Injectable deterministic clock</dt>
+          <dd><code>SchedulerBinding</code> and <code>Ticker</code> run against an injectable time source — <code>FakeClock</code> in headless tests, monotonic host clocks in embedders — so frame ordering and gesture timeouts are 100% deterministic.</dd>
+        </dl>
+      </section>
+
+      <section id="pipeline">
+        <h2><small>02</small>Frame &amp; input pipeline</h2>
+        <p>Every interaction in Pulse follows the same full framework pipeline — zero hard-coded frames or app shortcuts:</p>
+        <ol>
+          <li>A pointer press (<code>PointerDownEvent</code>) and release (<code>PointerUpEvent</code>) arrive from the AppKit <code>NSView</code> ring buffer or the headless test driver.</li>
+          <li><code>RendererBinding</code> runs <code>RenderBox</code> hit testing down the laid-out tree (<code>BoxConstraints</code> → <code>Size</code> → <code>Offset</code>).</li>
+          <li><code>GestureBinding</code> routes events through <code>GestureArenaManager</code> and recognizers (tap, drag, long-press, double-tap, scale).</li>
+          <li><code>State.setState</code> marks the owning <code>Element</code> dirty and calls <code>SchedulerBinding.scheduleFrame</code>.</li>
+          <li>On the next vsync or pumped tick, <code>handleBeginFrame</code> and <code>handleDrawFrame</code> run <code>BuildOwner.buildScope</code> → <code>PipelineOwner.flushLayout</code> → <code>flushCompositingBits</code> → <code>flushPaint</code> (recording a <code>DisplayList</code>) → <code>flushSemantics</code> (emitting a <code>SemanticsDiff</code>).</li>
+          <li>The host syncs accessibility nodes (for example macOS <code>NSAccessibility</code>) and rasterizes the <code>DisplayList</code> / <code>Scene</code> via CoreGraphics/CoreText, the pure-Blood software rasterizer, or the Apple Metal GPU backend.</li>
+          <li>Headless parity tests drive the exact same path with <code>FakeClock</code> and compare layout rects, gesture sequences, semantics trees and frame counts against pinned Flutter JSON fixtures.</li>
+        </ol>
+      </section>
+
+      <section id="packages">
+        <h2><small>03</small>Package graph</h2>
+        <p>All 29 packages in <code>packages/</code> plus 2 developer tools in <code>tools/</code> form a layered workspace defined in <code>workspace.blood</code>:</p>
+
+        <div class="table-wrap stackable" tabindex="0" role="region" aria-labelledby="tbl-pkgs">
+          <table>
+            <caption id="tbl-pkgs">Workspace package layers</caption>
+            <thead>
+              <tr>
+                <th scope="col">Layer</th>
+                <th scope="col">Packages</th>
+                <th scope="col">Responsibility</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Foundations</th>
+                <td data-label="Packages"><code>pulse_foundation</code>, <code>pulse_geometry</code>, <code>pulse_scheduler</code>, <code>pulse_physics</code>, <code>pulse_animation</code></td>
+                <td data-label="Responsibility"><code>Duration</code>, <code>NodeId</code>, <code>ChangeNotifier</code>, rects/constraints, <code>Ticker</code>, springs, curves and tweens</td>
+              </tr>
+              <tr>
+                <th scope="row">Graphics &amp; text</th>
+                <td data-label="Packages"><code>pulse_ui</code>, <code>pulse_display_list</code>, <code>pulse_painting</code>, <code>pulse_text</code>, <code>pulse_compositor</code>, <code>pulse_rasterizer</code></td>
+                <td data-label="Responsibility"><code>Path</code>, <code>BlendMode</code>, filters, PNG/BMP/PPM images, <code>Canvas</code>, borders/shadows, text layout, layer tree, RGBA8888 raster &amp; <code>GoldenDiff</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Rendering &amp; input</th>
+                <td data-label="Packages"><code>pulse_gestures</code>, <code>pulse_rendering</code>, <code>pulse_semantics</code>, <code>pulse_services</code></td>
+                <td data-label="Responsibility">Hit testing, gesture arena, <code>RenderBox</code> layout/paint, semantics diffing, codecs, platform channels, clipboard, haptics, assets</td>
+              </tr>
+              <tr>
+                <th scope="row">Widgets &amp; kits</th>
+                <td data-label="Packages"><code>pulse_widgets</code>, <code>pulse_navigation</code>, <code>pulse_scrolling</code>, <code>pulse_text_input</code>, <code>pulse_material</code>, <code>pulse_cupertino</code>, <code>pulse_localizations</code></td>
+                <td data-label="Responsibility">Elements &amp; BuildOwner, layout widgets, Navigator, virtualized ListView/GridView, TextField/IME, Material 3, Cupertino, 7 locales &amp; RTL</td>
+              </tr>
+              <tr>
+                <th scope="row">Engine &amp; web</th>
+                <td data-label="Packages"><code>pulse_engine</code>, <code>pulse_web_plugins</code>, <code>pulse_widget_previews</code></td>
+                <td data-label="Responsibility"><code>PulseEngine</code> shell, <code>PlatformDispatcher</code>, hot reload, hash/path URL strategies, multi-viewport preview snapshots</td>
+              </tr>
+              <tr>
+                <th scope="row">Verification &amp; CLI</th>
+                <td data-label="Packages"><code>pulse_test</code>, <code>pulse_driver</code>, <code>pulse_parity_tests</code>, <code>pulse_benchmarks</code>, <code>pulse_cli</code>, <code>pulse_vm_service</code></td>
+                <td data-label="Responsibility"><code>WidgetTester</code>, automation driver, Flutter differential fixtures, release microbenchmarks, CLI &amp; JSON-RPC service</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="blood-syntax">
+        <h2><small>04</small>Blood 0.0.24 rules</h2>
+        <p>Blood syntax is intentionally distinct from Rust and Dart. Pulse code follows the rules verified against <code>blood guide</code>:</p>
+        <dl>
+          <dt>No imports — full dot paths</dt>
+          <dd>Reference symbols with dots (<code>pulse_geometry.Rect</code>, <code>std.f64.sqrt</code>), never <code>::</code>. Only <code>@prelude</code> types (<code>Vec</code>, <code>Option</code>, <code>Result</code>, <code>Map</code>, <code>Set</code>, <code>Eq</code>, <code>Ord</code>, <code>Hash</code>, <code>Show</code>) are bare.</dd>
+          <dt>Mutable by default, explicit call-site modes</dt>
+          <dd>Write <code>let x = 1</code> (never <code>let mut</code>). Function parameters take read borrow (<code>x: T</code>), exclusive mutable borrow (<code>mut x: T</code>, repeated at call sites except dot receivers) or ownership (<code>move x: T</code>).</dd>
+          <dt>Enums, casts &amp; derives</dt>
+          <dd>Enum variants use a leading dot (<code>.Some(x)</code>, <code>.None</code>). Numeric conversions use methods (<code>.to_f64()</code>, <code>.to_i64()</code>), never <code>as</code>. Never derive <code>Clone</code> (<code>.clone()</code> is built-in); use <code>@derive(Copy, Eq, Ord, Hash, Show)</code>.</dd>
+          <dt>Comments, strings &amp; length</dt>
+          <dd>Comments use <code>//</code> and <code>///</code> only (no <code>/* */</code>). Omit trailing semicolons. Interpolate strings with <code>"$name"</code> or <code>"${expr}"</code> and append with <code>s.push(t)</code>. Length is always <code>.len()</code>.</dd>
+          <dt>Critical filename rule</dt>
+          <dd>Never name a library file <code>*_test.blood</code> or <code>*_tests.blood</code> (use <code>hit_testing.blood</code>, not <code>hit_test.blood</code>). Blood places <code>*_test(s).blood</code> files into a test-only batch that <code>blood test</code> loads and <code>blood build</code> excludes.</dd>
+        </dl>
+      </section>
+
+      <section id="testing">
+        <h2><small>05</small>Testing &amp; parity</h2>
+        <p>Every package ships behavioral unit tests in sibling <code>*_tests.blood</code> files, runnable individually or across the entire workspace:</p>
+        <pre>blood test                                    # all 1,164 tests
+blood test packages/pulse_widgets --show-output
+blood test packages/pulse_parity_tests -k spring</pre>
+
+        <h3>Pinned Flutter reference fixtures</h3>
+        <p><code>reference/traces/generate_traces.sh --verify</code> runs the pinned Flutter checkout at <code>6655482ec06e547f90abf8ae7590466f4415978d</code> to regenerate all 9 JSON fixtures and asserts a byte-for-byte match against committed goldens. <code>pulse_parity_tests</code> then checks Blood output against those fixtures:</p>
+        <ul>
+          <li><b>Discrete fields</b> (gesture event order, hit targets, route stacks, frame counts, semantics labels): exact match.</li>
+          <li><b>Flex layout, semantics rects, scroll metrics, curves</b>: tolerance <code>1e-9</code>.</li>
+          <li><b>Physics springs</b>: tolerance <code>1e-6</code> (accounts for libm <code>sqrt</code>/<code>exp</code> rounding differences up to <code>2.38e-7</code> on overdamped springs).</li>
+        </ul>
+      </section>
+
+      <nav class="pager" aria-label="Pagination">
+        <a href="cli.html">
+          <small>Previous page</small>
+          <strong>← CLI &amp; release workflow</strong>
+        </a>
+        <a class="next" href="api.html">
+          <small>Next page</small>
+          <strong>API mapping &amp; deviations →</strong>
+        </a>
+      </nav>
+    </article>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>pulse v0.1.0-bootstrap · BSD-3-Clause · Blood 0.0.24</span>
+    <a href="#top">Back to top ↑</a>
+  </div>
+</footer>
+
+<script src="docs.js" defer></script>
+</body>
+</html>
