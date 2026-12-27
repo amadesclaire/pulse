@@ -17,7 +17,7 @@
 | `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005 | implemented (subset verified: `EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer`; decorations/images pending) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001 (BoxConstraints) / Wave 3 | implemented (subset verified: `BoxConstraints`; RenderBox tree pending) | [T-001.md](evidence/T-001.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | missing (scaffolded) | — |
-| `services` | 53 / 43 | `packages/pulse_services` | TBD | missing | — |
+| `services` | 53 / 43 | `packages/pulse_services` | T-013 | missing (scaffolded) | — |
 | `widgets` | 186 / 387 | `packages/pulse_widgets` | TBD (Wave 2) | missing | — |
 | `material` | 198 / 195 | `packages/pulse_material` | TBD | missing | — |
 | `cupertino` | 52 / 55 | `packages/pulse_cupertino` | TBD | missing | — |

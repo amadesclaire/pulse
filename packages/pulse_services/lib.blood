@@ -1,0 +1,12 @@
+namespace pulse_services
+
+/// Placeholder marker replaced by T-013 (BinaryMessenger, StandardMessageCodec, MethodChannel, KeyEvent, TextEditingValue).
+pub fn package_ready() -> bool {
+    let _z = pulse_foundation.DURATION_ZERO
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_services baseline smoke" {
+    assert package_ready()
+}
