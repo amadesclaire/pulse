@@ -1,0 +1,10 @@
+namespace pulse_cupertino
+
+/// Placeholder marker replaced by Wave 4 (CupertinoThemeData, CupertinoColors, CupertinoPageScaffold, CupertinoNavigationBar, CupertinoButton, CupertinoSwitch).
+pub fn package_ready() -> bool {
+    pulse_widgets.package_ready()
+}
+
+test "pulse_cupertino baseline smoke" {
+    assert package_ready()
+}

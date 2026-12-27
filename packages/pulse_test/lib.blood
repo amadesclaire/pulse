@@ -1,0 +1,10 @@
+namespace pulse_test
+
+/// Placeholder marker replaced by T-017 (WidgetTester, Finder, tap/drag/enter_text, pump/pump_and_settle).
+pub fn package_ready() -> bool {
+    pulse_widgets.package_ready()
+}
+
+test "pulse_test baseline smoke" {
+    assert package_ready()
+}

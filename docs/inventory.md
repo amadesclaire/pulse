@@ -15,20 +15,20 @@
 | `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | verified (`Curve`/`Curves`, `Double`/`Int`/`Step`/`Offset`/`Size`/`Rect`/`Color`/`Alignment`/`EdgeInsets`/`Curve` tweens, `AnimationStatus`, `Ticker`-driven `AnimationController`) | [T-012.md](evidence/T-012.md) |
 | `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006 | verified (`PointerEvent`, `HitTestResult`, `GestureArenaManager`, `TapGestureRecognizer`, `GestureBinding`; drag/scale/long-press pending) | [T-006.md](evidence/T-006.md) |
 | `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005 | implemented (subset verified: `EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer`; decorations/images pending) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
-| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | implemented (subset verified: `BoxConstraints`; RenderBox tree queued in T-008) | [T-001.md](evidence/T-001.md) |
+| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | verified (`BoxConstraints`, `PipelineOwner`, `RenderView`, `PositionedBox`, `ConstrainedBox`, `Padding`, `Flex`, `Paragraph`, `DecoratedBox`, `PointerListener`, `SemanticsAnnotations`, hit test, paint, semantics flush; slivers/scrolling pending) | [T-001.md](evidence/T-001.md), [T-008.md](evidence/T-008.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
-| `services` | 53 / 43 | `packages/pulse_services` | T-013 | in progress | — |
-| `widgets` | 186 / 387 | `packages/pulse_widgets` | T-009 | scaffolded (depends on T-008) | — |
-| `material` | 198 / 195 | `packages/pulse_material` | TBD | missing | — |
-| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | TBD | missing | — |
+| `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
+| `widgets` | 186 / 387 | `packages/pulse_widgets` | T-009 | queued (unblocked by T-008) | — |
+| `material` | 198 / 195 | `packages/pulse_material` | Wave 4 | scaffolded (depends on T-009) | — |
+| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | Wave 4 | scaffolded (depends on T-009) | — |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
 
 ## 2. Other Upstream Dart Packages (`packages/*`)
 
 | Upstream Package | Upstream Files (lib / test) | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
-| `flutter_test` | 40 / 51 | `packages/pulse_test` | TBD (Wave 2) | missing | — |
-| `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | TBD | missing | — |
+| `flutter_test` | 40 / 51 | `packages/pulse_test` | T-017 | scaffolded (depends on T-009) | — |
+| `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | T-016 | scaffolded | — |
 | `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | scaffolded | — |
 | `flutter_driver` | 42 / 13 | `packages/pulse_driver` | TBD | missing | — |
 | `integration_test` | 12 / 7 | `packages/pulse_integration_test` | TBD | missing | — |

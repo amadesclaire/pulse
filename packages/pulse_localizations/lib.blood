@@ -1,0 +1,11 @@
+namespace pulse_localizations
+
+/// Placeholder marker replaced by T-016 (Locale, TextDirection resolution, WidgetsLocalizations, MaterialLocalizations).
+pub fn package_ready() -> bool {
+    let _d = pulse_display_list.TextDirection.Ltr
+    true
+}
+
+test "pulse_localizations baseline smoke" {
+    assert package_ready()
+}

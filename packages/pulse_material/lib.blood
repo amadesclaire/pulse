@@ -1,0 +1,10 @@
+namespace pulse_material
+
+/// Placeholder marker replaced by Wave 4 (ThemeData, ColorScheme, Scaffold, AppBar, ElevatedButton, FloatingActionButton, TextButton, Card).
+pub fn package_ready() -> bool {
+    pulse_widgets.package_ready()
+}
+
+test "pulse_material baseline smoke" {
+    assert package_ready()
+}
