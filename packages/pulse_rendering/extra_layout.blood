@@ -122,8 +122,8 @@ priv fn layout_fitted_box(mut o: PipelineOwner, id: pulse_foundation.NodeId, chi
             } else {
                 c.constrain_size_and_attempt_to_preserve_aspect_ratio(cs)
             }
-            // Deviation: pulse_display_list.Canvas has no scale op, so only the
-            // translation part of the transform is applied to paint/hit testing.
+            // Child offset is the translation of `RenderFittedBox._updatePaintData`.
+            // Paint and hit testing apply `scaleX` / `scaleY` around that origin.
             let pd = fitted_box_paint_data(fit, alignment, cs, size)
             set_child_offset(mut o, ch, pd.translation)
             o.tree.nodes[ix(id)].overflow = pd.has_visual_overflow

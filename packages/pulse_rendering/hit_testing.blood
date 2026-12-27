@@ -51,8 +51,29 @@ priv fn hit_test_children(o: PipelineOwner, mut r: pulse_gestures.HitTestResult,
                 false
             }
         },
-        .PositionedBox { .. } | .Padding { .. } | .View { .. } | .FractionallySizedBox { .. } | .FittedBox { .. } => {
+        .PositionedBox { .. } | .Padding { .. } | .View { .. } | .FractionallySizedBox { .. } => {
             if n.children.is_empty() { false } else { hit_with_paint_offset(o, mut r, n.children[0], position) }
+        },
+        .FittedBox { fit, alignment, .. } => {
+            // RenderFittedBox.hitTestChildren: addWithPaintTransform(_transform).
+            if n.children.is_empty() {
+                false
+            } else {
+                let child = n.children[0]
+                let cs = o.tree.nodes[ix(child)].size
+                if n.size.is_empty() || cs.is_empty() {
+                    false
+                } else {
+                    let pd = fitted_box_paint_data(fit, alignment, cs, n.size)
+                    if pd.scale_x == 0.0 || pd.scale_y == 0.0 {
+                        false
+                    } else {
+                        let off = o.tree.nodes[ix(child)].parent_data.offset
+                        let local = pulse_geometry.Offset.new((position.dx - off.dx) / pd.scale_x, (position.dy - off.dy) / pd.scale_y)
+                        hit_test_node(o, mut r, child, local)
+                    }
+                }
+            }
         },
         // RenderProxyBox: the child shares the parent's origin; no offset is pushed.
         .ClipRect | .Opacity { .. } | .Translate { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } | .AspectRatio { .. } => {

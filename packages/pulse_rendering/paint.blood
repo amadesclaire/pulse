@@ -12,6 +12,7 @@ namespace pulse_rendering
 //       / _paintUniformBorderWithRadius
 //   packages/flutter/lib/src/rendering/paragraph.dart  RenderParagraph.paint (clip when
 //       _needsClipping), text_painter.dart _computePaintOffsetFraction
+//   packages/flutter/lib/src/rendering/proxy_box.dart  RenderFittedBox.paint / _updatePaintData
 //
 // Deviations:
 //   * Flutter passes an accumulated `offset` to each paint method; Pulse records
@@ -26,6 +27,10 @@ namespace pulse_rendering
 //   * Paragraphs record one DrawText at the widest visible line's text-align offset
 //     (exact for single-line text; Pulse DrawText carries no per-line layout).
 //   * Text direction is LTR (TextAlign.start/justify -> left, end -> right).
+//   * `pulse_display_list.Canvas` has no scale op. FittedBox scale is applied by mapping
+//     local geometry into the current paint space (rects, clips, text metrics). Uniform
+//     BoxFit scales match Flutter; non-uniform BoxFit.fill scales x/y independently and
+//     uses min(|sx|,|sy|) for stroke width.
 
 /// `TextPainter._computePaintOffsetFraction` for TextDirection.ltr.
 priv fn paint_offset_fraction(a: pulse_display_list.TextAlign) -> f64 {
@@ -46,10 +51,26 @@ priv fn usable_radius(r: Option<pulse_geometry.Radius>) -> Option<pulse_geometry
     }
 }
 
+/// Map a local rect through the current FittedBox paint scale.
+priv fn scaled_rect(r: pulse_geometry.Rect, sx: f64, sy: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy)
+}
+
+priv fn scaled_radius(r: pulse_geometry.Radius, sx: f64, sy: f64) -> pulse_geometry.Radius {
+    pulse_geometry.Radius { x: r.x * sx, y: r.y * sy }
+}
+
+priv fn stroke_scale(sx: f64, sy: f64) -> f64 {
+    if sx == sy { sx } else { std.f64.min(std.f64.abs(sx), std.f64.abs(sy)) }
+}
+
 /// `_BoxDecorationPainter.paint` for the supported BoxDecoration subset.
-priv fn paint_decoration(mut canvas: pulse_display_list.Canvas, size: pulse_geometry.Size, d: BoxDecoration) {
-    let rect = pulse_geometry.OFFSET_ZERO.and_size(size)
-    let radius = usable_radius(d.border_radius)
+priv fn paint_decoration(mut canvas: pulse_display_list.Canvas, size: pulse_geometry.Size, d: BoxDecoration, sx: f64, sy: f64) {
+    let rect = scaled_rect(pulse_geometry.OFFSET_ZERO.and_size(size), sx, sy)
+    let radius: Option<pulse_geometry.Radius> = match usable_radius(d.border_radius) {
+        .Some(rad) => usable_radius(.Some(scaled_radius(rad, sx, sy))),
+        .None => .None,
+    }
     if d.color is .Some(color) {
         // _adjustedRectOnOutlinedBorder: an opaque solid border shrinks the background by
         // strokeInset / 2 (strokeInset = width for BorderSide.strokeAlignInside).
@@ -57,7 +78,7 @@ priv fn paint_decoration(mut canvas: pulse_display_list.Canvas, size: pulse_geom
             .Some(bc) => if bc.alpha() == 255 { d.border_width / 2.0 } else { 0.0 },
             .None => 0.0,
         }
-        let adjusted = pulse_geometry.Rect.from_ltrb(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        let adjusted = pulse_geometry.Rect.from_ltrb(rect.left + inset * sx, rect.top + inset * sy, rect.right - inset * sx, rect.bottom - inset * sy)
         let fill = pulse_display_list.Paint.fill(color)
         match radius {
             .Some(rad) => canvas.draw_rrect(pulse_geometry.RRect.from_rect_and_radius(adjusted, rad), fill),
@@ -65,7 +86,7 @@ priv fn paint_decoration(mut canvas: pulse_display_list.Canvas, size: pulse_geom
         }
     }
     if d.border_color is .Some(bc) {
-        let width = d.border_width
+        let width = d.border_width * stroke_scale(sx, sy)
         match radius {
             .Some(rad) => {
                 let border_rrect = pulse_geometry.RRect.from_rect_and_radius(rect, rad)
@@ -82,20 +103,33 @@ priv fn paint_decoration(mut canvas: pulse_display_list.Canvas, size: pulse_geom
 }
 
 /// `RenderParagraph.paint` for one plain-text span.
-priv fn paint_paragraph(mut canvas: pulse_display_list.Canvas, size: pulse_geometry.Size, text: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign, pl: ParagraphLayout) {
+priv fn paint_paragraph(mut canvas: pulse_display_list.Canvas, size: pulse_geometry.Size, text: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign, pl: ParagraphLayout, sx: f64, sy: f64) {
     let dx = paint_offset_fraction(text_align) * (pl.content_width - pl.longest_line)
-    let origin = pulse_geometry.Offset.new(dx, 0.0)
+    let origin = pulse_geometry.Offset.new(dx * sx, 0.0)
+    let scaled = pulse_display_list.TextStyle {
+        font_size: style.font_size * sy,
+        letter_spacing: style.letter_spacing * sx,
+        ..style
+    }
     if pl.needs_clipping {
         canvas.save()
-        canvas.clip_rect(pulse_geometry.OFFSET_ZERO.and_size(size))
-        canvas.draw_text(text, origin, style)
+        canvas.clip_rect(scaled_rect(pulse_geometry.OFFSET_ZERO.and_size(size), sx, sy))
+        canvas.draw_text(text, origin, scaled)
         canvas.restore()
     } else {
-        canvas.draw_text(text, origin, style)
+        canvas.draw_text(text, origin, scaled)
     }
 }
 
-priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: pulse_foundation.NodeId, inherited: f64) {
+priv fn paint_child(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, child: pulse_foundation.NodeId, factor: f64, sx: f64, sy: f64) {
+    let off = o.tree.nodes[ix(child)].parent_data.offset
+    let _count = canvas.save()
+    canvas.translate(off.dx * sx, off.dy * sy)
+    paint_node(o, mut canvas, child, factor, sx, sy)
+    canvas.restore()
+}
+
+priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: pulse_foundation.NodeId, inherited: f64, sx: f64, sy: f64) {
     let n = o.tree.nodes[ix(id)]
     let factor = inherited
     let clip = false
@@ -111,42 +145,44 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
     }
     if clip {
         canvas.save()
-        canvas.clip_rect(pulse_geometry.OFFSET_ZERO.and_size(n.size))
+        canvas.clip_rect(scaled_rect(pulse_geometry.OFFSET_ZERO.and_size(n.size), sx, sy))
     }
     match n.kind {
         .DecoratedBox { decoration } => {
             let d = decoration
             if d.color is .Some(c) { d.color = .Some(c.with_opacity(c.opacity() * factor)) }
             if d.border_color is .Some(c) { d.border_color = .Some(c.with_opacity(c.opacity() * factor)) }
-            paint_decoration(mut canvas, n.size, d)
+            paint_decoration(mut canvas, n.size, d, sx, sy)
         },
         .Paragraph { text, style, text_align, .. } => {
             if n.paragraph is .Some(pl) {
                 let faded = pulse_display_list.TextStyle { color: style.color.with_opacity(style.color.opacity() * factor), ..style }
-                paint_paragraph(mut canvas, n.size, text, faded, text_align, pl)
+                paint_paragraph(mut canvas, n.size, text, faded, text_align, pl, sx, sy)
             }
         },
         .Image { color, .. } => {
             let faded = color.with_opacity(color.opacity() * factor)
-            canvas.draw_rect(pulse_geometry.OFFSET_ZERO.and_size(n.size), pulse_display_list.Paint.fill(faded))
+            canvas.draw_rect(scaled_rect(pulse_geometry.OFFSET_ZERO.and_size(n.size), sx, sy), pulse_display_list.Paint.fill(faded))
         },
         _ => {},
     }
-    if n.kind is .IndexedStack { index, .. } {
+    if n.kind is .FittedBox { fit, alignment, .. } {
+        // RenderFittedBox.paint: skip empty boxes; child is scaled by _updatePaintData.
+        if !n.children.is_empty() && !n.size.is_empty() {
+            let child = n.children[0]
+            let cs = o.tree.nodes[ix(child)].size
+            if !cs.is_empty() {
+                let pd = fitted_box_paint_data(fit, alignment, cs, n.size)
+                paint_child(o, mut canvas, child, factor, sx * pd.scale_x, sy * pd.scale_y)
+            }
+        }
+    } else if n.kind is .IndexedStack { index, .. } {
         if indexed_child(o, id, index) is .Some(child) {
-            let off = o.tree.nodes[ix(child)].parent_data.offset
-            let _count = canvas.save()
-            canvas.translate(off.dx, off.dy)
-            paint_node(o, mut canvas, child, factor)
-            canvas.restore()
+            paint_child(o, mut canvas, child, factor, sx, sy)
         }
     } else {
         for child in n.children {
-            let off = o.tree.nodes[ix(child)].parent_data.offset
-            let _count = canvas.save()
-            canvas.translate(off.dx, off.dy)
-            paint_node(o, mut canvas, child, factor)
-            canvas.restore()
+            paint_child(o, mut canvas, child, factor, sx, sy)
         }
     }
     if clip { canvas.restore() }
@@ -157,7 +193,7 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
 pub fn PipelineOwner.flush_paint(mut o: PipelineOwner) -> pulse_display_list.DisplayList {
     let canvas = pulse_display_list.Canvas.new()
     if o.tree.root is .Some(r) {
-        paint_node(o, mut canvas, r, 1.0)
+        paint_node(o, mut canvas, r, 1.0, 1.0, 1.0)
     }
     for n in mut o.tree.nodes {
         n.needs_paint = false
