@@ -42,28 +42,40 @@ pub fn build_counter_tree(count: i64) -> WidgetNode {
     ))
 }
 
-/// Headless counter controller driven by WidgetsBinding + FakeClock pumps.
+/// `CounterAppState._increment`: `setState(() => _count++)`.
+pub fn counter_increment(count: i64) -> i64 {
+    count + 1
+}
+
+/// `CounterApp` StatefulWidget: initial State 0, build = `build_counter_tree`.
+pub fn counter_widget_spec() -> StatefulWidgetSpec {
+    StatefulWidgetSpec { initial_state: 0, build: build_counter_tree }
+}
+
+/// Headless counter app driven by WidgetsBinding + FakeClock pumps. The count
+/// lives in the binding's State table; taps reach `counter_increment` only via the
+/// framework's GestureDetector.onTap dispatch.
 pub struct CounterApp {
     pub binding: WidgetsBinding
-    priv count_value: i64 = 0
-    priv host_element: pulse_foundation.NodeId = pulse_foundation.NODE_ID_NONE
 }
 
 pub fn CounterApp.new() -> CounterApp {
     CounterApp { binding: WidgetsBinding.new() }
 }
 
+/// Current count from the mounted State (`0` before attach).
 pub fn CounterApp.count(app: CounterApp) -> i64 {
-    app.count_value
+    app.binding.state(COUNTER_STATE_ID).unwrap_or(0)
 }
 
+/// `runApp(CounterApp())`.
 pub fn CounterApp.attach(mut app: CounterApp) fails { pulse_foundation.FoundationError } {
-    app.binding.set_host_count(COUNTER_STATE_ID, 0)
-    app.binding.set_host_tree(COUNTER_STATE_ID, build_counter_tree(0))
+    app.binding.register_stateful_widget(counter_host_tag(), counter_widget_spec())
+    app.binding.register_tap_handler(COUNTER_ACTION_ID, TapHandler {
+        state_id: COUNTER_STATE_ID,
+        on_tap: counter_increment,
+    })
     app.binding.attach_root(stateful_host(COUNTER_STATE_ID, counter_host_tag()))?
-    if app.binding.find_by_tag(widget_tag_stateful_host()) is .Some(id) {
-        app.host_element = id
-    }
 }
 
 pub fn CounterApp.pump_frame(mut app: CounterApp, dt: pulse_foundation.Duration) -> FrameOutput fails { pulse_foundation.FoundationError } {
@@ -82,17 +94,13 @@ pub fn CounterApp.last_semantics(app: CounterApp) -> pulse_semantics.SemanticsUp
     app.binding.last_semantics()
 }
 
-/// Increment like `State.setState`: update the host tree and schedule a frame.
-pub fn CounterApp.increment(mut app: CounterApp) {
-    app.count_value = app.count_value + 1
-    app.binding.set_host_count(COUNTER_STATE_ID, app.count_value)
-    app.binding.set_host_tree(COUNTER_STATE_ID, build_counter_tree(app.count_value))
-    if !app.host_element.is_none() {
-        app.binding.mark_state_dirty(app.host_element)
-    }
+/// Programmatic `setState(() => _count++)`; schedules a frame, does not paint.
+pub fn CounterApp.increment(mut app: CounterApp) fails { pulse_foundation.FoundationError } {
+    app.binding.set_state(COUNTER_STATE_ID, counter_increment)?
 }
 
-/// Pointer down + up at `pos`. OnTap for the increment action runs setState.
+/// Pointer down + up at `pos` through hit testing and the gesture arena. Any
+/// state change comes from the framework invoking the registered onTap handler.
 pub fn CounterApp.tap(mut app: CounterApp, pos: pulse_geometry.Offset) -> Vec<ActionTap> {
     let down = app.binding.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
     let up = app.binding.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
@@ -101,9 +109,6 @@ pub fn CounterApp.tap(mut app: CounterApp, pos: pulse_geometry.Offset) -> Vec<Ac
         all.push(e.clone())
     }
     for e in up {
-        if e.kind == .Tap && e.action_id == COUNTER_ACTION_ID {
-            app.increment()
-        }
         all.push(e.clone())
     }
     all

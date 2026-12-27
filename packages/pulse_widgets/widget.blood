@@ -72,8 +72,19 @@ pub fn widget_tag_stateful_host() -> u64 { 13 }
 pub fn widget_tag_view() -> u64 { 0 }
 
 /// `Widget.canUpdate`: same runtime kind and same key.
+/// `Widget.canUpdate`: same runtimeType and same key. A StatefulHost's `tag`
+/// names its StatefulWidget class, so hosts with different tags are different
+/// runtimeTypes.
 pub fn can_update(old_widget: WidgetNode, new_widget: WidgetNode) -> bool {
-    old_widget.kind.tag() == new_widget.kind.tag() && old_widget.key == new_widget.key
+    if old_widget.kind.tag() != new_widget.kind.tag() || old_widget.key != new_widget.key {
+        return false
+    }
+    if old_widget.kind is .StatefulHost { tag: old_tag, .. } {
+        if new_widget.kind is .StatefulHost { tag: new_tag, .. } {
+            return old_tag == new_tag
+        }
+    }
+    true
 }
 
 pub fn WidgetNode.new(move kind: WidgetKind) -> WidgetNode {

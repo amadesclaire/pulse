@@ -21,7 +21,10 @@ namespace pulse_widgets
 //   State.setState                    -> mark_state_dirty (schedules a frame)
 //   WidgetsBinding.drawFrame          -> pump_frame / handle_draw_frame
 //   GestureDetector callbacks         -> ActionTap { action_id, kind }
-//   StatefulWidget / State            -> StatefulHost + host tree/count tables
+//   StatefulWidget / State            -> StatefulHost + StatefulWidgetSpec { initial_state, build: fn }
+//                                       + State table on WidgetsBinding
+//   setState(fn)                      -> WidgetsBinding.set_state(state_id, fn(i64) -> i64)
+//   GestureDetector.onTap callback    -> register_tap_handler(action_id, TapHandler)
 //
 // Deviations are listed in docs/evidence/T-009.md.
 

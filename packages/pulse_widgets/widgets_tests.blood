@@ -190,7 +190,7 @@ test "setState: mark_state_dirty schedules a frame and does not paint synchronou
     assert first.frame_number == 1
     assert has_text(first.display_list, "0")
     assert !app.has_scheduled_frame()
-    app.increment()
+    app.increment()?
     assert app.has_scheduled_frame()
     // Display list from the previous frame is unchanged until the next pump.
     assert has_text(app.last_display_list(), "0")
@@ -345,4 +345,219 @@ priv fn column_min(children: [WidgetNode]) -> WidgetNode {
         list.push(c.clone())
     }
     column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Center, move list)
+}
+
+// ---------------------------------------------------------------------------
+// Review r1 regressions (StatefulHost build, component re-attach, shared action
+// ids, framework-dispatched onTap)
+// ---------------------------------------------------------------------------
+
+priv fn toggle_build(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("a")
+    }
+    center(text("b"))
+}
+
+priv fn add_one(x: i64) -> i64 {
+    x + 1
+}
+
+priv fn listed_host_build(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("h0")
+    }
+    padding(pulse_geometry.EdgeInsets.all(2.0), text("h1"))
+}
+
+priv fn render_child_count(b: WidgetsBinding, element_id: pulse_foundation.NodeId) -> u64 {
+    let el = b.element(element_id).unwrap_or(Element {})
+    let .Some(rid) = el.render_object_id else {
+        return 0
+    }
+    b.render_children(rid).len()
+}
+
+test "StatefulHost: setState rebuild whose root widget changes kind re-attaches the new RenderObject" {
+    // Review r1 finding 1: the second frame drew 0 ops.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(stateful_host(5, 99))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    let host = b.host_element_for_state(5).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.find_by_tag(widget_tag_stateful_host()) == .Some(host)
+    b.set_state(5, add_one)?
+    assert b.state(5) == .Some(1)
+    // Still the old picture until a frame runs.
+    assert texts(b.last_display_list()) == str_list(["a"])
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["b"])
+    // The View's RenderObject has exactly the new subtree as its child.
+    let view = b.root_element_id().unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert render_child_count(b, view) == 1
+}
+
+test "Container: child kind change re-attaches under the nearest RenderObject ancestor" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(container_with_child(text("a"))))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    b.attach_root(center(container_with_child(center(text("b")))))?
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["b"])
+    let c = b.find_by_tag(widget_tag_center()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert render_child_count(b, c) == 1
+}
+
+test "Column: entries that change kind, including a StatefulHost entry, keep render children in order" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(42, StatefulWidgetSpec { initial_state: 0, build: listed_host_build })
+    b.attach_root(column_min([text("x"), stateful_host(8, 42), text("y")]))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["x", "h0", "y"])
+    let col = b.find_by_tag(widget_tag_column()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert render_child_count(b, col) == 3
+    // Host root kind changes (Text -> Padding) inside a multi-child parent.
+    b.set_state(8, add_one)?
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["x", "h1", "y"])
+    assert render_child_count(b, col) == 3
+    // Unkeyed single-child entries change kind (Text -> Center(Text)).
+    b.attach_root(column_min([center(text("x2")), stateful_host(8, 42), text("y")]))?
+    let third = b.pump_frame(dt())?
+    assert texts(third.display_list) == str_list(["x2", "h1", "y"])
+    assert render_child_count(b, col) == 3
+}
+
+priv fn two_detectors(include_bottom: bool) -> WidgetNode {
+    let kids = Vec.new<WidgetNode>()
+    kids.push(with_key(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), text("top"))), key_str("top")))
+    if include_bottom {
+        kids.push(with_key(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), text("bottom"))), key_str("bottom")))
+    }
+    column(pulse_rendering.MainAxisSize.Max, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Start, move kids)
+}
+
+test "GestureDetector: two detectors sharing an action_id both stay live; unmounting one keeps the other" {
+    // Review r1 finding 2: the top detector produced 0 events.
+    let b = WidgetsBinding.new()
+    b.attach_root(two_detectors(true))?
+    let _ = b.pump_frame(dt())?
+    assert b.live_recognizer_count(3) == 2
+    let top = down_up(mut b, pulse_geometry.Offset.new(50.0, 20.0))
+    assert tap_kinds(top) == tap_kind_list([.Down, .Up, .Tap])
+    let bottom = down_up(mut b, pulse_geometry.Offset.new(50.0, 60.0))
+    assert tap_kinds(bottom) == tap_kind_list([.Down, .Up, .Tap])
+    // The two taps came from different recognizers.
+    assert top[2].event != bottom[2].event
+    b.attach_root(two_detectors(false))?
+    let _ = b.pump_frame(dt())?
+    assert b.live_recognizer_count(3) == 1
+    let top_again = down_up(mut b, pulse_geometry.Offset.new(50.0, 20.0))
+    assert tap_kinds(top_again) == tap_kind_list([.Down, .Up, .Tap])
+    let gone = down_up(mut b, pulse_geometry.Offset.new(50.0, 60.0))
+    assert gone.is_empty()
+}
+
+test "StatefulHost: no registered StatefulWidgetSpec fails NotFound and draws nothing" {
+    // Review r1 finding 3: an unregistered host used to fall back to the counter UI.
+    let b = WidgetsBinding.new()
+    let outcome: u64 = try {
+        b.attach_root(stateful_host(9, 77))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert !has_text(b.last_display_list(), "Increment")
+}
+
+test "StatefulHost: unmount disposes the State; setState afterwards fails Disposed" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(center(stateful_host(5, 99)))?
+    let _ = b.pump_frame(dt())?
+    b.set_state(5, add_one)?
+    assert b.state(5) == .Some(1)
+    b.attach_root(center(text("other")))?
+    assert b.state(5).is_none()
+    assert b.host_element_for_state(5).is_none()
+    let outcome: u64 = try {
+        b.set_state(5, add_one)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.Disposed => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.NotFound => 4,
+    }
+    assert outcome == 1
+    // Remounting creates a fresh State from initial_state (createState again).
+    b.attach_root(center(stateful_host(5, 99)))?
+    assert b.state(5) == .Some(0)
+}
+
+test "onTap: the framework invokes the registered handler; unhandled action ids change no state" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.register_tap_handler(3, TapHandler { state_id: 5, on_tap: add_one })
+    let kids = Vec.new<WidgetNode>()
+    kids.push(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), stateful_host(5, 99))))
+    kids.push(gesture_detector(4, sized_box(.Some(100.0), .Some(40.0), text("no handler"))))
+    b.attach_root(column(pulse_rendering.MainAxisSize.Max, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Start, move kids))?
+    let _ = b.pump_frame(dt())?
+    // Down alone does not fire onTap.
+    let _ = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pulse_geometry.Offset.new(50.0, 20.0)))
+    assert b.state(5) == .Some(0)
+    assert !b.has_scheduled_frame()
+    let _ = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pulse_geometry.Offset.new(50.0, 20.0)))
+    assert b.state(5) == .Some(1)
+    assert b.has_scheduled_frame()
+    let f = b.pump_frame(dt())?
+    assert has_text(f.display_list, "b")
+    // Tapping the detector with no handler reports the tap but does not setState.
+    let other = down_up(mut b, pulse_geometry.Offset.new(50.0, 60.0))
+    assert tap_kinds(other) == tap_kind_list([.Down, .Up, .Tap])
+    assert other[2].action_id == 4
+    assert b.state(5) == .Some(1)
+    assert !b.has_scheduled_frame()
+}
+
+priv fn str_list(xs: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for x in xs {
+        out.push(x.clone())
+    }
+    out
+}
+
+priv fn container_with_child(move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Container {
+        padding: .None,
+        width: .None,
+        height: .None,
+        decoration: .None,
+        alignment: .None,
+        child: .Some(move child),
+    })
+}
+
+test "onTap: a handler whose State is not mounted is reported, not applied" {
+    let b = WidgetsBinding.new()
+    b.register_tap_handler(3, TapHandler { state_id: 404, on_tap: add_one })
+    b.attach_root(center(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), text("t")))))?
+    let _ = b.pump_frame(dt())?
+    let events = down_up(mut b, pulse_geometry.Offset.new(400.0, 300.0))
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    let errors = b.take_callback_errors()
+    assert errors.len() == 1
+    assert errors[0] == pulse_foundation.FoundationError.Disposed
+    assert b.state(404).is_none()
+    assert !b.has_scheduled_frame()
+    assert b.take_callback_errors().is_empty()
 }

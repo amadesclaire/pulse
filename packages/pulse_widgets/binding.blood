@@ -40,6 +40,23 @@ pub struct ActionTap {
     pub event: pulse_gestures.TapEvent
 }
 
+/// A StatefulWidget "class" (`StatefulWidget.createState` + `State.build`).
+/// Blood has no `dyn` or capturing closures, so the State is a typed `i64` held in
+/// the binding's State table and `build` is a non-capturing function pointer.
+@derive(Copy)
+pub struct StatefulWidgetSpec {
+    pub initial_state: i64
+    pub build: fn(i64) -> WidgetNode
+}
+
+/// `GestureDetector.onTap` handler: `setState(() => state = on_tap(state))` on the
+/// State identified by `state_id`. Keyed by GestureDetector `action_id`.
+@derive(Copy)
+pub struct TapHandler {
+    pub state_id: u64
+    pub on_tap: fn(i64) -> i64
+}
+
 /// Combined widgets/rendering/gestures/scheduler binding.
 pub struct WidgetsBinding {
     pub viewport_size: pulse_geometry.Size = pulse_geometry.Size.new(800.0, 600.0)
@@ -56,11 +73,13 @@ pub struct WidgetsBinding {
     priv widgets: Map<pulse_foundation.NodeId, WidgetNode>
     priv root_element: Option<pulse_foundation.NodeId>
     priv user_root: Option<pulse_foundation.NodeId>
-    priv host_trees: Map<u64, WidgetNode>
-    priv host_counts: Map<u64, i64>
+    priv stateful_specs: Map<u64, StatefulWidgetSpec>
+    priv states: Map<u64, i64>
+    priv host_of_state: Map<u64, pulse_foundation.NodeId>
+    priv tap_handlers: Map<u64, TapHandler>
+    priv callback_errors: Vec<pulse_foundation.FoundationError>
     priv recognizer_of_element: Map<pulse_foundation.NodeId, pulse_foundation.NodeId>
     priv action_of_recognizer: Map<pulse_foundation.NodeId, u64>
-    priv live_actions: Map<u64, pulse_foundation.NodeId>
     priv last_output: FrameOutput
     priv frame_number: u64 = 0
 }
@@ -92,11 +111,13 @@ pub fn WidgetsBinding.new() -> WidgetsBinding {
         widgets: Map.new<pulse_foundation.NodeId, WidgetNode>(),
         root_element: .None,
         user_root: .None,
-        host_trees: Map.new<u64, WidgetNode>(),
-        host_counts: Map.new<u64, i64>(),
+        stateful_specs: Map.new<u64, StatefulWidgetSpec>(),
+        states: Map.new<u64, i64>(),
+        host_of_state: Map.new<u64, pulse_foundation.NodeId>(),
+        tap_handlers: Map.new<u64, TapHandler>(),
+        callback_errors: Vec.new<pulse_foundation.FoundationError>(),
         recognizer_of_element: Map.new<pulse_foundation.NodeId, pulse_foundation.NodeId>(),
         action_of_recognizer: Map.new<pulse_foundation.NodeId, u64>(),
-        live_actions: Map.new<u64, pulse_foundation.NodeId>(),
         last_output: FrameOutput {
             display_list: empty_display_list(),
             semantics_update: empty_semantics(),
@@ -129,20 +150,58 @@ pub fn WidgetsBinding.pipeline_contains(b: WidgetsBinding, id: pulse_foundation.
     b.pipeline.contains(id)
 }
 
+/// Number of mounted GestureDetector recognizers currently bound to `action_id`.
+pub fn WidgetsBinding.live_recognizer_count(b: WidgetsBinding, action_id: u64) -> u64 {
+    let n: u64 = 0
+    for rid in b.action_of_recognizer.keys_view() {
+        if b.action_of_recognizer.lookup(rid) is .Some(a) && a == action_id {
+            n = n + 1
+        }
+    }
+    n
+}
+
 pub fn WidgetsBinding.recognizer_live(b: WidgetsBinding, action_id: u64) -> bool {
-    b.live_actions.contains(action_id)
+    b.live_recognizer_count(action_id) > 0
 }
 
-pub fn WidgetsBinding.set_host_tree(mut b: WidgetsBinding, state_id: u64, move tree: WidgetNode) {
-    b.host_trees.insert(state_id, move tree)
+/// Register the builder for `StatefulHost { tag }` widgets.
+pub fn WidgetsBinding.register_stateful_widget(mut b: WidgetsBinding, tag: u64, move spec: StatefulWidgetSpec) {
+    b.stateful_specs.insert(tag, move spec)
 }
 
-pub fn WidgetsBinding.set_host_count(mut b: WidgetsBinding, state_id: u64, count: i64) {
-    b.host_counts.insert(state_id, count)
+/// Register the `onTap` handler for GestureDetectors with `action_id`.
+pub fn WidgetsBinding.register_tap_handler(mut b: WidgetsBinding, action_id: u64, move handler: TapHandler) {
+    b.tap_handlers.insert(action_id, move handler)
 }
 
-pub fn WidgetsBinding.host_count(b: WidgetsBinding, state_id: u64) -> Option<i64> {
-    b.host_counts.lookup(state_id)
+/// Current State value, if a host for `state_id` is mounted.
+pub fn WidgetsBinding.state(b: WidgetsBinding, state_id: u64) -> Option<i64> {
+    b.states.lookup(state_id)
+}
+
+/// StatefulElement that owns `state_id`, if mounted.
+pub fn WidgetsBinding.host_element_for_state(b: WidgetsBinding, state_id: u64) -> Option<pulse_foundation.NodeId> {
+    b.host_of_state.lookup(state_id)
+}
+
+/// `State.setState(fn)`: apply `update` to the State, mark its element dirty and
+/// schedule a frame. Fails `Disposed` when no mounted host owns `state_id`
+/// (Flutter: "setState() called after dispose()").
+pub fn WidgetsBinding.set_state(mut b: WidgetsBinding, state_id: u64, update: fn(i64) -> i64) fails { pulse_foundation.FoundationError } {
+    let .Some(current) = b.states.lookup(state_id) else {
+        fail pulse_foundation.FoundationError.Disposed
+    }
+    let .Some(element_id) = b.host_of_state.lookup(state_id) else {
+        fail pulse_foundation.FoundationError.Disposed
+    }
+    b.states.insert(state_id, update(current))
+    b.mark_state_dirty(element_id)
+}
+
+/// Child RenderObject ids of `render_id` in the PipelineOwner (inspection/tests).
+pub fn WidgetsBinding.render_children(b: WidgetsBinding, render_id: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    b.pipeline.children(render_id)
 }
 
 /// Root View element, if attached.
@@ -310,13 +369,43 @@ pub fn WidgetsBinding.handle_pointer_event(mut b: WidgetsBinding, event: pulse_g
     let out = Vec.new<ActionTap>()
     for tap in taps {
         let target = tap_target(tap)
+        // Each GestureDetector element owns its own recognizer; a recognizer is
+        // live exactly while its element is mounted (unmount drops the entry).
         if b.action_of_recognizer.lookup(target) is .Some(action_id) {
-            if b.live_actions.lookup(action_id) is .Some(live) && live == target {
-                out.push(ActionTap { action_id, kind: tap_kind(tap), event: tap })
+            let kind = tap_kind(tap)
+            out.push(ActionTap { action_id, kind, event: tap })
+            if kind == .Tap {
+                invoke_tap_handler(mut b, action_id)
             }
         }
     }
     out
+}
+
+/// GestureDetector.onTap -> registered handler -> setState. Like Flutter's
+/// gesture callback guard (`FlutterError.reportError`), a failing handler (for
+/// example setState on a disposed State) is recorded and dispatch continues.
+priv fn invoke_tap_handler(mut b: WidgetsBinding, action_id: u64) {
+    let .Some(handler) = b.tap_handlers.lookup(action_id) else {
+        return
+    }
+    let err: Option<pulse_foundation.FoundationError> = try {
+        b.set_state(handler.state_id, handler.on_tap)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+    }
+    if err is .Some(e) {
+        b.callback_errors.push(e)
+    }
+}
+
+/// Drain errors reported by gesture callbacks (FlutterError.reportError analog).
+pub fn WidgetsBinding.take_callback_errors(mut b: WidgetsBinding) -> Vec<pulse_foundation.FoundationError> {
+    std.mem.take(mut b.callback_errors)
 }
 
 priv fn tap_target(tap: pulse_gestures.TapEvent) -> pulse_foundation.NodeId {
@@ -416,11 +505,13 @@ priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails 
             let built = expand_container(move widget)
             let child_id = inflate(mut b, .Some(id), move built, 0)?
             set_children_ids(mut b, id, move one_id(child_id))
+            attach_render_to_ancestor(mut b, id)?
         },
         .StatefulHost { state_id, tag } => {
-            let built = host_build(b, state_id, tag)
+            let built = host_build(mut b, id, state_id, tag)?
             let child_id = inflate(mut b, .Some(id), move built, 0)?
             set_children_ids(mut b, id, move one_id(child_id))
+            attach_render_to_ancestor(mut b, id)?
         },
     }
     let after = b.elements.lookup(id).unwrap_or(Element {})
@@ -432,21 +523,35 @@ priv fn mount_gesture(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action
     b.gestures.register_tap(pulse_gestures.TapGestureRecognizer.new(recognizer_id))
     b.recognizer_of_element.insert(id, recognizer_id)
     b.action_of_recognizer.insert(recognizer_id, action_id)
-    b.live_actions.insert(action_id, recognizer_id)
 }
 
-priv fn host_build(b: WidgetsBinding, state_id: u64, tag: u64) -> WidgetNode {
-    if b.host_trees.lookup(state_id) is .Some(tree) {
-        return tree
+/// StatefulElement build: createState/initState on first build, then
+/// `State.build`. Fails `NotFound` when no StatefulWidgetSpec is registered for
+/// `tag`, and `InvalidState` when another mounted host already owns `state_id`.
+priv fn host_build(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, state_id: u64, tag: u64) -> WidgetNode fails { pulse_foundation.FoundationError } {
+    let .Some(spec) = b.stateful_specs.lookup(tag) else {
+        fail pulse_foundation.FoundationError.NotFound
     }
-    if tag == counter_host_tag() {
-        let count = b.host_counts.lookup(state_id).unwrap_or(0)
-        return build_counter_tree(count)
+    if b.host_of_state.lookup(state_id) is .Some(owner) {
+        if owner != element_id && b.elements.contains(owner) {
+            fail pulse_foundation.FoundationError.InvalidState
+        }
     }
-    if b.host_counts.lookup(state_id) is .Some(count) {
-        return build_counter_tree(count)
+    if !b.states.contains(state_id) {
+        b.states.insert(state_id, spec.initial_state)
     }
-    text("")
+    b.host_of_state.insert(state_id, element_id)
+    let state = b.states.lookup(state_id).unwrap_or(spec.initial_state)
+    let build = spec.build
+    build(state)
+}
+
+/// `State.dispose` for the State owned by `element_id`.
+priv fn dispose_host_state(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, state_id: u64) {
+    if b.host_of_state.lookup(state_id) is .Some(owner) && owner == element_id {
+        let _ = b.host_of_state.remove(state_id)
+        let _ = b.states.remove(state_id)
+    }
 }
 
 priv fn create_and_attach_render(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
@@ -661,6 +766,15 @@ priv fn update_slot(mut b: WidgetsBinding, id: pulse_foundation.NodeId, slot: u6
 }
 
 priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    if b.widgets.lookup(id) is .Some(old) {
+        if old.kind is .StatefulHost { state_id: old_state, .. } {
+            if widget.kind is .StatefulHost { state_id: new_state, .. } {
+                if old_state != new_state {
+                    dispose_host_state(mut b, id, old_state)
+                }
+            }
+        }
+    }
     b.widgets.insert(id, widget.clone())
     let el = b.elements.lookup(id).unwrap_or(Element {})
     b.elements.insert(id, Element { widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
@@ -681,38 +795,37 @@ priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move 
         },
         .Container { .. } => {
             let built = expand_container(move widget)
-            let old_child = first_child(b, id)
-            let next = update_child(mut b, id, old_child, move .Some(move built), 0)?
-            if next is .Some(cid) {
-                set_children_ids(mut b, id, move one_id(cid))
-            } else {
-                set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
-            }
+            update_component_child(mut b, id, move built)?
         },
         .StatefulHost { state_id, tag } => {
-            let built = host_build(b, state_id, tag)
-            let old_child = first_child(b, id)
-            let next = update_child(mut b, id, old_child, move .Some(move built), 0)?
-            if next is .Some(cid) {
-                set_children_ids(mut b, id, move one_id(cid))
-            } else {
-                set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
-            }
+            let built = host_build(mut b, id, state_id, tag)?
+            update_component_child(mut b, id, move built)?
         },
     }
     let after = b.elements.lookup(id).unwrap_or(Element {})
     b.elements.insert(id, Element { dirty: false, ..after })
 }
 
+/// ComponentElement.performRebuild -> updateChild for Container / StatefulHost.
+/// A component has no RenderObject of its own, so when its child is replaced the
+/// new child's RenderObject must be attached at the component's slot in the
+/// nearest RenderObject ancestor (Flutter: `RenderObjectElement.attachRenderObject`
+/// walks `_findAncestorRenderObjectElement`). The children list is updated first so
+/// the ancestor sync sees the new subtree, not the unmounted one.
+priv fn update_component_child(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move built: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let old_child = first_child(b, id)
+    let next = update_child(mut b, id, old_child, move .Some(move built), 0)?
+    if next is .Some(cid) {
+        set_children_ids(mut b, id, move one_id(cid))
+    } else {
+        set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
+    }
+    attach_render_to_ancestor(mut b, id)?
+}
+
 priv fn update_gesture_action(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action_id: u64) {
     if b.recognizer_of_element.lookup(id) is .Some(rid) {
-        if b.action_of_recognizer.lookup(rid) is .Some(old_action) {
-            if old_action != action_id {
-                let _ = b.live_actions.remove(old_action)
-            }
-        }
         b.action_of_recognizer.insert(rid, action_id)
-        b.live_actions.insert(action_id, rid)
     }
 }
 
@@ -909,11 +1022,16 @@ priv fn unmount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fail
         unmount_element(mut b, child)?
     }
     if b.recognizer_of_element.lookup(id) is .Some(rid) {
-        if b.action_of_recognizer.lookup(rid) is .Some(action_id) {
-            let _ = b.live_actions.remove(action_id)
-            let _ = b.action_of_recognizer.remove(rid)
-        }
+        // BLOCKER (see docs/evidence/T-009.md): pulse_gestures.GestureBinding has no
+        // unregister API, so the TapGestureRecognizer itself stays registered there.
+        // Dropping the mapping makes it unreachable from dispatch and hit testing.
+        let _ = b.action_of_recognizer.remove(rid)
         let _ = b.recognizer_of_element.remove(id)
+    }
+    if b.widgets.lookup(id) is .Some(w) {
+        if w.kind is .StatefulHost { state_id, .. } {
+            dispose_host_state(mut b, id, state_id)
+        }
     }
     if e.render_object_id is .Some(rid) {
         if b.pipeline.contains(rid) {
