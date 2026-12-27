@@ -39,24 +39,42 @@ pub fn parse_args(args: Vec<str>) -> CliCommand {
         return CliCommand.Help { topic: .None }
     }
     match args[0].clone() {
-        "-V" | "--version" => CliCommand.Version,
-        "-h" | "--help" => CliCommand.Help { topic: .None },
-        "version" => CliCommand.Version,
-        "help" => {
-            if args.len() >= 2 {
-                CliCommand.Help { topic: .Some(args[1].clone()) }
-            } else {
-                CliCommand.Help { topic: .None }
-            }
-        }
-        "doctor" => CliCommand.Doctor,
-        "devices" => CliCommand.Devices,
+        "-V" | "--version" => fixed_arity(args, CliCommand.Version),
+        "-h" | "--help" => fixed_arity(args, CliCommand.Help { topic: .None }),
+        "version" => fixed_arity(args, CliCommand.Version),
+        "help" => parse_help(args),
+        "doctor" => fixed_arity(args, CliCommand.Doctor),
+        "devices" => fixed_arity(args, CliCommand.Devices),
         "create" => parse_create(args),
-        "analyze" => CliCommand.Analyze,
+        "analyze" => fixed_arity(args, CliCommand.Analyze),
         "test" => CliCommand.Test { args: args.slice(1, args.len()) },
         "build" => parse_build(args),
         "run" => parse_run(args),
         other => CliCommand.Error { message: unknown_command(other) },
+    }
+}
+
+/// Returns `ok` when a fixed-arity command (which takes no arguments) was
+/// invoked with only its command word, or an `Error` naming the first
+/// unexpected trailing argument otherwise. This mirrors `flutter_tools`'
+/// per-command `argParser` rejecting unknown options/positionals (e.g.
+/// `devices --bogus` must not silently list devices).
+fn fixed_arity(args: Vec<str>, ok: CliCommand) -> CliCommand {
+    if args.len() > 1 {
+        CliCommand.Error { message: unexpected_argument(args[1].clone()) }
+    } else {
+        ok
+    }
+}
+
+/// Parses `pulse help [command]`, rejecting more than one topic.
+fn parse_help(args: Vec<str>) -> CliCommand {
+    if args.len() > 2 {
+        CliCommand.Error { message: unexpected_argument(args[2].clone()) }
+    } else if args.len() == 2 {
+        CliCommand.Help { topic: .Some(args[1].clone()) }
+    } else {
+        CliCommand.Help { topic: .None }
     }
 }
 
@@ -145,6 +163,13 @@ fn unknown_command(name: str) -> str {
     let m = "unknown command '"
     m.push(name)
     m.push("' (run `pulse --help` for usage)")
+    m
+}
+
+fn unexpected_argument(arg: str) -> str {
+    let m = "unexpected argument '"
+    m.push(arg)
+    m.push("'")
     m
 }
 

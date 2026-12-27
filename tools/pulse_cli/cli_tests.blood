@@ -107,6 +107,27 @@ test "parse_args: invalid package names are errors" {
     assert parse_args(["create", "ok", "--name", "_foo"]) is .Create { .. }
 }
 
+test "parse_args: Blood reserved words are rejected as package names" {
+    // Directory-derived keyword names (the reviewer repro: create fn/test/_).
+    assert parse_args(["create", "fn"]) is .Error { .. }
+    assert parse_args(["create", "test"]) is .Error { .. }
+    assert parse_args(["create", "_"]) is .Error { .. }
+    assert parse_args(["create", "struct"]) is .Error { .. }
+    assert parse_args(["create", "namespace"]) is .Error { .. }
+    // Explicit --name keyword.
+    assert parse_args(["create", "ok", "--name", "fn"]) is .Error { .. }
+    assert parse_args(["create", "ok", "--name", "true"]) is .Error { .. }
+    // Keyword inside a dotted name.
+    assert parse_args(["create", "ok", "--name", "com.fn"]) is .Error { .. }
+    // Contextual words (accepted as identifiers) still work.
+    assert parse_args(["create", "view"]) is .Create { .. }
+    assert parse_args(["create", "type"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "as"]) is .Create { .. }
+    // Case variants of keywords are ordinary identifiers.
+    assert parse_args(["create", "Fn"]) is .Create { .. }
+    assert parse_args(["create", "Test"]) is .Create { .. }
+}
+
 test "parse_args: invalid name error message names the offending value" {
     let c = parse_args(["create", "my-app"])
     match c {
@@ -126,6 +147,39 @@ test "parse_args: missing flag values are errors" {
 test "parse_args: extra build/run positionals are errors" {
     assert parse_args(["build", "a", "b"]) is .Error { .. }
     assert parse_args(["run", "a", "b"]) is .Error { .. }
+}
+
+test "parse_args: fixed-arity commands reject trailing arguments" {
+    // Reviewer repro: `pulse devices --bogus` must not silently list devices.
+    assert parse_args(["devices", "--bogus"]) is .Error { .. }
+    assert parse_args(["doctor", "extra"]) is .Error { .. }
+    assert parse_args(["analyze", "--bogus"]) is .Error { .. }
+    assert parse_args(["version", "x"]) is .Error { .. }
+    assert parse_args(["--version", "x"]) is .Error { .. }
+    assert parse_args(["-V", "x"]) is .Error { .. }
+    assert parse_args(["--help", "x"]) is .Error { .. }
+    assert parse_args(["-h", "x"]) is .Error { .. }
+    // `help` takes at most one topic.
+    assert parse_args(["help", "a", "b"]) is .Error { .. }
+    // Exactly the command word still parses.
+    assert parse_args(["devices"]) is .Devices
+    assert parse_args(["doctor"]) is .Doctor
+    assert parse_args(["analyze"]) is .Analyze
+    assert parse_args(["version"]) is .Version
+    assert parse_args(["--version"]) is .Version
+    assert parse_args(["--help"]) is .Help { topic: .None }
+    assert parse_args(["help", "doctor"]) is .Help { topic: .Some("doctor") }
+}
+
+test "parse_args: fixed-arity error message names the offending argument" {
+    let c = parse_args(["devices", "--bogus"])
+    match c {
+        .Error { message } => {
+            assert message.contains("--bogus")
+            assert message.contains("unexpected argument")
+        }
+        _ => assert false
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -254,6 +308,45 @@ test "valid_package_name rejects invalid names" {
     assert !valid_package_name("foo..bar")
     assert !valid_package_name(".foo")
     assert !valid_package_name("foo.")
+}
+
+test "valid_package_name rejects Blood reserved words" {
+    // Reviewer repro: create fn/test/_ must not scaffold an unbuildable project.
+    assert !valid_package_name("fn")
+    assert !valid_package_name("test")
+    assert !valid_package_name("_")
+    assert !valid_package_name("struct")
+    assert !valid_package_name("namespace")
+    assert !valid_package_name("true")
+    assert !valid_package_name("false")
+    assert !valid_package_name("com.fn")
+    // Contextual words are valid identifiers (accepted by blood check).
+    assert valid_package_name("view")
+    assert valid_package_name("type")
+    assert valid_package_name("as")
+    assert valid_package_name("in")
+    // Case variants of keywords are ordinary identifiers.
+    assert valid_package_name("Fn")
+    assert valid_package_name("Test")
+}
+
+test "is_blood_keyword covers every hard keyword and the wildcard" {
+    assert is_blood_keyword("fn")
+    assert is_blood_keyword("test")
+    assert is_blood_keyword("_")
+    assert is_blood_keyword("namespace")
+    assert is_blood_keyword("struct")
+    assert is_blood_keyword("mut")
+    assert is_blood_keyword("Self")
+    assert is_blood_keyword("true")
+    assert is_blood_keyword("false")
+    // Contextual words and ordinary identifiers are not hard keywords.
+    assert !is_blood_keyword("view")
+    assert !is_blood_keyword("as")
+    assert !is_blood_keyword("in")
+    assert !is_blood_keyword("type")
+    assert !is_blood_keyword("app")
+    assert !is_blood_keyword("my_app")
 }
 
 test "invalid_name_message and already_exists_message" {
