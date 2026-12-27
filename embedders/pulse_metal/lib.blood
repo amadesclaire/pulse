@@ -29,8 +29,7 @@ extern service MetalHost {
                 clip_l: f64, clip_t: f64, clip_r: f64, clip_b: f64,
                 clips: [f64]) -> i32 = "pulse_metal_gradient"
     fn shadow(mut pixels: [u8], width: u32, height: u32,
-              left: f64, top: f64, right: f64, bottom: f64,
-              radii: [f64], cr: u8, cg: u8, cb: u8, ca: u8, sigma: f64) -> i32 = "pulse_metal_shadow"
+              cr: u8, cg: u8, cb: u8, ca: u8, alphas: [u8]) -> i32 = "pulse_metal_shadow"
 }
 
 pub fn is_available() -> bool needs { MetalHost } {
@@ -155,14 +154,11 @@ pub fn fill_radial_gradient(mut s: pulse_rasterizer.Surface, rect: pulse_geometr
 }
 
 pub fn fill_box_shadow(mut s: pulse_rasterizer.Surface, shape: pulse_geometry.RRect, shadow: pulse_rasterizer.BoxShadow) -> i32 needs { MetalHost } fails { MetalError } {
-    let caster = shape.inflate(shadow.spread_radius).shift(shadow.offset)
-    let radii = radii_of(caster)
-    let sigma = pulse_rasterizer.convert_radius_to_sigma(shadow.blur_radius)
+    let alphas = pulse_rasterizer.box_shadow_alphas(s.width, s.height, shape, shadow)
     check(MetalHost.shadow(
         mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height,
-        caster.left, caster.top, caster.right, caster.bottom,
-        radii, shadow.color.red(), shadow.color.green(), shadow.color.blue(), shadow.color.alpha(),
-        sigma))?
+        shadow.color.red(), shadow.color.green(), shadow.color.blue(), shadow.color.alpha(),
+        alphas))?
 }
 
 @derive(Copy)

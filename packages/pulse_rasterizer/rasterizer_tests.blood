@@ -265,6 +265,20 @@ test "spread inflates a hard shadow and blur softens the edge" {
     assert soft.get_pixel(6, 6).red() < edge.red()
 }
 
+test "gradient duplicate stops use Flutter lastIndexWhere" {
+    let g = LinearGradient.linear(
+        pulse_geometry.Offset.new(0.5, 0.5),
+        pulse_geometry.Offset.new(2.5, 0.5),
+        [pulse_display_list.COLOR_RED, pulse_display_list.COLOR_GREEN, pulse_display_list.COLOR_BLUE, INK],
+        [0.0, 0.5, 0.5, 1.0],
+        TileMode.Clamp)
+    let s = Surface.new(3, 1, BG)
+    draw_linear_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 3.0, 1.0), g)
+    assert s.get_pixel(0, 0) == pulse_display_list.COLOR_RED
+    assert s.get_pixel(1, 0) == pulse_display_list.COLOR_BLUE
+    assert s.get_pixel(2, 0) == INK
+}
+
 test "rounded clip golden still matches fill after restore" {
     let c = pulse_display_list.Canvas.new()
     let _a = c.save()

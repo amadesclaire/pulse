@@ -177,3 +177,36 @@ test "GPU translucent fill blends like software" {
         assert gpu.get_pixel(1, 1) == pulse_display_list.Color.new(0xff7f7f7f)
     }
 }
+
+test "GPU large blurred translucent shadow matches software bit-for-bit" {
+    provide { MetalHost } {
+        let box = pulse_geometry.RRect.from_ltrb_xy(16.0, 16.0, 36.0, 36.0, 3.0, 3.0)
+        let shadow = pulse_rasterizer.BoxShadow.new(INK.with_alpha(120), pulse_geometry.Offset.new(2.5, 2.5), 20.0, 2.0)
+        let sw = pulse_rasterizer.Surface.new(64, 64, BG)
+        pulse_rasterizer.draw_box_shadow(mut sw, box, shadow)
+        let gpu = pulse_rasterizer.Surface.new(64, 64, BG)
+        fill_box_shadow(mut gpu, box, shadow)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert diff.matches
+        assert diff.max_delta == 0
+        assert gpu.count_non_color_pixels(BG) > 0
+    }
+}
+
+test "GPU gradient with duplicate stops matches software and last duplicate wins" {
+    provide { MetalHost } {
+        let g = pulse_rasterizer.LinearGradient.linear(
+            pulse_geometry.Offset.new(0.5, 0.5),
+            pulse_geometry.Offset.new(2.5, 0.5),
+            [pulse_display_list.COLOR_RED, pulse_display_list.COLOR_GREEN, pulse_display_list.COLOR_BLUE, INK],
+            [0.0, 0.5, 0.5, 1.0],
+            pulse_rasterizer.TileMode.Clamp)
+        let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 3.0, 1.0)
+        let sw = pulse_rasterizer.Surface.new(3, 1, BG)
+        pulse_rasterizer.draw_linear_gradient(mut sw, rect, g)
+        let gpu = pulse_rasterizer.Surface.new(3, 1, BG)
+        fill_linear_gradient(mut gpu, rect, g)?
+        assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0).matches
+        assert gpu.get_pixel(1, 0) == pulse_display_list.COLOR_BLUE
+    }
+}

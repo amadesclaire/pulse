@@ -40,12 +40,7 @@ typedef struct {
 typedef struct {
     uint32_t width;
     uint32_t height;
-    float left, top, right, bottom;
-    float radii[8];
     float cr, cg, cb, ca;
-    float sigma;
-    float pass;
-    float radius;
 } PulseShadowUniforms;
 
 static id<MTLDevice> g_device;
@@ -56,6 +51,10 @@ static id<MTLComputePipelineState> g_shadow;
 static uint64_t g_shader_runs;
 static char g_device_name[128];
 static int g_ready;
+
+// All Pulse state above is process-global and unsynchronized by design: every
+// entry point commits and blocks on its command buffer (`waitUntilCompleted`),
+// so the single-threaded test/replay path never overlaps kernel dispatches.
 
 static NSString *const kPulseMetalSource = @
 "#include <metal_stdlib>\n"
@@ -79,10 +78,7 @@ static NSString *const kPulseMetalSource = @
 "};\n"
 "struct ShadowU {\n"
 "  uint width; uint height;\n"
-"  float left, top, right, bottom;\n"
-"  float radii[8];\n"
 "  float cr, cg, cb, ca;\n"
-"  float sigma; float pass; float radius;\n"
 "};\n"
 "static float scale_min(float minv, float r1, float r2, float limit) {\n"
 "  float sum = r1 + r2;\n"
@@ -180,19 +176,16 @@ static NSString *const kPulseMetalSource = @
 "  if (n <= 0) { *r=*g=*b=*a=0; return; }\n"
 "  if (n == 1 || t <= stops[0]) { *a=(uchar)cols[0]; *r=(uchar)cols[1]; *g=(uchar)cols[2]; *b=(uchar)cols[3]; return; }\n"
 "  if (t >= stops[n-1]) { int i=n-1; *a=(uchar)cols[i*4]; *r=(uchar)cols[i*4+1]; *g=(uchar)cols[i*4+2]; *b=(uchar)cols[i*4+3]; return; }\n"
-"  for (int i=0;i<n-1;i++) {\n"
-"    if (t <= stops[i+1]) {\n"
-"      float span = stops[i+1]-stops[i];\n"
-"      float local = span == 0.0 ? 0.0 : (t-stops[i])/span;\n"
-"      float a0=cols[i*4]/255.0, r0=cols[i*4+1]/255.0, g0=cols[i*4+2]/255.0, b0=cols[i*4+3]/255.0;\n"
-"      float a1=cols[(i+1)*4]/255.0, r1=cols[(i+1)*4+1]/255.0, g1=cols[(i+1)*4+2]/255.0, b1=cols[(i+1)*4+3]/255.0;\n"
-"      *a = qchan(clamp(a0*(1.0-local)+a1*local, 0.0, 1.0));\n"
-"      *r = qchan(clamp(r0*(1.0-local)+r1*local, 0.0, 1.0));\n"
-"      *g = qchan(clamp(g0*(1.0-local)+g1*local, 0.0, 1.0));\n"
-"      *b = qchan(clamp(b0*(1.0-local)+b1*local, 0.0, 1.0));\n"
-"      return;\n"
-"    }\n"
-"  }\n"
+"  int i = n - 1;\n"
+"  while (i > 0 && stops[i] > t) i--;\n"
+"  float span = stops[i+1]-stops[i];\n"
+"  float local = span == 0.0 ? 0.0 : (t-stops[i])/span;\n"
+"  float a0=cols[i*4]/255.0, r0=cols[i*4+1]/255.0, g0=cols[i*4+2]/255.0, b0=cols[i*4+3]/255.0;\n"
+"  float a1=cols[(i+1)*4]/255.0, r1=cols[(i+1)*4+1]/255.0, g1=cols[(i+1)*4+2]/255.0, b1=cols[(i+1)*4+3]/255.0;\n"
+"  *a = qchan(clamp(a0*(1.0-local)+a1*local, 0.0, 1.0));\n"
+"  *r = qchan(clamp(r0*(1.0-local)+r1*local, 0.0, 1.0));\n"
+"  *g = qchan(clamp(g0*(1.0-local)+g1*local, 0.0, 1.0));\n"
+"  *b = qchan(clamp(b0*(1.0-local)+b1*local, 0.0, 1.0));\n"
 "}\n"
 "kernel void pulse_gradient(device uchar *pixels [[buffer(0)]],\n"
 "                           constant GradU &u [[buffer(1)]],\n"
@@ -221,41 +214,12 @@ static NSString *const kPulseMetalSource = @
 "  blend(p, r, g, b, a);\n"
 "}\n"
 "kernel void pulse_shadow(device uchar *pixels [[buffer(0)]],\n"
-"                         device float *mask [[buffer(1)]],\n"
-"                         device float *tmp [[buffer(2)]],\n"
-"                         constant ShadowU &u [[buffer(3)]],\n"
-"                         constant float *kernelw [[buffer(4)]],\n"
+"                         constant uchar *alphas [[buffer(1)]],\n"
+"                         constant ShadowU &u [[buffer(2)]],\n"
 "                         uint2 gid [[thread_position_in_grid]]) {\n"
 "  if (gid.x >= u.width || gid.y >= u.height) return;\n"
 "  uint idx = gid.y * u.width + gid.x;\n"
-"  if (u.pass < 0.5) {\n"
-"    float px = (float)gid.x + 0.5; float py = (float)gid.y + 0.5;\n"
-"    float radii[8]; for (int i=0;i<8;i++) radii[i]=u.radii[i];\n"
-"    mask[idx] = rrect_contains(u.left, u.top, u.right, u.bottom, radii, px, py) ? 1.0 : 0.0;\n"
-"    return;\n"
-"  }\n"
-"  int radius = (int)u.radius;\n"
-"  int klen = radius * 2 + 1;\n"
-"  if (u.pass < 1.5) {\n"
-"    float acc = 0.0;\n"
-"    for (int k=0;k<klen;k++) {\n"
-"      int sx = (int)gid.x + k - radius;\n"
-"      if (sx >= 0 && sx < (int)u.width) acc += mask[gid.y * u.width + (uint)sx] * kernelw[k];\n"
-"    }\n"
-"    tmp[idx] = acc;\n"
-"    return;\n"
-"  }\n"
-"  float acc = 0.0;\n"
-"  if (u.sigma <= 0.0) acc = mask[idx];\n"
-"  else {\n"
-"    for (int k=0;k<klen;k++) {\n"
-"      int sy = (int)gid.y + k - radius;\n"
-"      if (sy >= 0 && sy < (int)u.height) acc += tmp[(uint)sy * u.width + gid.x] * kernelw[k];\n"
-"    }\n"
-"  }\n"
-"  if (acc <= 0.0) return;\n"
-"  float opacity = (u.ca / 255.0) * acc;\n"
-"  uchar a = qchan(clamp(opacity, 0.0, 1.0));\n"
+"  uchar a = alphas[idx];\n"
 "  if (a == 0) return;\n"
 "  device uchar *p = pixels + (idx * 4);\n"
 "  blend(p, (uchar)u.cr, (uchar)u.cg, (uchar)u.cb, a);\n"
@@ -321,19 +285,6 @@ static int submit(void (^encode)(id<MTLComputeCommandEncoder>)) {
         g_shader_runs += 1;
         return 0;
     }
-}
-
-int32_t pulse_metal_clear(uint8_t *pixels, size_t pixels_len, uint32_t width, uint32_t height,
-                          uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
-    if (!pixels || pixels_len < (size_t)width * (size_t)height * 4) return -1;
-    size_t n = (size_t)width * (size_t)height;
-    for (size_t i = 0; i < n; i++) {
-        pixels[i * 4] = r;
-        pixels[i * 4 + 1] = g;
-        pixels[i * 4 + 2] = b;
-        pixels[i * 4 + 3] = a;
-    }
-    return 0;
 }
 
 int32_t pulse_metal_fill(uint8_t *pixels, size_t pixels_len, uint32_t width, uint32_t height,
@@ -443,88 +394,29 @@ int32_t pulse_metal_gradient(uint8_t *pixels, size_t pixels_len, uint32_t width,
 }
 
 int32_t pulse_metal_shadow(uint8_t *pixels, size_t pixels_len, uint32_t width, uint32_t height,
-                           double left, double top, double right, double bottom,
-                           const double *radii, size_t radii_len,
                            uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca,
-                           double sigma) {
+                           const uint8_t *alphas, size_t alphas_len) {
     if (!pixels || pixels_len < (size_t)width * (size_t)height * 4) return -1;
+    if (!alphas || alphas_len < (size_t)width * (size_t)height) return -1;
     if (!pulse_metal_init()) return -3;
     PulseShadowUniforms u;
     memset(&u, 0, sizeof(u));
     u.width = width; u.height = height;
-    u.left = (float)left; u.top = (float)top; u.right = (float)right; u.bottom = (float)bottom;
-    if (radii && radii_len >= 8) {
-        for (int i = 0; i < 8; i++) u.radii[i] = (float)radii[i];
-    }
     u.cr = cr; u.cg = cg; u.cb = cb; u.ca = ca;
-    u.sigma = (float)sigma;
-    int radius = 0;
-    float *kernelw = NULL;
-    int klen = 1;
-    if (sigma > 0.0) {
-        radius = (int)ceil(sigma * 3.0);
-        klen = radius * 2 + 1;
-        kernelw = (float *)calloc((size_t)klen, sizeof(float));
-        if (!kernelw) return -1;
-        float sum = 0.f;
-        for (int i = 0; i < klen; i++) {
-            float x = (float)(i - radius);
-            kernelw[i] = expf(-(x * x) / (2.f * (float)sigma * (float)sigma));
-            sum += kernelw[i];
-        }
-        for (int i = 0; i < klen; i++) kernelw[i] /= sum;
-    } else {
-        kernelw = (float *)calloc(1, sizeof(float));
-        if (!kernelw) return -1;
-        kernelw[0] = 1.f;
-    }
-    u.radius = (float)radius;
-    size_t mask_bytes = (size_t)width * (size_t)height * sizeof(float);
+    size_t alphas_bytes = (size_t)width * (size_t)height * sizeof(uint8_t);
     __block int rc = 0;
     @autoreleasepool {
         id<MTLBuffer> pix = [g_device newBufferWithBytes:pixels length:pixels_len options:MTLResourceStorageModeShared];
-        id<MTLBuffer> mask = [g_device newBufferWithLength:mask_bytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> tmp = [g_device newBufferWithLength:mask_bytes options:MTLResourceStorageModeShared];
-        id<MTLBuffer> kw = [g_device newBufferWithBytes:kernelw length:(NSUInteger)klen * sizeof(float) options:MTLResourceStorageModeShared];
-        u.pass = 0.f;
-        id<MTLBuffer> uni0 = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> alp = [g_device newBufferWithBytes:alphas length:alphas_bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> uni = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
         rc = submit(^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:g_shadow];
             [enc setBuffer:pix offset:0 atIndex:0];
-            [enc setBuffer:mask offset:0 atIndex:1];
-            [enc setBuffer:tmp offset:0 atIndex:2];
-            [enc setBuffer:uni0 offset:0 atIndex:3];
-            [enc setBuffer:kw offset:0 atIndex:4];
+            [enc setBuffer:alp offset:0 atIndex:1];
+            [enc setBuffer:uni offset:0 atIndex:2];
             dispatch2d(g_shadow, enc, width, height);
         });
-        if (rc == 0 && sigma > 0.0) {
-            u.pass = 1.f;
-            id<MTLBuffer> uni1 = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
-            rc = submit(^(id<MTLComputeCommandEncoder> enc) {
-                [enc setComputePipelineState:g_shadow];
-                [enc setBuffer:pix offset:0 atIndex:0];
-                [enc setBuffer:mask offset:0 atIndex:1];
-                [enc setBuffer:tmp offset:0 atIndex:2];
-                [enc setBuffer:uni1 offset:0 atIndex:3];
-                [enc setBuffer:kw offset:0 atIndex:4];
-                dispatch2d(g_shadow, enc, width, height);
-            });
-        }
-        if (rc == 0) {
-            u.pass = 2.f;
-            id<MTLBuffer> uni2 = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
-            rc = submit(^(id<MTLComputeCommandEncoder> enc) {
-                [enc setComputePipelineState:g_shadow];
-                [enc setBuffer:pix offset:0 atIndex:0];
-                [enc setBuffer:mask offset:0 atIndex:1];
-                [enc setBuffer:tmp offset:0 atIndex:2];
-                [enc setBuffer:uni2 offset:0 atIndex:3];
-                [enc setBuffer:kw offset:0 atIndex:4];
-                dispatch2d(g_shadow, enc, width, height);
-            });
-        }
         if (rc == 0) memcpy(pixels, pix.contents, pixels_len);
     }
-    free(kernelw);
     return rc;
 }

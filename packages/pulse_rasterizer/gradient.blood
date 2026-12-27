@@ -100,7 +100,8 @@ pub fn tile_parameter(t: f64, mode: TileMode) -> Option<f64> {
     }
 }
 
-/// Flutter painting `_sample`: clamp to end stops, otherwise `Color.lerp`.
+/// Flutter painting `_sample`: clamp to end stops, otherwise lerp from the last
+/// stop at or below `t` (`stops.lastIndexWhere((s) => s <= t)`).
 pub fn sample_stops(colors: Vec<pulse_display_list.Color>, stops: Vec<f64>, t: f64) -> pulse_display_list.Color {
     if colors.len() == 0 {
         return pulse_display_list.COLOR_TRANSPARENT
@@ -112,16 +113,13 @@ pub fn sample_stops(colors: Vec<pulse_display_list.Color>, stops: Vec<f64>, t: f
     if t >= stops[last] {
         return colors[last]
     }
-    let i: u64 = 0
-    while i + 1 < colors.len() {
-        if t <= stops[i + 1] {
-            let span = stops[i + 1] - stops[i]
-            let local = if span == 0.0 { 0.0 } else { (t - stops[i]) / span }
-            return pulse_display_list.Color.lerp(colors[i], colors[i + 1], local)
-        }
-        i = i + 1
+    let i: u64 = last
+    while stops[i] > t {
+        i = i - 1
     }
-    colors[last]
+    let span = stops[i + 1] - stops[i]
+    let local = if span == 0.0 { 0.0 } else { (t - stops[i]) / span }
+    pulse_display_list.Color.lerp(colors[i], colors[i + 1], local)
 }
 
 pub fn LinearGradient.sample(g: LinearGradient, p: pulse_geometry.Offset) -> Option<pulse_display_list.Color> {

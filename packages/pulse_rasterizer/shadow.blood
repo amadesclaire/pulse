@@ -72,26 +72,52 @@ priv fn blur_mask(src: Vec<f64>, width: u32, height: u32, sigma: f64) -> Vec<f64
     move out
 }
 
-/// Paint `shadow` for `shape`: inflate by spread, shift by offset, optional blur.
-pub fn draw_box_shadow(mut s: Surface, shape: pulse_geometry.RRect, shadow: BoxShadow) {
-    if shadow.color.is_transparent() { return }
+/// Blurred coverage mask (0..1) for `shadow` over a `width`×`height` surface.
+/// This single deterministic f64 kernel is the ground truth shared by the software
+/// and Metal paths (see `box_shadow_alphas`).
+pub fn box_shadow_mask(width: u32, height: u32, shape: pulse_geometry.RRect, shadow: BoxShadow) -> Vec<f64> {
+    let count = width.to_u64() * height.to_u64()
+    if shadow.color.is_transparent() {
+        return std.Vec.filled<f64>(count, 0.0)
+    }
     let caster = shape.inflate(shadow.spread_radius).shift(shadow.offset)
-    let mask = std.Vec.filled<f64>(s.width.to_u64() * s.height.to_u64(), 0.0)
-    for y in 0..s.height.to_u64() {
-        for x in 0..s.width.to_u64() {
+    let mask = std.Vec.filled<f64>(count, 0.0)
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
             let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
             if caster.contains(p) {
-                mask[y * s.width.to_u64() + x] = 1.0
+                mask[y * width.to_u64() + x] = 1.0
             }
         }
     }
     let sigma = convert_radius_to_sigma(shadow.blur_radius)
-    let blurred = blur_mask(mask, s.width, s.height, sigma)
+    blur_mask(mask, width, height, sigma)
+}
+
+/// Per-pixel shadow alpha (0..255) over `width`×`height`, quantized from the shared
+/// f64 `box_shadow_mask` with `float_to_int8(shadow.color.opacity() * cover)`. Both the
+/// software `draw_box_shadow` and the Metal `fill_box_shadow` composite these exact
+/// alphas, so the two paths are bit-identical by construction.
+pub fn box_shadow_alphas(width: u32, height: u32, shape: pulse_geometry.RRect, shadow: BoxShadow) -> Vec<u8> {
+    let count = width.to_u64() * height.to_u64()
+    if shadow.color.is_transparent() {
+        return std.Vec.filled<u8>(count, 0)
+    }
+    let opacity = shadow.color.opacity()
+    let cover = box_shadow_mask(width, height, shape, shadow)
+    let out = Vec.with_capacity<u8>(count)
+    for c in cover {
+        out.push(pulse_display_list.float_to_int8(opacity * c))
+    }
+    move out
+}
+
+/// Paint `shadow` for `shape`: inflate by spread, shift by offset, optional blur.
+pub fn draw_box_shadow(mut s: Surface, shape: pulse_geometry.RRect, shadow: BoxShadow) {
+    let alphas = box_shadow_alphas(s.width, s.height, shape, shadow)
     for y in 0..s.height.to_u64() {
         for x in 0..s.width.to_u64() {
-            let cover = blurred[y * s.width.to_u64() + x]
-            if cover <= 0.0 { continue }
-            let a = pulse_display_list.float_to_int8(shadow.color.opacity() * cover)
+            let a = alphas[y * s.width.to_u64() + x]
             if a == 0 { continue }
             s.blend_pixel(x.to_u32(), y.to_u32(), shadow.color.with_alpha(a))
         }
