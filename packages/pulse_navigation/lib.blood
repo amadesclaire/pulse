@@ -1,11 +1,239 @@
+// Adapted from Flutter widgets/navigator.dart, routes.dart and pages.dart.
+// Copyright 2014 The Flutter Authors. See LICENSE.flutter.
 namespace pulse_navigation
 
-/// Placeholder marker replaced by T-019 (Route, RouteSettings, Navigator stack, named routes, NavigatorObserver, transition state).
-pub fn package_ready() -> bool {
-    let _z = pulse_foundation.DURATION_ZERO
-    true
+@derive(Eq, Show)
+pub struct RouteSettings {
+    pub name: Option<str>
+    pub argument: Option<str>
 }
 
-test "pulse_navigation baseline smoke" {
-    assert package_ready()
+pub fn RouteSettings.new(name: Option<str>, argument: Option<str>) -> RouteSettings {
+    RouteSettings { name: name.clone(), argument: argument.clone() }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RouteLifecycle { Staging, Adding, Push, Idle, Pop, Replace, Remove, Completed, Disposing, Disposed }
+
+@derive(Copy, Eq, Show)
+pub enum RoutePopDisposition { Pop, DoNotPop, Bubble }
+
+@derive(Eq, Show)
+pub struct RouteEntry {
+    pub id: pulse_foundation.NodeId
+    pub settings: RouteSettings
+    pub is_opaque: bool
+    pub maintain_state: bool
+    pub fullscreen_dialog: bool
+    pub can_pop: bool
+    pub lifecycle: RouteLifecycle
+    pub result: Option<str>
+}
+
+@derive(Eq, Show)
+pub enum NavigatorObserverEvent {
+    DidPush { route_id: pulse_foundation.NodeId, previous_route_id: Option<pulse_foundation.NodeId> },
+    DidPop { route_id: pulse_foundation.NodeId, previous_route_id: Option<pulse_foundation.NodeId> },
+    DidRemove { route_id: pulse_foundation.NodeId, previous_route_id: Option<pulse_foundation.NodeId> },
+    DidReplace { new_route_id: pulse_foundation.NodeId, old_route_id: pulse_foundation.NodeId }
+}
+
+struct Slot {
+    entry: RouteEntry
+    guard: Option<RoutePopDisposition>
+    pageless: bool
+}
+
+pub struct NavigatorState {
+    ids: pulse_foundation.IdGen
+    history: Vec<Slot>
+    named: Map<str, bool>
+    events: Vec<NavigatorObserverEvent>
+    declarative: bool
+    last_exit: Option<RouteEntry>
+}
+
+pub fn NavigatorState.new(initial_route: str) -> NavigatorState {
+    let n = NavigatorState {
+        ids: pulse_foundation.IdGen.new(), history: Vec.new<Slot>(),
+        named: Map.new<str, bool>(), events: Vec.new<NavigatorObserverEvent>(),
+        declarative: false, last_exit: .None
+    }
+    let _root = n.install(RouteSettings.new(.Some(initial_route.clone()), .None), true, .Adding)
+    n
+}
+
+fn NavigatorState.create(mut n: NavigatorState, settings: RouteSettings, opaque: bool) -> Slot {
+    Slot {
+        entry: RouteEntry {
+            id: n.ids.alloc(), settings: settings.clone(), is_opaque: opaque,
+            maintain_state: true, fullscreen_dialog: false, can_pop: true,
+            lifecycle: .Staging, result: .None
+        },
+        guard: .None, pageless: false
+    }
+}
+
+fn before(stack: Vec<Slot>, index: u64) -> Option<pulse_foundation.NodeId> {
+    if index == 0 { .None } else { .Some(stack[index - 1].entry.id) }
+}
+
+fn NavigatorState.install(mut n: NavigatorState, settings: RouteSettings, opaque: bool, phase: RouteLifecycle) -> pulse_foundation.NodeId {
+    let slot = n.create(settings, opaque)
+    slot.pageless = n.declarative
+    slot.entry.lifecycle = phase
+    let id = slot.entry.id
+    let prev = before(n.history, n.history.len())
+    n.events.push(.DidPush { route_id: id, previous_route_id: prev })
+    slot.entry.lifecycle = .Idle
+    n.history.push(move slot)
+    id
+}
+
+pub fn NavigatorState.current_route(n: NavigatorState) -> Option<RouteEntry> {
+    if n.history.is_empty() { .None } else { .Some(n.history[n.history.len() - 1].entry.clone()) }
+}
+
+/// Most recent synchronous completion, including its result.
+pub fn NavigatorState.last_completed_route(n: NavigatorState) -> Option<RouteEntry> { n.last_exit.clone() }
+
+pub fn NavigatorState.history_len(n: NavigatorState) -> u64 { n.history.len() }
+
+pub fn NavigatorState.route_names(n: NavigatorState) -> Vec<Option<str>> {
+    let names = Vec.new<Option<str>>()
+    for slot in n.history { names.push(slot.entry.settings.name.clone()) }
+    names
+}
+
+pub fn NavigatorState.observer_events(n: NavigatorState) -> Vec<NavigatorObserverEvent> { n.events.clone() }
+
+pub fn NavigatorState.take_observer_events(mut n: NavigatorState) -> Vec<NavigatorObserverEvent> {
+    std.mem.take(mut n.events)
+}
+
+pub fn NavigatorState.register_named_route(mut n: NavigatorState, name: str, default_opaque: bool) {
+    n.named.insert(name.clone(), default_opaque)
+}
+
+pub fn NavigatorState.push(mut n: NavigatorState, settings: RouteSettings) -> pulse_foundation.NodeId {
+    n.install(settings, true, .Push)
+}
+
+pub fn NavigatorState.push_named(mut n: NavigatorState, name: str, argument: Option<str>) -> pulse_foundation.NodeId fails { pulse_foundation.FoundationError } {
+    let opaque = match n.named.lookup(name) {
+        .Some(value) => value,
+        .None => fail pulse_foundation.FoundationError.NotFound
+    }
+    n.install(RouteSettings.new(.Some(name.clone()), argument), opaque, .Push)
+}
+
+pub fn NavigatorState.set_pop_guard(mut n: NavigatorState, route_id: pulse_foundation.NodeId, disposition: RoutePopDisposition) {
+    for slot in mut n.history {
+        if slot.entry.id == route_id {
+            slot.guard = .Some(disposition)
+            slot.entry.can_pop = disposition != .DoNotPop
+        }
+    }
+}
+
+pub fn NavigatorState.can_pop(n: NavigatorState) -> bool { n.history.len() > 1 }
+
+pub fn NavigatorState.maybe_pop(mut n: NavigatorState, result: Option<str>) -> bool {
+    if n.history.is_empty() { return false }
+    let fallback: RoutePopDisposition = if n.can_pop() { .Pop } else { .Bubble }
+    let disposition = n.history[n.history.len() - 1].guard.unwrap_or(fallback)
+    match disposition {
+        .DoNotPop => true,
+        .Bubble => false,
+        .Pop => { let _id = n.pop(result); true }
+    }
+}
+
+fn NavigatorState.finish(mut n: NavigatorState, move slot: Slot, phase: RouteLifecycle, result: Option<str>, prev: Option<pulse_foundation.NodeId>) {
+    slot.entry.lifecycle = phase
+    let id = slot.entry.id
+    if phase == .Pop {
+        n.events.push(.DidPop { route_id: id, previous_route_id: prev })
+    } else if phase == .Remove {
+        n.events.push(.DidRemove { route_id: id, previous_route_id: prev })
+    }
+    slot.entry.result = result.clone()
+    slot.entry.lifecycle = .Completed
+    slot.entry.lifecycle = .Disposing
+    slot.entry.lifecycle = .Disposed
+    n.last_exit = .Some(slot.entry.clone())
+}
+
+pub fn NavigatorState.pop(mut n: NavigatorState, result: Option<str>) -> Option<pulse_foundation.NodeId> {
+    if n.history.is_empty() { return .None }
+    let slot = n.history.pop() ?? return .None
+    let id = slot.entry.id
+    let prev = before(n.history, n.history.len())
+    n.finish(move slot, .Pop, result, prev)
+    .Some(id)
+}
+
+pub fn NavigatorState.pop_until(mut n: NavigatorState, target_name: str) -> Vec<pulse_foundation.NodeId> {
+    let ids = Vec.new<pulse_foundation.NodeId>()
+    let target = Option.Some(target_name.clone())
+    while !n.history.is_empty() {
+        if n.history[n.history.len() - 1].entry.settings.name == target { break }
+        match n.pop(.None) { .Some(id) => ids.push(id), .None => break }
+    }
+    ids
+}
+
+pub fn NavigatorState.remove_route(mut n: NavigatorState, route_id: pulse_foundation.NodeId) -> bool {
+    for i in 0..n.history.len() {
+        if n.history[i].entry.id == route_id {
+            let prev = before(n.history, i)
+            let slot = n.history.remove(i) ?? return false
+            n.finish(move slot, .Remove, .None, prev)
+            return true
+        }
+    }
+    false
+}
+
+pub fn NavigatorState.push_and_remove_until(mut n: NavigatorState, settings: RouteSettings, keep_until_name: Option<str>) -> pulse_foundation.NodeId {
+    let keep = n.history.len()
+    while keep > 0 {
+        if keep_until_name != .None && n.history[keep - 1].entry.settings.name == keep_until_name { break }
+        keep = keep - 1
+    }
+    // Push observes the previous top. All removals observe the surviving prefix.
+    let id = n.push(settings)
+    let prev = before(n.history, keep)
+    while n.history.len() > keep + 1 {
+        let slot = n.history.remove(n.history.len() - 2) ?? break
+        n.finish(move slot, .Remove, .None, prev)
+    }
+    id
+}
+
+fn NavigatorState.swap_route(mut n: NavigatorState, index: u64, settings: RouteSettings, result: Option<str>) -> pulse_foundation.NodeId {
+    let slot = n.create(settings, true)
+    // Flutter NavigatorState.replace / pushReplacement install pageBased: false.
+    slot.pageless = true
+    slot.entry.lifecycle = .Replace
+    let id = slot.entry.id
+    let old = n.history[index].clone()
+    n.events.push(.DidReplace { new_route_id: id, old_route_id: old.entry.id })
+    slot.entry.lifecycle = .Idle
+    n.history[index] = move slot
+    n.finish(move old, .Replace, result, .None)
+    id
+}
+
+pub fn NavigatorState.replace(mut n: NavigatorState, old_route_id: pulse_foundation.NodeId, new_settings: RouteSettings) -> pulse_foundation.NodeId fails { pulse_foundation.FoundationError } {
+    for i in 0..n.history.len() {
+        if n.history[i].entry.id == old_route_id { return n.swap_route(i, new_settings, .None) }
+    }
+    fail pulse_foundation.FoundationError.NotFound
+}
+
+pub fn NavigatorState.push_replacement(mut n: NavigatorState, settings: RouteSettings, result: Option<str>) -> pulse_foundation.NodeId {
+    if n.history.is_empty() { return n.push(settings) }
+    let index = n.history.len() - 1
+    n.swap_route(index, settings, result)
 }

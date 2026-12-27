@@ -1,0 +1,120 @@
+// Adapted from NavigatorState._updatePages and DefaultTransitionDelegate.resolve.
+// Copyright 2014 The Flutter Authors. See LICENSE.flutter.
+namespace pulse_navigation
+
+struct Exit {
+    slot: Slot
+    previous: Option<pulse_foundation.NodeId>
+}
+
+/// Names stand in for Page keys. Before the first update the imperative
+/// stack seeds the pages. Later pushes belong to the page below them.
+pub fn NavigatorState.update_pages(mut n: NavigatorState, pages: Vec<RouteSettings>) {
+    // Compare page positions independently of attached pageless routes.
+    let old = Vec.new<u64>()
+    for i in 0..n.history.len() {
+        if !n.history[i].pageless { old.push(i) }
+    }
+    let bottom = 0u64
+    while bottom < old.len() && bottom < pages.len() {
+        if n.history[old[bottom]].entry.settings.name != pages[bottom].name { break }
+        bottom = bottom + 1
+    }
+    let old_end = old.len()
+    let new_end = pages.len()
+    while old_end > bottom && new_end > bottom {
+        if n.history[old[old_end - 1]].entry.settings.name != pages[new_end - 1].name { break }
+        old_end = old_end - 1
+        new_end = new_end - 1
+    }
+
+    // Only keyed routes can move within the unmatched middle.
+    let keys = Map.new<str, u64>()
+    for j in bottom..old_end {
+        let i = old[j]
+        match n.history[i].entry.settings.name {
+            .Some(name) => keys.insert(name.clone(), i),
+            .None => {}
+        }
+    }
+    let matches = Vec.new<Option<u64>>()
+    let retained = Set.new<u64>()
+    for j in 0..pages.len() {
+        let index: Option<u64> = if j < bottom {
+            .Some(old[j])
+        } else if j >= new_end {
+            .Some(old[old_end + (j - new_end)])
+        } else {
+            match pages[j].name {
+                .Some(name) => keys.remove(name),
+                .None => .None
+            }
+        }
+        match index { .Some(i) => { let _added = retained.insert(i) }, .None => {} }
+        matches.push(index)
+    }
+
+    // Partition old history at retained pages. Each range starts with
+    // attached pageless routes, then any exiting pages and their children.
+    let ends = Map.new<u64, u64>()
+    let start = 0u64
+    for i in 0..n.history.len() {
+        if retained.contains(i) {
+            ends.insert(start, i)
+            start = i + 1
+        }
+    }
+    ends.insert(start, n.history.len())
+
+    let stack = Vec.new<Slot>()
+    let exits = Vec.new<Exit>()
+    let previous: Option<pulse_foundation.NodeId> = .None
+    let pop_top = false
+    for step in 0..(pages.len() + 1) {
+        let first = 0u64
+        if step > 0 {
+            let settings = pages[step - 1].clone()
+            match matches[step - 1] {
+                .Some(i) => {
+                    let slot = n.history[i].clone()
+                    slot.entry.settings = move settings
+                    previous = .Some(slot.entry.id)
+                    stack.push(move slot)
+                    first = i + 1
+                },
+                .None => {
+                    let slot = n.create(settings, true)
+                    slot.entry.lifecycle = if step == pages.len() { .Push } else { .Adding }
+                    n.events.push(.DidPush { route_id: slot.entry.id, previous_route_id: previous })
+                    previous = .Some(slot.entry.id)
+                    slot.entry.lifecycle = .Idle
+                    stack.push(move slot)
+                    continue
+                }
+            }
+        }
+        let end = ends.get(first) ?? first
+        let exiting = false
+        for j in first..end {
+            let slot = n.history[j].clone()
+            if !slot.pageless { exiting = true }
+            if exiting {
+                exits.push(Exit { slot: move slot, previous: before(stack, stack.len()) })
+                pop_top = step == pages.len()
+            } else {
+                stack.push(slot.clone())
+            }
+            previous = .Some(n.history[j].entry.id)
+        }
+    }
+
+    n.history = move stack
+    n.declarative = true
+    // Flutter announces additions bottom-up, then deletions top-down.
+    while !exits.is_empty() {
+        let item = exits.pop() ?? break
+        let phase: RouteLifecycle = if pop_top { .Pop } else { .Remove }
+        n.finish(item.slot.clone(), phase, .None, item.previous)
+        pop_top = false
+    }
+}
