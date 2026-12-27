@@ -539,3 +539,250 @@ test "GalleryApp.reassemble preserves State across screens and the text field" {
     assert app.text_field.controller.text() == "keep" && has_text(f.display_list, "keep")
     assert app.field_has_focus()
 }
+
+// ---------------------------------------------------------------------------
+// T-044 full-stack showcase expansion
+// ---------------------------------------------------------------------------
+
+test "home screen offers Material Kit, Cupertino Kit and Layout Demo" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Material Kit")
+    assert has_text(f.display_list, "Cupertino Kit")
+    assert has_text(f.display_list, "Layout Demo")
+    assert find_button(f.semantics_update, "Material Kit").is_some()
+    assert find_button(f.semantics_update, "Cupertino Kit").is_some()
+    assert find_button(f.semantics_update, "Layout Demo").is_some()
+}
+
+test "Material Kit tabs, slider, list tile, progress, snack bar and dialog" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = pump(mut app)?
+    assert did_tap(taps, NAV_MATERIAL) && app.route() == "/material_kit"
+    assert has_text(f.display_list, "Material Kit")
+    assert has_text(f.display_list, "Overview")
+    assert has_text(f.display_list, "Controls")
+    assert has_text(f.display_list, "Inbox")
+    assert find_label(f.semantics_update, "progress").is_some()
+    assert has_text(f.display_list, "Saved")
+    assert has_text(f.display_list, "Gallery drawer")
+
+    let taps = tap_label(mut app, f.semantics_update, "Inbox")?
+    let f = pump(mut app)?
+    assert did_tap(taps, TILE_ACTION)
+    assert has_text(f.display_list, "Opened Inbox")
+
+    let taps = tap_label(mut app, f.semantics_update, "UNDO")?
+    let f = pump(mut app)?
+    assert did_tap(taps, SNACK_ACTION)
+    assert !has_text(f.display_list, "Saved")
+
+    let taps = tap_label(mut app, f.semantics_update, "Controls")?
+    let f = pump(mut app)?
+    assert did_tap(taps, TAB_CONTROLS)
+    assert node_value(f.semantics_update, "Volume") == .Some("25%")
+
+    let taps = tap_label(mut app, f.semantics_update, "Volume")?
+    let f = pump(mut app)?
+    assert did_tap(taps, SLIDER_ACTION)
+    assert node_value(f.semantics_update, "Volume") == .Some("50%")
+
+    let taps = tap_button(mut app, f.semantics_update, "Show Dialog")?
+    let f = pump(mut app)?
+    assert did_tap(taps, SHOW_DIALOG)
+    assert has_text(f.display_list, "Confirm")
+    assert has_text(f.display_list, "Leave Material Kit?")
+
+    let taps = tap_button(mut app, f.semantics_update, "OK")?
+    let f = pump(mut app)?
+    assert did_tap(taps, DIALOG_OK)
+    assert !has_text(f.display_list, "Leave Material Kit?")
+}
+
+test "Cupertino Kit tab scaffold, inert slider, text field and alert dialog" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "Cupertino Kit")?
+    let f = pump(mut app)?
+    assert did_tap(taps, NAV_CUPERTINO_KIT) && app.route() == "/cupertino_kit"
+    assert has_text(f.display_list, "Home")
+    assert has_text(f.display_list, "Settings")
+    assert has_text(f.display_list, "Name")
+    assert node_value(f.semantics_update, "Brightness") == .Some("40%")
+
+    let taps = tap_label(mut app, f.semantics_update, "Brightness")?
+    let f = pump(mut app)?
+    // CupertinoSlider ignores taps (slider_test.dart).
+    assert node_value(f.semantics_update, "Brightness") == .Some("40%")
+    let _ = taps
+
+    let taps = tap_label(mut app, f.semantics_update, "Settings")?
+    let f = pump(mut app)?
+    assert did_tap(taps, CUP_TAB_SETTINGS)
+    assert has_text(f.display_list, "Show Alert")
+
+    let taps = tap_button(mut app, f.semantics_update, "Show Alert")?
+    let f = pump(mut app)?
+    assert did_tap(taps, SHOW_CUP_DIALOG)
+    assert has_text(f.display_list, "Delete item?")
+
+    let taps = tap_label(mut app, f.semantics_update, "Cancel")?
+    let f = pump(mut app)?
+    assert did_tap(taps, CUP_DIALOG_CANCEL)
+    assert !has_text(f.display_list, "Delete item?")
+}
+
+test "Layout Demo stacks, opacity, clip, translate and pulse_ui path metrics" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "Layout Demo")?
+    let f = pump(mut app)?
+    assert did_tap(taps, NAV_LAYOUT) && app.route() == "/layout"
+    assert has_text(f.display_list, "Layout Demo")
+    assert has_text(f.display_list, "Stacked")
+    assert has_text(f.display_list, "Faded")
+    assert has_text(f.display_list, "Clipped")
+    assert has_text(f.display_list, "Shifted")
+    assert has_text(f.display_list, "Path 0,0 40x20")
+    assert has_text(f.display_list, "Multiply")
+    let path = pulse_ui.Path.new()
+    path.add_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 40.0, 20.0))
+    let bounds = path.get_bounds()
+    assert bounds.width() == 40.0 && bounds.height() == 20.0
+    let mixed = pulse_ui.blend_color(pulse_ui.BlendMode.Multiply,
+        pulse_display_list.Color { value: 0xFFFF0000 },
+        pulse_display_list.Color { value: 0xFF00FF00 })
+    assert mixed.to_argb32() == 0xFF000000
+}
+
+test "tapping Material Kit then Back returns home" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = pump(mut app)?
+    assert app.route() == "/material_kit"
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let _ = pump(mut app)?
+    assert did_tap(taps, BACK_ACTION) && app.route() == "/"
+    assert app.engine.navigator.history_len() == 1
+}
+
+// Review finding 1: showDialog's ModalBarrier absorbs taps on the route below,
+// and system back pops the dialog route before the page route.
+test "open Material dialog blocks the page's Back; system back closes the dialog first" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Show Dialog")?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Leave Material Kit?")
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = pump(mut app)?
+    assert !did_tap(taps, BACK_ACTION)
+    assert app.route() == "/material_kit"
+    assert has_text(f.display_list, "Leave Material Kit?")
+    let taps = tap_label(mut app, f.semantics_update, "Controls")?
+    let f = pump(mut app)?
+    assert !did_tap(taps, TAB_CONTROLS)
+    assert has_text(f.display_list, "Inbox")
+    let handled = app.navigate_back()?
+    let f = pump(mut app)?
+    assert handled && app.route() == "/material_kit"
+    assert !has_text(f.display_list, "Leave Material Kit?")
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let _ = pump(mut app)?
+    assert did_tap(taps, BACK_ACTION) && app.route() == "/"
+}
+
+test "open Cupertino alert blocks Back and tab switches until dismissed" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Cupertino Kit")?
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "Settings")?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Show Alert")?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Delete item?")
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = pump(mut app)?
+    assert !did_tap(taps, BACK_ACTION) && app.route() == "/cupertino_kit"
+    let taps = tap_label(mut app, f.semantics_update, "Home")?
+    let f = pump(mut app)?
+    assert !did_tap(taps, CUP_TAB_HOME) && has_text(f.display_list, "Delete item?")
+    let handled = app.navigate_back()?
+    let f = pump(mut app)?
+    assert handled && app.route() == "/cupertino_kit" && !has_text(f.display_list, "Delete item?")
+}
+
+// Review finding 2: a popped route's State is discarded; pushing it again
+// builds fresh State (initState), so per-route widget state starts over.
+test "re-pushing Material Kit starts from fresh state" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "Inbox")?
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "UNDO")?
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "Controls")?
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "Volume")?
+    let f = pump(mut app)?
+    assert node_value(f.semantics_update, "Volume") == .Some("50%")
+    let _ = tap_button(mut app, f.semantics_update, "Back")?
+    let f = pump(mut app)?
+    assert app.route() == "/"
+    let _ = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = pump(mut app)?
+    assert app.route() == "/material_kit"
+    assert has_text(f.display_list, "Saved")
+    assert has_text(f.display_list, "3 unread")
+    assert !has_text(f.display_list, "Opened Inbox")
+    assert !has_text(f.display_list, "Leave Material Kit?")
+    let _ = tap_label(mut app, f.semantics_update, "Controls")?
+    let f = pump(mut app)?
+    assert node_value(f.semantics_update, "Volume") == .Some("25%")
+}
+
+test "re-pushing Cupertino Kit starts on Home with no alert" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Cupertino Kit")?
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "Settings")?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Show Alert")
+    let _ = tap_button(mut app, f.semantics_update, "Back")?
+    let f = pump(mut app)?
+    assert app.route() == "/"
+    let _ = tap_button(mut app, f.semantics_update, "Cupertino Kit")?
+    let f = pump(mut app)?
+    assert app.cup_tab == 0
+    assert has_text(f.display_list, "Name")
+    assert !has_text(f.display_list, "Show Alert")
+}
+
+test "Layout Demo renders the saturation ColorFilter result" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    let _ = tap_button(mut app, f.semantics_update, "Layout Demo")?
+    let f = pump(mut app)?
+    let primary = pulse_material.ThemeData.light().color_scheme.primary
+    let expected = pulse_ui.ColorFilter.saturation(0.0).apply(primary) ?? primary
+    assert has_text(f.display_list, "Saturation ${expected.to_argb32()}")
+}

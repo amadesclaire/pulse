@@ -1,12 +1,16 @@
 namespace pulse_gallery_app
 
-// Pulse Gallery Showcase & End-to-End Integration App (T-028).
+// Pulse Gallery Showcase & End-to-End Integration App (T-028, expanded in T-044).
 //
 // A multi-route showcase that exercises every Pulse framework package together:
 //   pulse_engine        PulseEngine runtime shell + PlatformDispatcher + hot reload
 //   pulse_navigation    NavigatorState route stack (push/pop/current_route)
 //   pulse_material      M3 Scaffold/AppBar/Card/ElevatedButton/FAB/Checkbox/Switch
+//                       plus TabBar, Slider, ListTile, progress, SnackBar, Dialog, Drawer
 //   pulse_cupertino     CupertinoPageScaffold/CupertinoNavigationBar/Button/Switch
+//                       plus TabScaffold, Slider, TextField, AlertDialog
+//   pulse_widgets       Stack/Positioned, Opacity, ClipRect, Transform.translate
+//   pulse_ui            Path bounds, BlendMode.Multiply, ColorFilter.saturation
 //   pulse_scrolling     virtualized 10,000-row ListView + ScrollController
 //   pulse_text_input    TextField focus + keyboard typing + IME commit
 //   pulse_localizations en/ar locale resolution + RTL text direction
@@ -46,10 +50,29 @@ pub const CUP_SWITCH_ACTION: u64 = 4
 pub const NAV_COUNTER: u64 = 10
 pub const NAV_CUPERTINO: u64 = 11
 pub const NAV_LIST: u64 = 12
+pub const NAV_MATERIAL: u64 = 13
+pub const NAV_CUPERTINO_KIT: u64 = 14
+pub const NAV_LAYOUT: u64 = 15
 pub const THEME_TOGGLE: u64 = 20
 pub const LOCALE_TOGGLE: u64 = 21
 pub const BACK_ACTION: u64 = 22
+pub const TAB_OVERVIEW: u64 = 30
+pub const TAB_CONTROLS: u64 = 31
+pub const TILE_ACTION: u64 = 32
+pub const SLIDER_ACTION: u64 = 33
+pub const SNACK_ACTION: u64 = 34
+pub const SHOW_DIALOG: u64 = 35
+pub const DIALOG_OK: u64 = 36
+pub const CUP_TAB_HOME: u64 = 40
+pub const CUP_TAB_SETTINGS: u64 = 41
+pub const CUP_SLIDER: u64 = 42
+pub const CUP_FIELD: u64 = 43
+pub const SHOW_CUP_DIALOG: u64 = 44
+pub const CUP_DIALOG_CANCEL: u64 = 45
 pub const TEXT_FIELD_ACTION: u64 = 50
+pub const MATERIAL_ROUTE: str = "/material_kit"
+pub const CUPERTINO_KIT_ROUTE: str = "/cupertino_kit"
+pub const LAYOUT_ROUTE: str = "/layout"
 
 pub const ITEM_COUNT: u64 = 10000
 pub const ITEM_EXTENT: f64 = 30.0
@@ -107,6 +130,9 @@ fn build_home(theme: pulse_material.ThemeData, loc: pulse_localizations.Material
     children.push(pulse_material.elevated_button("Counter Demo", NAV_COUNTER, true, theme))
     children.push(pulse_material.elevated_button("Cupertino Demo", NAV_CUPERTINO, true, theme))
     children.push(pulse_material.elevated_button("List & Input", NAV_LIST, true, theme))
+    children.push(pulse_material.elevated_button("Material Kit", NAV_MATERIAL, true, theme))
+    children.push(pulse_material.elevated_button("Cupertino Kit", NAV_CUPERTINO_KIT, true, theme))
+    children.push(pulse_material.elevated_button("Layout Demo", NAV_LAYOUT, true, theme))
     let body = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(16.0),
         pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
             pulse_rendering.CrossAxisAlignment.Start, move children))
@@ -159,6 +185,113 @@ fn build_list_and_input(app: GalleryApp, theme: pulse_material.ThemeData, loc: p
     pulse_material.material_scaffold(.Some(pulse_material.material_app_bar("List & Input", theme)), move body, .None, theme)
 }
 
+fn build_material_kit(app: GalleryApp, theme: pulse_material.ThemeData) -> pulse_widgets.WidgetNode {
+    let tabs = Vec.new<pulse_material.TabSpec>()
+    tabs.push(pulse_material.TabSpec { label: "Overview", action_id: TAB_OVERVIEW })
+    tabs.push(pulse_material.TabSpec { label: "Controls", action_id: TAB_CONTROLS })
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_material.material_tab_bar(move tabs, app.material_tab, theme))
+    if app.material_tab == 0 {
+        let subtitle = if app.tile_opened { "Opened" } else { "3 unread" }
+        children.push(pulse_material.material_list_tile("Inbox", subtitle, TILE_ACTION, theme))
+        if app.tile_opened {
+            children.push(pulse_widgets.text("Opened Inbox"))
+        }
+        children.push(pulse_material.linear_progress_indicator(.Some(0.6), 200.0, theme))
+        children.push(pulse_material.circular_progress_indicator(theme))
+        if app.snack_visible {
+            children.push(pulse_material.material_snack_bar("Saved", "UNDO", SNACK_ACTION, theme))
+        }
+        let drawer_children = Vec.new<pulse_widgets.WidgetNode>()
+        drawer_children.push(pulse_widgets.text("Gallery drawer"))
+        children.push(pulse_material.material_drawer(
+            pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+                pulse_rendering.CrossAxisAlignment.Start, move drawer_children), theme))
+    } else {
+        children.push(pulse_material.material_slider(app.material_slider.to_f64() / 100.0, "Volume", SLIDER_ACTION, true, theme))
+    }
+    children.push(pulse_material.elevated_button("Show Dialog", SHOW_DIALOG, true, theme))
+    children.push(pulse_material.elevated_button("Back", BACK_ACTION, true, theme))
+    let body = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(16.0),
+        pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+            pulse_rendering.CrossAxisAlignment.Start, move children))
+    let scaffold = pulse_material.material_scaffold(.Some(pulse_material.material_app_bar("Material Kit", theme)), move body, .None, theme)
+    if app.dialog_open {
+        let actions = Vec.new<pulse_widgets.WidgetNode>()
+        actions.push(pulse_material.text_button("OK", DIALOG_OK, true, theme))
+        let dialog = pulse_material.material_alert_dialog("Confirm", "Leave Material Kit?", move actions, theme)
+        let layers = Vec.new<pulse_widgets.WidgetNode>()
+        layers.push(scaffold)
+        layers.push(pulse_widgets.center(dialog))
+        return pulse_widgets.stack(move layers)
+    }
+    scaffold
+}
+
+fn build_cupertino_kit(app: GalleryApp, theme: pulse_cupertino.CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let tabs = Vec.new<pulse_cupertino.CupertinoTabSpec>()
+    tabs.push(pulse_cupertino.CupertinoTabSpec { label: "Home", action_id: CUP_TAB_HOME })
+    tabs.push(pulse_cupertino.CupertinoTabSpec { label: "Settings", action_id: CUP_TAB_SETTINGS })
+    let home = Vec.new<pulse_widgets.WidgetNode>()
+    home.push(pulse_cupertino.cupertino_button("Back", BACK_ACTION, true, true, theme))
+    home.push(pulse_cupertino.cupertino_slider(0.4, "Brightness", CUP_SLIDER, theme))
+    home.push(pulse_cupertino.cupertino_text_field(app.cup_field, false, "Name", CUP_FIELD, theme))
+    let settings = Vec.new<pulse_widgets.WidgetNode>()
+    settings.push(pulse_cupertino.cupertino_button("Back", BACK_ACTION, true, true, theme))
+    settings.push(pulse_cupertino.cupertino_button("Show Alert", SHOW_CUP_DIALOG, true, true, theme))
+    if app.cup_dialog_open {
+        let actions = Vec.new<pulse_cupertino.CupertinoDialogActionSpec>()
+        actions.push(pulse_cupertino.CupertinoDialogActionSpec { label: "Cancel", action_id: CUP_DIALOG_CANCEL, destructive: false })
+        settings.push(pulse_cupertino.cupertino_alert_dialog("Delete item?", "This cannot be undone.", move actions, theme))
+    }
+    let pages = Vec.new<pulse_widgets.WidgetNode>()
+    pages.push(pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Center, move home))
+    pages.push(pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Center, move settings))
+    pulse_cupertino.cupertino_tab_scaffold(app.cup_tab, move tabs, move pages, theme)
+}
+
+fn path_metrics_label() -> str {
+    let path = pulse_ui.Path.new()
+    path.add_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 40.0, 20.0))
+    let bounds = path.get_bounds()
+    "Path ${bounds.left.to_i64()},${bounds.top.to_i64()} ${bounds.width().to_i64()}x${bounds.height().to_i64()}"
+}
+
+fn multiply_label() -> str {
+    let mixed = pulse_ui.blend_color(pulse_ui.BlendMode.Multiply,
+        pulse_display_list.Color { value: 0xFFFF0000 },
+        pulse_display_list.Color { value: 0xFF00FF00 })
+    if mixed.to_argb32() == 0xFF000000 { "Multiply" } else { "Blend mismatch" }
+}
+
+fn build_layout(theme: pulse_material.ThemeData) -> pulse_widgets.WidgetNode {
+    let stacked_children = Vec.new<pulse_widgets.WidgetNode>()
+    stacked_children.push(pulse_widgets.sized_box(.Some(200.0), .Some(64.0),
+        pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
+            color: .Some(theme.color_scheme.primary_container),
+            border_radius: .Some(pulse_geometry.Radius.circular(8.0)),
+        }, pulse_widgets.center(pulse_widgets.text("Stacked")))))
+    stacked_children.push(pulse_widgets.positioned(
+        pulse_rendering.Position { left: .Some(8.0), top: .Some(8.0), right: .None, bottom: .None, width: .None, height: .None },
+        pulse_widgets.text("Badge")))
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.stack(move stacked_children))
+    children.push(pulse_widgets.opacity(0.5, pulse_widgets.text("Faded")))
+    children.push(pulse_widgets.clip_rect(pulse_widgets.sized_box(.Some(80.0), .Some(24.0), pulse_widgets.text("Clipped"))))
+    children.push(pulse_widgets.transform_translate(pulse_geometry.Offset.new(12.0, 0.0), pulse_widgets.text("Shifted")))
+    children.push(pulse_widgets.text(path_metrics_label()))
+    children.push(pulse_widgets.text(multiply_label()))
+    let filtered = pulse_ui.ColorFilter.saturation(0.0).apply(theme.color_scheme.primary) ?? theme.color_scheme.primary
+    children.push(pulse_widgets.text("Saturation ${filtered.to_argb32()}"))
+    children.push(pulse_material.elevated_button("Back", BACK_ACTION, true, theme))
+    let body = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(16.0),
+        pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+            pulse_rendering.CrossAxisAlignment.Start, move children))
+    pulse_material.material_scaffold(.Some(pulse_material.material_app_bar("Layout Demo", theme)), move body, .None, theme)
+}
+
 // ---------------------------------------------------------------------------
 // GalleryApp
 // ---------------------------------------------------------------------------
@@ -174,6 +307,14 @@ pub struct GalleryApp {
     /// the latest semantics update, used for `TextFieldTapRegion` tap-outside.
     pub field_region: Option<pulse_geometry.Rect>
     clipboard: str
+    pub material_tab: u64
+    pub material_slider: i64
+    pub snack_visible: bool
+    pub tile_opened: bool
+    pub dialog_open: bool
+    pub cup_tab: u64
+    pub cup_dialog_open: bool
+    pub cup_field: pulse_text_input.TextEditingController
 }
 
 pub fn GalleryApp.new(w: f64, h: f64) -> GalleryApp {
@@ -193,7 +334,11 @@ pub fn GalleryApp.new(w: f64, h: f64) -> GalleryApp {
     let tf = pulse_text_input.TextFieldState.new(pulse_foundation.NODE_ID_NONE, "")
     let max_extent = ITEM_COUNT.to_f64() * ITEM_EXTENT - LIST_VIEWPORT
     let sc = pulse_scrolling.ScrollController.new(0.0, pulse_scrolling.ScrollPhysics.new(.Clamping), LIST_VIEWPORT, max_extent)
-    GalleryApp { engine: e, text_field: tf, scroll: sc, field_mounted: false, field_region: .None, clipboard: "" }
+    GalleryApp {
+        engine: e, text_field: tf, scroll: sc, field_mounted: false, field_region: .None, clipboard: "",
+        material_tab: 0, material_slider: 25, snack_visible: true, tile_opened: false, dialog_open: false,
+        cup_tab: 0, cup_dialog_open: false, cup_field: pulse_text_input.TextEditingController.new(""),
+    }
 }
 
 /// Route mount: a fresh `TextField` (new FocusNode, empty controller), like a
@@ -274,6 +419,9 @@ fn GalleryApp.build_tree(app: GalleryApp) -> pulse_widgets.WidgetNode {
         "/counter" => build_counter(material_theme),
         "/cupertino" => build_cupertino(if dark { pulse_cupertino.CupertinoThemeData.dark() } else { pulse_cupertino.CupertinoThemeData.light() }),
         "/list_and_input" => build_list_and_input(app, material_theme, loc),
+        "/material_kit" => build_material_kit(app, material_theme),
+        "/cupertino_kit" => build_cupertino_kit(app, if dark { pulse_cupertino.CupertinoThemeData.dark() } else { pulse_cupertino.CupertinoThemeData.light() }),
+        "/layout" => build_layout(material_theme),
         _ => build_home(material_theme, loc, dark),
     }
 }
@@ -318,14 +466,57 @@ pub fn GalleryApp.route(app: GalleryApp) -> str {
 }
 
 pub fn GalleryApp.navigate(mut app: GalleryApp, name: str) fails { pulse_foundation.FoundationError } {
+    // A pushed route builds fresh State (`State.initState`); the previous
+    // instance of a popped route was disposed with it.
+    if name == MATERIAL_ROUTE {
+        app.reset_material_kit_state()
+    } else if name == CUPERTINO_KIT_ROUTE {
+        app.reset_cupertino_kit_state()
+    }
     let _id = app.engine.navigator.push(pulse_navigation.RouteSettings.new(.Some(name.clone()), .None))
     app.sync_route_scopes()
     app.refresh()?
 }
 
+/// Initial State of the `/material_kit` route's widgets.
+fn GalleryApp.reset_material_kit_state(mut app: GalleryApp) {
+    app.material_tab = 0
+    app.material_slider = 25
+    app.snack_visible = true
+    app.tile_opened = false
+    app.dialog_open = false
+}
+
+/// Initial State of the `/cupertino_kit` route's widgets.
+fn GalleryApp.reset_cupertino_kit_state(mut app: GalleryApp) {
+    app.cup_tab = 0
+    app.cup_dialog_open = false
+    app.cup_field = pulse_text_input.TextEditingController.new("")
+}
+
+/// True while the current route shows a dialog. Stands in for the dialog
+/// route's `ModalBarrier`: only the dialog's own actions are accepted.
+pub fn GalleryApp.modal_open(app: GalleryApp) -> bool {
+    let r = app.route()
+    (r == MATERIAL_ROUTE && app.dialog_open) || (r == CUPERTINO_KIT_ROUTE && app.cup_dialog_open)
+}
+
+/// Actions owned by the dialogs themselves (the only ones above the barrier).
+fn is_dialog_action(id: u64) -> bool {
+    id == DIALOG_OK || id == CUP_DIALOG_CANCEL
+}
+
 /// Back button / system back: `NavigatorState.maybePop`, which refuses to pop
 /// the last route (returns false so the platform could handle it, e.g. exit).
 pub fn GalleryApp.navigate_back(mut app: GalleryApp) -> bool fails { pulse_foundation.FoundationError } {
+    // An open dialog is the topmost route (`showDialog` pushes a
+    // `DialogRoute`), so back dismisses it before the page underneath.
+    if app.modal_open() {
+        app.dialog_open = false
+        app.cup_dialog_open = false
+        app.refresh()?
+        return true
+    }
     let before = app.engine.navigator.history_len()
     let handled = app.engine.navigator.maybe_pop(.None)
     if app.engine.navigator.history_len() != before {
@@ -363,12 +554,55 @@ pub fn GalleryApp.handle_tap(mut app: GalleryApp, tap: pulse_widgets.ActionTap) 
         return false
     }
     let id = tap.action_id
+    // ModalBarrier: while a dialog is up, taps on the page beneath are absorbed.
+    if app.modal_open() && !is_dialog_action(id) {
+        return false
+    }
     if id == NAV_COUNTER {
         app.navigate("/counter")?
     } else if id == NAV_CUPERTINO {
         app.navigate("/cupertino")?
     } else if id == NAV_LIST {
         app.navigate("/list_and_input")?
+    } else if id == NAV_MATERIAL {
+        app.navigate(MATERIAL_ROUTE)?
+    } else if id == NAV_CUPERTINO_KIT {
+        app.navigate(CUPERTINO_KIT_ROUTE)?
+    } else if id == NAV_LAYOUT {
+        app.navigate(LAYOUT_ROUTE)?
+    } else if id == TAB_OVERVIEW {
+        app.material_tab = 0
+        app.refresh()?
+    } else if id == TAB_CONTROLS {
+        app.material_tab = 1
+        app.refresh()?
+    } else if id == TILE_ACTION {
+        app.tile_opened = true
+        app.refresh()?
+    } else if id == SLIDER_ACTION {
+        app.material_slider = if app.material_slider >= 100 { 0 } else { app.material_slider + 25 }
+        app.refresh()?
+    } else if id == SNACK_ACTION {
+        app.snack_visible = false
+        app.refresh()?
+    } else if id == SHOW_DIALOG {
+        app.dialog_open = true
+        app.refresh()?
+    } else if id == DIALOG_OK {
+        app.dialog_open = false
+        app.refresh()?
+    } else if id == CUP_TAB_HOME {
+        app.cup_tab = 0
+        app.refresh()?
+    } else if id == CUP_TAB_SETTINGS {
+        app.cup_tab = 1
+        app.refresh()?
+    } else if id == SHOW_CUP_DIALOG {
+        app.cup_dialog_open = true
+        app.refresh()?
+    } else if id == CUP_DIALOG_CANCEL {
+        app.cup_dialog_open = false
+        app.refresh()?
     } else if id == THEME_TOGGLE {
         app.toggle_theme()?
     } else if id == LOCALE_TOGGLE {
@@ -407,9 +641,18 @@ pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widge
     }
     let down = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
     let up = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
+    // ModalBarrier (modal_barrier.dart) absorbs pointers outside the dialog:
+    // taps on the page beneath never reach their detectors, so they are
+    // neither handled nor reported. The decision uses the state at pointer
+    // down, as the barrier is part of the hit-tested tree for that frame.
+    let barrier = app.modal_open()
     let all = Vec.new<pulse_widgets.ActionTap>()
-    for t in down { all.push(t.clone()) }
-    for t in up { all.push(t.clone()) }
+    for t in down {
+        if !barrier || is_dialog_action(t.action_id) { all.push(t.clone()) }
+    }
+    for t in up {
+        if !barrier || is_dialog_action(t.action_id) { all.push(t.clone()) }
+    }
     let handled_field = false
     for t in all {
         // Nested detectors (field area + inner text) may both report the field tap.
@@ -579,7 +822,7 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let f = app.pump(ms(16))?
     let home_light = surface_hash(f)
     record(mut w, "home first frame paints", f.did_paint && f.frame_number == 1)
-    record(mut w, "home shows navigation buttons", has_text(f.display_list, "Counter Demo") && has_text(f.display_list, "Cupertino Demo") && has_text(f.display_list, "List & Input") && has_text(f.display_list, "Toggle Theme"))
+    record(mut w, "home shows navigation buttons", has_text(f.display_list, "Counter Demo") && has_text(f.display_list, "Cupertino Demo") && has_text(f.display_list, "List & Input") && has_text(f.display_list, "Toggle Theme") && has_text(f.display_list, "Material Kit") && has_text(f.display_list, "Cupertino Kit") && has_text(f.display_list, "Layout Demo"))
     record(mut w, "home surface is non-empty", home_light != 0)
 
     // -- Counter screen (navigation by tap alone) ---------------------------
@@ -707,6 +950,70 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let key_after_pop = app.send_key(pulse_services.KeyEvent.down(0, .Some("Z"), pulse_foundation.DURATION_ZERO))?
     let ime_after_pop = app.ime_commit("字")?
     record(mut w, "popped route's TextField is disposed (no keys/IME)", !app.field_mounted && app.engine.focus.primary_focus().is_none() && !key_after_pop && !ime_after_pop)
+
+    // -- Material Kit (T-038 widgets) ----------------------------------------
+    let f = app.pump(ms(16))?
+    let taps = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = app.pump(ms(16))?
+    record(mut w, "tap Material Kit pushes /material_kit", did_tap(taps, NAV_MATERIAL) && app.route() == MATERIAL_ROUTE)
+    record(mut w, "material kit renders tabs, tile, progress, snack, drawer", has_text(f.display_list, "Overview") && has_text(f.display_list, "Inbox") && find_label(f.semantics_update, "progress").is_some() && has_text(f.display_list, "Saved") && has_text(f.display_list, "Gallery drawer"))
+    let taps = tap_label(mut app, f.semantics_update, "Inbox")?
+    let f = app.pump(ms(16))?
+    record(mut w, "list tile tap opens Inbox", did_tap(taps, TILE_ACTION) && has_text(f.display_list, "Opened Inbox"))
+    let taps = tap_label(mut app, f.semantics_update, "UNDO")?
+    let f = app.pump(ms(16))?
+    record(mut w, "snack bar UNDO dismisses Saved", did_tap(taps, SNACK_ACTION) && !has_text(f.display_list, "Saved"))
+    let taps = tap_label(mut app, f.semantics_update, "Controls")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Controls tab shows Volume slider at 25%", did_tap(taps, TAB_CONTROLS) && node_value(f.semantics_update, "Volume") == .Some("25%"))
+    let taps = tap_label(mut app, f.semantics_update, "Volume")?
+    let f = app.pump(ms(16))?
+    record(mut w, "slider tap advances Volume to 50%", did_tap(taps, SLIDER_ACTION) && node_value(f.semantics_update, "Volume") == .Some("50%"))
+    let taps = tap_button(mut app, f.semantics_update, "Show Dialog")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Show Dialog opens the alert dialog", did_tap(taps, SHOW_DIALOG) && has_text(f.display_list, "Leave Material Kit?"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = app.pump(ms(16))?
+    record(mut w, "dialog barrier absorbs the page's Back", !did_tap(taps, BACK_ACTION) && app.route() == MATERIAL_ROUTE && has_text(f.display_list, "Leave Material Kit?"))
+    let back_closed = app.navigate_back()?
+    let f = app.pump(ms(16))?
+    record(mut w, "system back dismisses the dialog first", back_closed && app.route() == MATERIAL_ROUTE && !has_text(f.display_list, "Leave Material Kit?"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Material Kit Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+    let _ = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = app.pump(ms(16))?
+    record(mut w, "re-pushed Material Kit has fresh State", app.route() == MATERIAL_ROUTE && has_text(f.display_list, "Saved") && has_text(f.display_list, "3 unread") && !has_text(f.display_list, "Opened Inbox") && !has_text(f.display_list, "Leave Material Kit?"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = app.pump(ms(16))?
+    record(mut w, "re-pushed Material Kit Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+
+    // -- Cupertino Kit -------------------------------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Cupertino Kit")?
+    let f = app.pump(ms(16))?
+    record(mut w, "tap Cupertino Kit pushes /cupertino_kit", did_tap(taps, NAV_CUPERTINO_KIT) && app.route() == CUPERTINO_KIT_ROUTE)
+    record(mut w, "cupertino kit renders tabs, slider and text field", has_text(f.display_list, "Home") && has_text(f.display_list, "Settings") && has_text(f.display_list, "Name") && node_value(f.semantics_update, "Brightness") == .Some("40%"))
+    let taps = tap_label(mut app, f.semantics_update, "Settings")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Settings tab shows Show Alert", did_tap(taps, CUP_TAB_SETTINGS) && has_text(f.display_list, "Show Alert"))
+    let taps = tap_button(mut app, f.semantics_update, "Show Alert")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Cupertino alert dialog opens", did_tap(taps, SHOW_CUP_DIALOG) && has_text(f.display_list, "Delete item?"))
+    let taps = tap_label(mut app, f.semantics_update, "Cancel")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Cancel dismisses Cupertino dialog", did_tap(taps, CUP_DIALOG_CANCEL) && !has_text(f.display_list, "Delete item?"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Cupertino Kit Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+
+    // -- Layout + pulse_ui ---------------------------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Layout Demo")?
+    let f = app.pump(ms(16))?
+    record(mut w, "tap Layout Demo pushes /layout", did_tap(taps, NAV_LAYOUT) && app.route() == LAYOUT_ROUTE)
+    record(mut w, "layout demo renders stack, opacity, clip, translate and pulse_ui", has_text(f.display_list, "Stacked") && has_text(f.display_list, "Faded") && has_text(f.display_list, "Clipped") && has_text(f.display_list, "Shifted") && has_text(f.display_list, "Path 0,0 40x20") && has_text(f.display_list, "Multiply"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let _ = app.pump(ms(16))?
+    record(mut w, "Layout Demo Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
 
     // -- Summary -------------------------------------------------------------
     let summary = "Pulse Gallery walkthrough\n"
