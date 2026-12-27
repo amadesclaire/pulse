@@ -136,6 +136,13 @@ fn widget_type_name(kind: pulse_widgets.WidgetKind) -> str {
         .GestureDetector { .. } => "GestureDetector",
         .Semantics { .. } => "Semantics",
         .StatefulHost { .. } => "StatefulHost",
+        .Stack { .. } => "Stack",
+        .AnimatedOpacity { .. } => "AnimatedOpacity",
+        .Opacity { .. } => "Opacity",
+        .ClipRect { .. } => "ClipRect",
+        .Translate { .. } => "Translate",
+        .InheritedBuilder { .. } => "InheritedBuilder",
+        .InheritedData { .. } => "InheritedData",
     }
 }
 

@@ -29,12 +29,12 @@
 |---|---:|---|---|---|---|
 | `flutter_test` | 40 / 51 | `packages/pulse_test` | T-017 | verified (`WidgetTester`, `Finder`, `WidgetMatcher`, `tap`/`tap_at`/`drag`, `pump`/`pump_and_settle`) | [T-017.md](evidence/T-017.md) |
 | `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | T-016 | verified (`Locale`, BCP-47 parse/format, `basic_locale_list_resolution`, RTL detection, `WidgetsLocalizations` & `MaterialLocalizations` for 7 locales) | [T-016.md](evidence/T-016.md) |
-| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | verified (`--version`, `--help`, `doctor`, `devices`, `create` with `--overwrite` & package-name validation, `analyze`, `test`, `build`, `run`; hot reload & multi-device pending) | [T-015.md](evidence/T-015.md) |
-| `flutter_driver` | 42 / 13 | `packages/pulse_driver` | T-039 | scaffolded | — |
+| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015, T-039 | verified (`--version`, `--help`, `doctor`, `devices`, `create`, `analyze`, `test`, `build` target packaging, `run` with hot reload, `reload`, `attach`, `inspect`) | [T-015.md](evidence/T-015.md), [T-039.md](evidence/T-039.md) |
+| `flutter_driver` | 42 / 13 | `packages/pulse_driver` | T-039 | verified (`SerializableFinder`, `DriverCommand`/`DriverResponse`, `DriverSession` automation: tap, scroll, enter_text, get_text, get_semantics, wait_for, reassemble, health) | [T-039.md](evidence/T-039.md) |
 | `integration_test` | 12 / 7 | `apps/gallery`, `packages/pulse_integration_test` | T-028 | implemented (end-to-end multi-package gallery walkthrough across Material, Cupertino, Scrolling, Text Input/IME, Navigation, Localizations, Hot Reload, and `GoldenDiff`) | [T-028.md](evidence/T-028.md) |
 | `flutter_goldens` | 2 / 2 | `packages/pulse_rasterizer`, `apps/gallery` | T-018, T-028 | implemented (`GoldenDiff` RGBA8888 surface comparison & PPM export verified across gallery screens) | [T-018.md](evidence/T-018.md), [T-028.md](evidence/T-028.md) |
 | `flutter_web_plugins` | 8 / 5 | `embedders/pulse_web` | TBD | missing | — |
-| `fuchsia_remote_debug_protocol` | 7 / 4 | `tools/pulse_vm_service` | T-039 | scaffolded | — |
+| `fuchsia_remote_debug_protocol` | 7 / 4 | `tools/pulse_vm_service` | T-039 | verified (JSON-RPC 2.0 service dispatcher: `ext.flutter.reassemble`, `ext.flutter.inspector.getRootWidgetSummaryTree`, `ext.flutter.inspector.getSemanticsTree`, `ext.flutter.driver`, `getVM`, frame stats) | [T-039.md](evidence/T-039.md) |
 
 ## 3. Engine & `dart:ui` (`engine/src/flutter/*`)
 
