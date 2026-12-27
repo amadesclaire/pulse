@@ -39,7 +39,10 @@ pub fn Ticker.start(mut t: Ticker, mut s: SchedulerBinding) -> u64 fails { pulse
     if t.is_active() { fail .InvalidState }
     t.active = true
     t.canceled = false
-    t.request(mut s)
+    // Flutter Ticker.start calls scheduleTick only when shouldScheduleTick
+    // (!muted && isActive && !scheduled). A muted ticker becomes active
+    // without requesting a frame; unmuting later schedules the tick.
+    if !t.muted { t.request(mut s) }
     // Flutter sets _startTime = currentFrameTimeStamp when a ticker starts while
     // a frame is in progress (after idle, before postFrameCallbacks), so the
     // first tick measures elapsed from the frame the ticker was started in,

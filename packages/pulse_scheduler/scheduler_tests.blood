@@ -259,3 +259,37 @@ test "set_frames_enabled re-enables frame scheduling like Flutter" {
     s.set_frames_enabled(true)
     assert s.has_scheduled_frame()
 }
+
+test "muted ticker start becomes active without requesting a frame" {
+    // Flutter Ticker.start only scheduleTick() when shouldScheduleTick
+    // (!muted && isActive && !scheduled). A ticker muted before start is
+    // active but does not request a frame until unmuted.
+    let h = TestScheduler.new()
+    let plain = Ticker.new(11)
+    plain.set_muted(true)
+    assert (plain.start(mut h.binding) ?? 1) == 0
+    assert plain.is_active() && !plain.is_ticking()
+    assert !h.binding.has_scheduled_frame()
+    assert h.pump_frame(us(1)).is_empty()
+    assert !h.binding.has_scheduled_frame()
+    // Plain set_muted has no binding borrow, so unmuting cannot request.
+    plain.set_muted(false)
+    assert plain.is_ticking()
+    assert !h.binding.has_scheduled_frame()
+    plain.stop(mut h.binding, false)
+    assert !plain.is_active()
+
+    let bound = Ticker.new(12)
+    bound.set_muted_with_binding(mut h.binding, true)
+    assert (bound.start(mut h.binding) ?? 1) == 0
+    assert bound.is_active() && !bound.is_ticking()
+    assert !h.binding.has_scheduled_frame()
+    assert h.pump_frame(us(1)).is_empty()
+    bound.set_muted_with_binding(mut h.binding, false)
+    assert bound.is_ticking()
+    assert h.binding.has_scheduled_frame()
+    let events = h.pump_frame(us(1))
+    assert events.len() == 1 && events[0].tag == 12
+    assert bound.on_frame(mut h.binding, events[0].timestamp) == .Some(us(0))
+    bound.stop(mut h.binding, false)
+}
