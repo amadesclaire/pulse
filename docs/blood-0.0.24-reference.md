@@ -69,3 +69,4 @@ blood test [PACKAGE_OR_FILE] [-k FILTER] --show-output
 blood lint
 ```
 Put tests in sibling `*_tests.blood` files or inline `test "name" { assert ... }` blocks.
+**CRITICAL FILENAME TRAP:** NEVER name a non-test library file `*_test.blood` or `*_tests.blood` (e.g., use `hit_testing.blood`, NEVER `hit_test.blood`)! Blood automatically puts `*_test.blood` / `*_tests.blood` files into a test-only batch that `blood test` loads but `blood build` EXCLUDES!

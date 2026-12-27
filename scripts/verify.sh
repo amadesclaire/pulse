@@ -14,6 +14,11 @@ blood check
 echo "==> blood test"
 blood test
 
+echo "==> blood build smoke (pulse_counter_app & pulse_cli)"
+blood build pulse_counter_app.main -o /tmp/pulse_verify_counter_bin
+blood build pulse_cli.main -o /tmp/pulse_verify_cli_bin
+rm -f /tmp/pulse_verify_counter_bin /tmp/pulse_verify_cli_bin
+
 echo "==> blood lint"
 blood lint
 
