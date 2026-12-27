@@ -1,0 +1,78 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_scheduler
+
+pub struct Ticker {
+    priv tag: u64
+    priv active: bool = false
+    priv pending: u64 = 0
+    priv muted: bool = false
+    priv origin: Option<pulse_foundation.Duration> = .None
+    pub force_frames: bool = false
+    pub canceled: bool = false
+}
+
+pub fn Ticker.new(tag: u64) -> Ticker { Ticker { tag } }
+pub fn Ticker.is_active(t: Ticker) -> bool { t.active }
+pub fn Ticker.is_ticking(t: Ticker) -> bool { t.is_active() && !t.muted }
+/// Gate tick delivery locally. For scheduler cancellation use set_muted_with_binding
+/// on both transitions, so the binding can also register the resumed tick.
+pub fn Ticker.set_muted(mut t: Ticker, muted: bool) { t.muted = muted }
+
+pub fn Ticker.set_muted_with_binding(mut t: Ticker, mut s: SchedulerBinding, muted: bool) {
+    t.set_muted(muted)
+    if !t.active { return }
+    if muted && t.pending != 0 {
+        s.cancel_frame_callback_with_id(t.pending)
+        t.pending = 0
+    } else if !muted && t.pending == 0 {
+        t.request(mut s)
+    }
+}
+
+fn Ticker.request(mut t: Ticker, mut s: SchedulerBinding) {
+    if t.force_frames { s.schedule_forced_frame() } else { s.schedule_frame() }
+    t.pending = s.schedule_frame_callback(t.tag, true)
+}
+
+pub fn Ticker.start(mut t: Ticker, mut s: SchedulerBinding) -> u64 fails { pulse_foundation.FoundationError } {
+    if t.is_active() { fail .InvalidState }
+    t.active = true
+    t.canceled = false
+    // Flutter Ticker.start calls scheduleTick only when shouldScheduleTick
+    // (!muted && isActive && !scheduled). A muted ticker becomes active
+    // without requesting a frame; unmuting later schedules the tick.
+    if !t.muted { t.request(mut s) }
+    // Flutter sets _startTime = currentFrameTimeStamp when a ticker starts while
+    // a frame is in progress (after idle, before postFrameCallbacks), so the
+    // first tick measures elapsed from the frame the ticker was started in,
+    // not from the first delivered tick. Upstream: Ticker.start.
+    let phase = s.scheduler_phase()
+    if phase is .TransientCallbacks | .MidFrameMicrotasks | .PersistentCallbacks {
+        t.origin = .Some(s.current_frame_timestamp())
+    }
+    t.pending
+}
+
+pub fn Ticker.stop(mut t: Ticker, mut s: SchedulerBinding, canceled: bool) {
+    if !t.is_active() { return }
+    s.cancel_frame_callback_with_id(t.pending)
+    t.pending = 0
+    t.origin = .None
+    t.active = false
+    t.canceled = canceled
+}
+
+pub fn Ticker.elapsed(t: Ticker, frame_timestamp: pulse_foundation.Duration) -> pulse_foundation.Duration {
+    if t.origin is .Some(start) { return frame_timestamp.sub(start) }
+    pulse_foundation.DURATION_ZERO
+}
+
+/// Route the tagged event even while muted so unmuting needs no binding borrow.
+pub fn Ticker.on_frame(mut t: Ticker, mut s: SchedulerBinding, frame_timestamp: pulse_foundation.Duration) -> Option<pulse_foundation.Duration> {
+    if t.pending == 0 { return .None }
+    t.request(mut s)
+    if t.muted { return .None }
+    if t.origin is .None { t.origin = .Some(frame_timestamp) }
+    .Some(t.elapsed(frame_timestamp))
+}

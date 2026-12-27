@@ -1,0 +1,295 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_scheduler
+
+fn us(n: i64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_microseconds(n)
+}
+
+test "Priority operators control test" {
+    assert PRIORITY_IDLE.add(10100).value == 10000
+    assert PRIORITY_ANIMATION.sub(10100).value == 90000
+    assert PRIORITY_TOUCH.sub(-10100).value == 210000
+    assert PRIORITY_IDLE.add(-20000).add(-1).value == -10001
+}
+
+test "Tasks are executed in the right order" {
+    let s = SchedulerBinding.new()
+    for n in [2i64, 23, 23, 11, 0, 80, 3] {
+        let _ = s.schedule_task(PRIORITY_IDLE.add(n), n.to_u64())
+    }
+    assert s.pop_next_task(PRIORITY_IDLE.add(100)) is .None
+    assert s.pop_next_task(PRIORITY_IDLE.add(50)) is .Some(a) && a.tag == 80
+    assert s.pop_next_task(PRIORITY_IDLE.add(50)) is .None
+    for id in [2i64, 3, 4, 7, 1, 5] {
+        assert s.pop_next_task(PRIORITY_IDLE) is .Some(b) && b.id == id.to_u64()
+    }
+    assert s.pop_next_task(PRIORITY_IDLE) is .None
+}
+
+test "cancel before and during transient dispatch" {
+    let s = SchedulerBinding.new()
+    let gone = s.schedule_frame_callback(1, true)
+    assert !s.has_scheduled_frame()
+    s.cancel_frame_callback_with_id(gone)
+    let first = s.schedule_frame_callback(2, false)
+    let later = s.schedule_frame_callback(3, false)
+    assert s.has_scheduled_frame()
+    s.step_begin_frame(.Some(us(12)))
+    assert s.pop_next_transient_callback() is .Some(c) && c.id == first && c.phase == .TransientCallbacks
+    assert s.scheduler_phase() == .TransientCallbacks
+    s.ensure_visual_update()
+    assert !s.has_scheduled_frame()
+    s.cancel_frame_callback_with_id(later)
+    s.schedule_frame_callback(4, false)
+    assert s.pop_next_transient_callback() is .None
+    assert s.scheduler_phase() == .MidFrameMicrotasks
+    assert s.handle_draw_frame().is_empty()
+    assert s.has_scheduled_frame()
+    let next = s.begin_frame(.Some(us(19)))
+    assert next.len() == 1 && next[0].tag == 4 && next[0].timestamp == us(7)
+    let _ = s.handle_draw_frame()
+}
+
+test "persistent and post snapshots allow reentrant registration and frame requests" {
+    let s = SchedulerBinding.new()
+    s.add_persistent_frame_callback(1)
+    s.add_post_frame_callback(2)
+    assert !s.has_scheduled_frame()
+    s.ensure_visual_update()
+    assert s.has_scheduled_frame()
+    s.begin_frame(.None)
+    s.ensure_visual_update()
+    let p = s.draw_frame_persistent()
+    assert p.len() == 1 && p[0].phase == .PersistentCallbacks
+    s.add_persistent_frame_callback(3)
+    s.add_post_frame_callback(4)
+    s.ensure_visual_update()
+    assert !s.has_scheduled_frame()
+    s.schedule_frame()
+    let post = s.step_draw_frame_post()
+    assert s.has_scheduled_frame() && s.scheduler_phase() == .PostFrameCallbacks
+    assert post.len() == 2 && post[0].tag == 2 && post[1].tag == 4
+    s.add_post_frame_callback(5)
+    s.finish_frame()
+    assert s.scheduler_phase() == .Idle && s.has_scheduled_frame()
+    s.begin_frame(.None)
+    let second = s.draw_frame_persistent()
+    assert second.len() == 2 && second[0].tag == 1 && second[1].tag == 3
+    let last = s.step_draw_frame_post()
+    assert last.len() == 1 && last[0].tag == 5 && last[0].phase == .PostFrameCallbacks
+    assert !s.has_scheduled_frame()
+    s.schedule_frame()
+    s.finish_frame()
+    assert s.has_scheduled_frame()
+    s.begin_frame(.None)
+    assert s.handle_draw_frame().len() == 2
+}
+
+test "currentSystemFrameTimeStamp is the raw timestamp" {
+    let s = SchedulerBinding.new()
+    s.reset_epoch()
+    for n in [2i64, 4, 6, 8] {
+        if n == 6 { s.set_time_dilation(2.0) }
+        s.begin_frame(.Some(us(n)))
+        assert s.current_system_frame_timestamp() == us(n)
+        let expected = if n == 2 { 0 } else if n == 8 { 3 } else { 2 }
+        assert s.current_frame_timestamp() == us(expected)
+        let _ = s.handle_draw_frame()
+    }
+    assert s.epoch_start() == us(2)
+    s.begin_frame(.None)
+    assert s.current_frame_timestamp() == us(3)
+    let _ = s.handle_draw_frame()
+    s.begin_frame(.Some(us(9)))
+    assert s.current_frame_timestamp() == us(4)
+    let _ = s.handle_draw_frame()
+}
+
+test "Ticker mute control test" {
+    let s = SchedulerBinding.new()
+    let t = Ticker.new(42)
+    assert !t.is_active()
+    let id = t.start(mut s) ?? 0
+    assert id > 0 && t.is_ticking()
+    let again = try t.start(mut s)
+    assert again.err() == .Some(pulse_foundation.FoundationError.InvalidState)
+    assert s.begin_frame(.Some(us(10)))[0].id == id
+    assert t.on_frame(mut s, us(0)) == .Some(us(0))
+    let _ = s.handle_draw_frame()
+    assert s.has_scheduled_frame()
+    t.set_muted(true)
+    assert t.is_active() && !t.is_ticking()
+    assert s.begin_frame(.Some(us(20)))[0].tag == 42
+    assert t.on_frame(mut s, us(10)) is .None
+    let _ = s.handle_draw_frame()
+    t.set_muted(false)
+    assert s.begin_frame(.Some(us(30)))[0].tag == 42
+    assert t.on_frame(mut s, us(20)) == .Some(us(20))
+    t.stop(mut s, true)
+    let _ = s.handle_draw_frame()
+    assert !t.is_active() && !t.is_ticking()
+    assert s.begin_frame(.None).is_empty()
+    let _ = s.handle_draw_frame()
+    assert (t.start(mut s) ?? 0) > id
+    t.stop(mut s, false)
+    t.stop(mut s, false)
+    assert t.elapsed(us(55)) == us(0)
+}
+
+test "forced frames and deterministic pumping" {
+    let h = TestScheduler.new()
+    h.clock.set(us(15))
+    h.binding.frames_enabled = false
+    h.binding.schedule_frame()
+    assert h.pump_until_no_frame_scheduled(us(3), 2) == 0
+    h.binding.schedule_forced_frame()
+    assert h.pump_until_no_frame_scheduled(us(3), 0) == 0
+    assert h.pump_until_no_frame_scheduled(us(3), 2) == 1
+    assert h.clock.now() == us(18)
+    h.binding.frames_enabled = true
+    h.binding.schedule_frame_callback(1, false)
+    h.binding.add_persistent_frame_callback(2)
+    h.binding.add_post_frame_callback(3)
+    let events = h.pump_frames(2, us(3))
+    assert events.len() == 4 && events[0].tag == 1 && events[1].tag == 2
+    assert events[2].tag == 3 && events[3].tag == 2 && events[3].timestamp == us(6)
+}
+
+test "Ticker can be sped up and slowed down with time dilation" {
+    for scale in [0.5f64, 2.0] {
+        let h = TestScheduler.new()
+        h.binding.time_dilation = scale
+        let t = Ticker.new(8)
+        assert (t.start(mut h.binding) ?? 0) > 0
+        let first = h.pump_frame(us(10000))
+        assert t.on_frame(mut h.binding, first[0].timestamp) == .Some(us(0))
+        let second = h.pump_frame(us(10000))
+        let expected = if scale == 0.5 { us(20000) } else { us(5000) }
+        assert t.on_frame(mut h.binding, second[0].timestamp) == .Some(expected)
+        t.stop(mut h.binding, false)
+        assert !t.canceled
+    }
+}
+
+test "Ticker.forceFrames requests forced frames and binding-aware mute unschedules" {
+    let h = TestScheduler.new()
+    h.binding.frames_enabled = false
+    let t = Ticker.new(5)
+    t.force_frames = true
+    assert (t.start(mut h.binding) ?? 0) > 0 && h.binding.has_scheduled_frame()
+    t.set_muted_with_binding(mut h.binding, true)
+    assert h.pump_frame(us(1)).is_empty()
+    assert t.is_active() && !h.binding.has_scheduled_frame()
+    t.set_muted_with_binding(mut h.binding, false)
+    t.set_muted_with_binding(mut h.binding, false)
+    assert h.binding.has_scheduled_frame()
+    let events = h.pump_frame(us(1))
+    assert events.len() == 1 && events[0].tag == 5
+    t.stop(mut h.binding, true)
+    assert t.canceled && t.on_frame(mut h.binding, us(9)) is .None
+}
+
+test "post-frame visual update and reset after warmup" {
+    let s = SchedulerBinding.new()
+    s.begin_frame(.None)
+    s.draw_frame_persistent()
+    s.step_draw_frame_post()
+    s.ensure_visual_update()
+    s.finish_frame()
+    assert s.has_scheduled_frame()
+    s.begin_frame(.Some(us(99)))
+    assert s.current_frame_timestamp() == us(0)
+    s.handle_draw_frame()
+    s.begin_frame(.Some(us(105)))
+    s.handle_draw_frame()
+    s.reset_epoch()
+    assert s.epoch_start() == us(6)
+    s.begin_frame(.Some(us(201)))
+    assert s.current_frame_timestamp() == us(6)
+    let _ = s.handle_draw_frame()
+}
+
+test "muted ticker stops requesting frames" {
+    let h = TestScheduler.new()
+    let t = Ticker.new(7)
+    assert (t.start(mut h.binding) ?? 0) > 0
+    assert h.binding.has_scheduled_frame()
+    // Muting cancels the pending callback: the frame still runs, but the
+    // ticker no longer fires in it (Flutter: muted => unscheduleTick).
+    t.set_muted_with_binding(mut h.binding, true)
+    assert t.is_active() && !t.is_ticking()
+    let muted = h.pump_frame(us(1))
+    assert muted.is_empty()
+    assert !h.binding.has_scheduled_frame()
+    // Unmuting reschedules the tick and requests a new frame.
+    t.set_muted_with_binding(mut h.binding, false)
+    assert t.is_ticking()
+    assert h.binding.has_scheduled_frame()
+    let resumed = h.pump_frame(us(1))
+    assert resumed.len() == 1 && resumed[0].tag == 7
+    t.stop(mut h.binding, false)
+}
+
+test "Ticker started during a frame measures from mid-frame timestamp" {
+    let s = SchedulerBinding.new()
+    s.begin_frame(.Some(us(100)))
+    s.draw_frame_persistent()
+    let t = Ticker.new(9)
+    // Starting during persistent callbacks adopts the current frame timestamp
+    // as the ticker's start time (Flutter: Ticker.start sets _startTime).
+    assert (t.start(mut s) ?? 0) > 0
+    s.step_draw_frame_post()
+    s.finish_frame()
+    let events = s.begin_frame(.Some(us(116)))
+    assert events.len() == 1 && events[0].tag == 9 && events[0].timestamp == us(16)
+    // Elapsed is measured from the mid-frame start (us 0), not from this tick.
+    assert t.on_frame(mut s, events[0].timestamp) == .Some(us(16))
+    let _ = s.handle_draw_frame()
+    t.stop(mut s, false)
+}
+
+test "set_frames_enabled re-enables frame scheduling like Flutter" {
+    let s = SchedulerBinding.new()
+    s.set_frames_enabled(false)
+    s.schedule_frame()
+    assert !s.has_scheduled_frame()
+    s.set_frames_enabled(true)
+    assert s.has_scheduled_frame()
+    s.set_frames_enabled(true)
+    assert s.has_scheduled_frame()
+}
+
+test "muted ticker start becomes active without requesting a frame" {
+    // Flutter Ticker.start only scheduleTick() when shouldScheduleTick
+    // (!muted && isActive && !scheduled). A ticker muted before start is
+    // active but does not request a frame until unmuted.
+    let h = TestScheduler.new()
+    let plain = Ticker.new(11)
+    plain.set_muted(true)
+    assert (plain.start(mut h.binding) ?? 1) == 0
+    assert plain.is_active() && !plain.is_ticking()
+    assert !h.binding.has_scheduled_frame()
+    assert h.pump_frame(us(1)).is_empty()
+    assert !h.binding.has_scheduled_frame()
+    // Plain set_muted has no binding borrow, so unmuting cannot request.
+    plain.set_muted(false)
+    assert plain.is_ticking()
+    assert !h.binding.has_scheduled_frame()
+    plain.stop(mut h.binding, false)
+    assert !plain.is_active()
+
+    let bound = Ticker.new(12)
+    bound.set_muted_with_binding(mut h.binding, true)
+    assert (bound.start(mut h.binding) ?? 1) == 0
+    assert bound.is_active() && !bound.is_ticking()
+    assert !h.binding.has_scheduled_frame()
+    assert h.pump_frame(us(1)).is_empty()
+    bound.set_muted_with_binding(mut h.binding, false)
+    assert bound.is_ticking()
+    assert h.binding.has_scheduled_frame()
+    let events = h.pump_frame(us(1))
+    assert events.len() == 1 && events[0].tag == 12
+    assert bound.on_frame(mut h.binding, events[0].timestamp) == .Some(us(0))
+    bound.stop(mut h.binding, false)
+}

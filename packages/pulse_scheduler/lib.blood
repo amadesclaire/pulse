@@ -1,11 +1,208 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
 namespace pulse_scheduler
 
-/// Placeholder marker replaced by T-002 (Scheduler, Ticker & FakeClock).
-pub fn package_ready() -> bool {
-    let _z = pulse_foundation.DURATION_ZERO
-    true
+@derive(Copy, Eq, Show)
+pub enum SchedulerPhase {
+    Idle,
+    TransientCallbacks,
+    MidFrameMicrotasks,
+    PersistentCallbacks,
+    PostFrameCallbacks,
 }
 
-test "pulse_scheduler baseline smoke" {
-    assert package_ready()
+@derive(Copy, Eq, Show)
+pub struct FiredCallback {
+    pub id: u64
+    pub tag: u64
+    pub timestamp: pulse_foundation.Duration
+    pub phase: SchedulerPhase
+}
+
+@derive(Copy)
+struct Registration {
+    id: u64
+    tag: u64
+}
+
+pub struct SchedulerBinding {
+    pub frames_enabled: bool = true
+    pub time_dilation: f64 = 1.0
+    priv phase: SchedulerPhase = .Idle
+    priv scheduled: bool = false
+    priv ids: pulse_foundation.IdGen
+    priv raw: pulse_foundation.Duration = pulse_foundation.DURATION_ZERO
+    priv timestamp: pulse_foundation.Duration = pulse_foundation.DURATION_ZERO
+    priv epoch: pulse_foundation.Duration = pulse_foundation.DURATION_ZERO
+    priv first: Option<pulse_foundation.Duration> = .None
+    priv epoch_scale: f64 = 1.0
+    priv pending: Vec<u64>
+    priv dispatch: Vec<u64>
+    priv tags: Map<u64, u64>
+    priv cursor: u64 = 0
+    priv persistent: Vec<Registration>
+    priv post: Vec<Registration>
+    priv tasks: Vec<ScheduledTask>
+}
+
+pub fn SchedulerBinding.new() -> SchedulerBinding {
+    SchedulerBinding {
+        ids: pulse_foundation.IdGen.new()
+        pending: Vec.new<u64>()
+        dispatch: Vec.new<u64>()
+        tags: Map.new<u64, u64>()
+        persistent: Vec.new<Registration>()
+        post: Vec.new<Registration>()
+        tasks: Vec.new<ScheduledTask>()
+    }
+}
+
+pub fn SchedulerBinding.scheduler_phase(s: SchedulerBinding) -> SchedulerPhase { s.phase }
+pub fn SchedulerBinding.has_scheduled_frame(s: SchedulerBinding) -> bool { s.scheduled }
+pub fn SchedulerBinding.current_system_frame_timestamp(s: SchedulerBinding) -> pulse_foundation.Duration { s.raw }
+pub fn SchedulerBinding.epoch_start(s: SchedulerBinding) -> pulse_foundation.Duration { s.epoch }
+
+pub fn SchedulerBinding.current_frame_timestamp(s: SchedulerBinding) -> pulse_foundation.Duration {
+    assert s.phase != .Idle
+    s.timestamp
+}
+
+pub fn SchedulerBinding.reset_epoch(mut s: SchedulerBinding) {
+    s.epoch = s.timestamp
+    s.first = .None
+    s.epoch_scale = s.time_dilation
+}
+
+pub fn SchedulerBinding.set_time_dilation(mut s: SchedulerBinding, scale: f64) {
+    assert scale > 0.0
+    s.time_dilation = scale
+    if scale != s.epoch_scale { s.reset_epoch() }
+}
+
+pub fn SchedulerBinding.schedule_frame(mut s: SchedulerBinding) {
+    if s.frames_enabled { s.scheduled = true }
+}
+
+pub fn SchedulerBinding.schedule_forced_frame(mut s: SchedulerBinding) {
+    s.scheduled = true
+}
+
+/// Mirrors Flutter's `framesEnabled` setter: re-enabling frames requests a
+/// frame. Direct writes to the pub `frames_enabled` field are the host's
+/// escape hatch and do not request a frame. Upstream: SchedulerBinding._setFramesEnabledState.
+pub fn SchedulerBinding.set_frames_enabled(mut s: SchedulerBinding, enabled: bool) {
+    if s.frames_enabled == enabled { return }
+    s.frames_enabled = enabled
+    if enabled { s.schedule_frame() }
+}
+
+pub fn SchedulerBinding.ensure_visual_update(mut s: SchedulerBinding) {
+    if s.phase is .Idle | .PostFrameCallbacks { s.schedule_frame() }
+}
+
+pub fn SchedulerBinding.schedule_frame_callback(mut s: SchedulerBinding, tag: u64, rescheduling: bool) -> u64 {
+    if !rescheduling { s.schedule_frame() }
+    let id = s.ids.alloc().raw
+    s.pending.push(id)
+    s.tags.insert(id, tag)
+    id
+}
+
+pub fn SchedulerBinding.cancel_frame_callback_with_id(mut s: SchedulerBinding, id: u64) {
+    let _ = s.tags.remove(id)
+}
+
+pub fn SchedulerBinding.add_persistent_frame_callback(mut s: SchedulerBinding, tag: u64) -> u64 {
+    let id = s.ids.alloc().raw
+    s.persistent.push(Registration { id, tag })
+    id
+}
+
+pub fn SchedulerBinding.add_post_frame_callback(mut s: SchedulerBinding, tag: u64) -> u64 {
+    let id = s.ids.alloc().raw
+    s.post.push(Registration { id, tag })
+    id
+}
+
+/// Freeze only the order. Tags remain removable until the callback is popped.
+pub fn SchedulerBinding.step_begin_frame(mut s: SchedulerBinding, raw_timestamp: Option<pulse_foundation.Duration>) {
+    assert s.phase == .Idle
+    s.set_time_dilation(s.time_dilation)
+    if raw_timestamp is .Some(raw) {
+        s.raw = raw
+        if s.first is .None { s.first = .Some(raw) }
+    }
+    if s.first is .Some(origin) {
+        let delta = s.raw.sub(origin).in_microseconds
+        let scaled = std.f64.round(delta.to_f64() / s.time_dilation).to_i64()
+        s.timestamp = s.epoch.add(pulse_foundation.Duration.from_microseconds(scaled))
+    }
+    s.scheduled = false
+    s.phase = .TransientCallbacks
+    std.mem.swap(mut s.dispatch, mut s.pending)
+    s.cursor = 0
+}
+
+/// Drain through None to enter MidFrameMicrotasks.
+pub fn SchedulerBinding.pop_next_transient_callback(mut s: SchedulerBinding) -> Option<FiredCallback> {
+    assert s.phase == .TransientCallbacks
+    while s.cursor < s.dispatch.len() {
+        let id = s.dispatch[s.cursor]
+        s.cursor = s.cursor + 1
+        if s.tags.remove(id) is .Some(tag) {
+            return .Some(FiredCallback { id, tag, timestamp: s.timestamp, phase: s.phase })
+        }
+    }
+    s.dispatch.clear()
+    s.phase = .MidFrameMicrotasks
+    .None
+}
+
+pub fn SchedulerBinding.begin_frame(mut s: SchedulerBinding, raw_timestamp: Option<pulse_foundation.Duration>) -> Vec<FiredCallback> {
+    s.step_begin_frame(raw_timestamp)
+    let events = Vec.new<FiredCallback>()
+    while s.pop_next_transient_callback() is .Some(event) {
+        events.push(event)
+    }
+    events
+}
+
+fn snapshot(entries: Vec<Registration>, s: SchedulerBinding) -> Vec<FiredCallback> {
+    let events = Vec.with_capacity<FiredCallback>(entries.len())
+    for entry in entries {
+        events.push(FiredCallback { id: entry.id, tag: entry.tag, timestamp: s.timestamp, phase: s.phase })
+    }
+    events
+}
+
+pub fn SchedulerBinding.draw_frame_persistent(mut s: SchedulerBinding) -> Vec<FiredCallback> {
+    assert s.phase == .MidFrameMicrotasks
+    s.phase = .PersistentCallbacks
+    snapshot(s.persistent, s)
+}
+
+/// Use this split for dispatch with live post-frame phase, then call finish_frame.
+pub fn SchedulerBinding.step_draw_frame_post(mut s: SchedulerBinding) -> Vec<FiredCallback> {
+    assert s.phase == .PersistentCallbacks
+    s.phase = .PostFrameCallbacks
+    let events = snapshot(s.post, s)
+    s.post.clear()
+    events
+}
+
+pub fn SchedulerBinding.finish_frame(mut s: SchedulerBinding) {
+    assert s.phase == .PostFrameCallbacks
+    s.phase = .Idle
+}
+
+pub fn SchedulerBinding.draw_frame_post(mut s: SchedulerBinding) -> Vec<FiredCallback> {
+    let events = s.step_draw_frame_post()
+    s.finish_frame()
+    events
+}
+
+pub fn SchedulerBinding.handle_draw_frame(mut s: SchedulerBinding) -> Vec<FiredCallback> {
+    let events = s.draw_frame_persistent()
+    events.append_copy(s.draw_frame_post())
+    events
 }
