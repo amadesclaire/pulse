@@ -1,0 +1,40 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_animation
+
+// Port of `AnimationStatus` from
+// packages/flutter/lib/src/animation/animation.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause).
+
+/// The status of an animation.
+@derive(Copy, Eq, Show)
+pub enum AnimationStatus {
+    /// The animation is stopped at the beginning.
+    Dismissed,
+    /// The animation is running from beginning to end.
+    Forward,
+    /// The animation is running backwards, from end to beginning.
+    Reverse,
+    /// The animation is stopped at the end.
+    Completed,
+}
+
+/// Whether the animation is stopped at the beginning.
+pub fn AnimationStatus.is_dismissed(s: AnimationStatus) -> bool {
+    s == .Dismissed
+}
+
+/// Whether the animation is stopped at the end.
+pub fn AnimationStatus.is_completed(s: AnimationStatus) -> bool {
+    s == .Completed
+}
+
+/// Whether the animation is running in either direction.
+pub fn AnimationStatus.is_animating(s: AnimationStatus) -> bool {
+    s is .Forward | .Reverse
+}
+
+/// Whether the current aim of the animation is toward completion.
+pub fn AnimationStatus.is_forward_or_completed(s: AnimationStatus) -> bool {
+    s is .Forward | .Completed
+}

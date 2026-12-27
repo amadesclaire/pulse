@@ -1,0 +1,834 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_animation
+
+// Behavioral tests for pulse_animation (T-012).
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/test/animation/curves_test.dart
+//   packages/flutter/test/animation/tween_test.dart
+//   packages/flutter/test/animation/animation_controller_test.dart
+//
+// Curve sample values below were captured from the pinned Flutter SDK
+// (`Curves.*.transform`) and are never regenerated from Pulse.
+// AnimationController tests drive pulse_scheduler.TestScheduler + FakeClock
+// (no wall clock). The first pumped frame always reports elapsed 0, matching
+// Flutter's Ticker: tests therefore pump once to arm the ticker, then pump
+// the elapsed deltas.
+
+priv fn close_to(actual: f64, expected: f64, epsilon: f64) -> bool {
+    if actual == expected {
+        return true
+    }
+    let d = actual - expected
+    let a = if d < 0.0 { -d } else { d }
+    a <= epsilon
+}
+
+priv fn ms(n: i64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(n)
+}
+
+priv fn us(n: i64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_microseconds(n)
+}
+
+priv fn in_range(x: f64, lo: f64, hi: f64) -> bool {
+    x >= lo && x <= hi
+}
+
+priv fn stays_in_unit(c: Curve) -> bool {
+    let samples = [0.0f64, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    for t in samples {
+        let v = c.transform(t)
+        if v < 0.0 || v > 1.0 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn estimate_min(c: Curve) -> f64 {
+    let samples = [0.0f64, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    let m = c.transform(0.0)
+    for t in samples {
+        let v = c.transform(t)
+        if v < m {
+            m = v
+        }
+    }
+    m
+}
+
+priv fn estimate_max(c: Curve) -> f64 {
+    let samples = [0.0f64, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    let m = c.transform(0.0)
+    for t in samples {
+        let v = c.transform(t)
+        if v > m {
+            m = v
+        }
+    }
+    m
+}
+
+priv fn max_slope_ok(c: Curve, maximum_slope: f64) -> bool {
+    let delta = 0.005f64
+    let i: i64 = 0
+    while i.to_f64() * delta < 1.0 - delta {
+        let x = i.to_f64() * delta
+        let dy = c.transform(x) - c.transform(x + delta)
+        let ady = if dy < 0.0 { -dy } else { dy }
+        if ady >= delta * maximum_slope {
+            return false
+        }
+        i = i + 1
+    }
+    true
+}
+
+priv fn pump_controller(mut h: pulse_scheduler.TestScheduler, mut c: AnimationController, delta: pulse_foundation.Duration) -> AnimationTickResult {
+    h.clock.advance(delta)
+    let _events = h.binding.begin_frame(.Some(h.clock.now()))
+    let ts = h.binding.current_frame_timestamp()
+    let result = c.tick(mut h.binding, ts)
+    let _ = h.binding.handle_draw_frame()
+    result
+}
+
+priv fn controller_100ms() -> AnimationController {
+    AnimationController.new(0.0, .Some(ms(100)), .None, 0.0, 1.0)
+}
+
+// ---------------------------------------------------------------------------
+// Curves (curves_test.dart)
+// ---------------------------------------------------------------------------
+
+test "Curve flipped control test" {
+    let ease = CURVE_EASE
+    let flipped = ease.flipped()
+    assert flipped.transform(0.0) < 0.001
+    assert flipped.transform(0.5) < ease.transform(0.5)
+    assert flipped.transform(1.0) > 0.999
+    assert close_to(flipped.transform(0.5), 0.19800774455070491, 1e-12)
+}
+
+test "Threshold has a threshold" {
+    let step = Curve.Threshold { threshold: 0.25 }
+    assert step.transform(0.0) == 0.0
+    assert step.transform(0.24) == 0.0
+    assert step.transform(0.25) == 1.0
+    assert step.transform(0.26) == 1.0
+    assert step.transform(1.0) == 1.0
+}
+
+test "Curve is continuous" {
+    assert max_slope_ok(CURVE_LINEAR, 20.0)
+    assert max_slope_ok(CURVE_DECELERATE, 20.0)
+    assert max_slope_ok(CURVE_FAST_OUT_SLOW_IN, 20.0)
+    assert max_slope_ok(CURVE_SLOW_MIDDLE, 20.0)
+    assert max_slope_ok(Curve.BounceIn, 20.0)
+    assert max_slope_ok(Curve.BounceOut, 20.0)
+    assert max_slope_ok(Curve.BounceInOut, 20.0)
+    assert max_slope_ok(Curve.ElasticOut, 20.0)
+    assert max_slope_ok(Curve.ElasticInOut, 20.0)
+    assert max_slope_ok(CURVE_EASE, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_SINE, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_QUAD, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_CUBIC, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_QUART, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_QUINT, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_EXPO, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_CIRC, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_SINE, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_QUAD, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_CUBIC, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_QUART, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_QUINT, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_EXPO, 20.0)
+    assert max_slope_ok(CURVE_EASE_OUT_CIRC, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT_SINE, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT_QUAD, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT_CUBIC, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT_QUART, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT_QUINT, 20.0)
+    assert max_slope_ok(CURVE_EASE_IN_OUT_CIRC, 20.0)
+}
+
+test "Bounce stays in bounds" {
+    assert stays_in_unit(Curve.BounceIn)
+    assert stays_in_unit(Curve.BounceOut)
+    assert stays_in_unit(Curve.BounceInOut)
+}
+
+test "Elastic overshoots its bounds" {
+    assert estimate_min(Curve.ElasticIn) < 0.0
+    assert estimate_max(Curve.ElasticIn) <= 1.0
+    assert estimate_min(Curve.ElasticOut) >= 0.0
+    assert estimate_max(Curve.ElasticOut) > 1.0
+    assert estimate_min(Curve.ElasticInOut) < 0.0
+    assert estimate_max(Curve.ElasticInOut) > 1.0
+}
+
+test "Back overshoots its bounds" {
+    assert estimate_min(CURVE_EASE_IN_BACK) < 0.0
+    assert estimate_max(CURVE_EASE_IN_BACK) <= 1.0
+    assert estimate_min(CURVE_EASE_OUT_BACK) >= 0.0
+    assert estimate_max(CURVE_EASE_OUT_BACK) > 1.0
+    assert estimate_min(CURVE_EASE_IN_OUT_BACK) < 0.0
+    assert estimate_max(CURVE_EASE_IN_OUT_BACK) > 1.0
+}
+
+test "Decelerate does so" {
+    assert estimate_min(CURVE_DECELERATE) >= 0.0
+    assert estimate_max(CURVE_DECELERATE) <= 1.0
+    let d1 = CURVE_DECELERATE.transform(0.2) - CURVE_DECELERATE.transform(0.0)
+    let d2 = CURVE_DECELERATE.transform(1.0) - CURVE_DECELERATE.transform(0.8)
+    assert d2 < d1
+}
+
+test "Cubic transformInternal clamps values outside the unit interval" {
+    assert CURVE_EASE_OUT.transform_internal(2.0) == 1.0
+    assert CURVE_EASE_OUT.transform_internal(-1.0) == 0.0
+}
+
+test "Curve transform method should return 0.0 for t=0.0 and 1.0 for t=1.0" {
+    assert Curve.SawTooth { count: 2 }.transform(0.0) == 0.0
+    assert Curve.SawTooth { count: 2 }.transform(1.0) == 1.0
+    assert Curve.interval(0.0, 1.0, CURVE_LINEAR).transform(0.0) == 0.0
+    assert Curve.interval(0.0, 1.0, CURVE_LINEAR).transform(1.0) == 1.0
+    assert Curve.Threshold { threshold: 0.5 }.transform(0.0) == 0.0
+    assert Curve.Threshold { threshold: 0.5 }.transform(1.0) == 1.0
+    assert Curve.ElasticIn.transform(0.0) == 0.0
+    assert Curve.ElasticIn.transform(1.0) == 1.0
+    assert Curve.ElasticOut.transform(0.0) == 0.0
+    assert Curve.ElasticOut.transform(1.0) == 1.0
+    assert Curve.ElasticInOut.transform(0.0) == 0.0
+    assert Curve.ElasticInOut.transform(1.0) == 1.0
+    assert CURVE_LINEAR.transform(0.0) == 0.0
+    assert CURVE_LINEAR.transform(1.0) == 1.0
+    assert CURVE_EASE_IN_OUT_EXPO.transform(0.0) == 0.0
+    assert CURVE_EASE_IN_OUT_EXPO.transform(1.0) == 1.0
+    assert CURVE_EASE_IN_OUT_EXPO.flipped().transform(0.0) == 0.0
+    assert CURVE_EASE_IN_OUT_EXPO.flipped().transform(1.0) == 1.0
+    assert CURVE_DECELERATE.transform(0.0) == 0.0
+    assert CURVE_DECELERATE.transform(1.0) == 1.0
+    assert Curve.BounceIn.transform(0.0) == 0.0
+    assert Curve.BounceIn.transform(1.0) == 1.0
+    assert Curve.BounceOut.transform(0.0) == 0.0
+    assert Curve.BounceOut.transform(1.0) == 1.0
+    assert Curve.BounceInOut.transform(0.0) == 0.0
+    assert Curve.BounceInOut.transform(1.0) == 1.0
+}
+
+test "Pinned Flutter curve samples" {
+    assert close_to(CURVE_EASE.transform(0.5), 0.80199225544929509, 1e-12)
+    assert close_to(CURVE_EASE_IN.transform(0.5), 0.31640625, 1e-12)
+    assert close_to(CURVE_EASE_OUT.transform(0.5), 0.68359375, 1e-12)
+    assert close_to(CURVE_EASE_IN_OUT.transform(0.5), 0.5, 1e-12)
+    assert close_to(CURVE_FAST_OUT_SLOW_IN.transform(0.5), 0.77558048069477081, 1e-12)
+    assert close_to(CURVE_EASE_IN_OUT_CUBIC.transform(0.5), 0.516875, 1e-12)
+    assert close_to(CURVE_DECELERATE.transform(0.5), 0.75, 1e-12)
+    assert close_to(Curve.BounceIn.transform(0.5), 0.234375, 1e-12)
+    assert close_to(Curve.BounceOut.transform(0.5), 0.765625, 1e-12)
+    assert close_to(Curve.BounceInOut.transform(0.5), 0.5, 1e-12)
+    assert close_to(Curve.ElasticOut.transform(0.2), 1.25, 1e-12)
+    assert close_to(Curve.ElasticIn.transform(0.8), -0.25, 1e-12)
+    assert close_to(Curve.ElasticInOut.transform(0.6), 1.125, 1e-12)
+    let interval = Curve.interval(0.25, 0.75, CURVE_LINEAR)
+    assert interval.transform(0.25) == 0.0
+    assert close_to(interval.transform(0.5), 0.5, 1e-12)
+    assert interval.transform(0.75) == 1.0
+    let interval_ease = Curve.interval(0.25, 0.75, CURVE_EASE)
+    assert close_to(interval_ease.transform(0.5), 0.80199225544929509, 1e-12)
+    assert close_to(Curve.SawTooth { count: 3 }.transform(0.5), 0.5, 1e-12)
+    assert close_to(Curve.SawTooth { count: 3 }.transform(0.4), 0.2, 1e-12)
+}
+
+test "Interval and SawTooth and Cubic constructors" {
+    let cubic = Curve.Cubic { a: 0.42, b: 0.0, c: 1.0, d: 1.0 }
+    assert close_to(cubic.transform(0.5), CURVE_EASE_IN.transform(0.5), 1e-15)
+}
+
+// ---------------------------------------------------------------------------
+// Tweens (tween_test.dart)
+// ---------------------------------------------------------------------------
+
+test "SizeTween control test" {
+    let tween = SizeTween.new(pulse_geometry.SIZE_ZERO, pulse_geometry.Size.new(20.0, 30.0))
+    assert tween.lerp(0.5) == pulse_geometry.Size.new(10.0, 15.0)
+    assert tween.transform(0.0) == pulse_geometry.SIZE_ZERO
+    assert tween.transform(1.0) == pulse_geometry.Size.new(20.0, 30.0)
+}
+
+test "IntTween control test" {
+    let tween = IntTween.new(5, 9)
+    assert tween.lerp(0.5) == 7
+    assert tween.lerp(0.7) == 8
+    assert tween.transform(0.0) == 5
+    assert tween.transform(1.0) == 9
+}
+
+test "RectTween control test" {
+    let a = pulse_geometry.Rect.from_ltwh(5.0, 3.0, 7.0, 11.0)
+    let b = pulse_geometry.Rect.from_ltwh(8.0, 12.0, 14.0, 18.0)
+    let tween = RectTween.new(a, b)
+    assert tween.lerp(0.5) == pulse_geometry.Rect.lerp(a, b, 0.5)
+}
+
+test "ColorTween control test" {
+    let tween = ColorTween.new(pulse_display_list.Color.new(0xff000000), pulse_display_list.Color.new(0xffffffff))
+    assert tween.lerp(0.0) == pulse_display_list.Color.new(0xff000000)
+    // Pinned Flutter Color.lerp (component lerp + toARGB32), not the stale
+    // tween_test.dart 0x7f/0xb2 integers. Live SDK: 0.5 -> 0xff808080, 0.7 -> 0xffb3b3b3.
+    assert tween.lerp(0.5) == pulse_display_list.Color.lerp(pulse_display_list.Color.new(0xff000000), pulse_display_list.Color.new(0xffffffff), 0.5)
+    assert tween.lerp(0.5) == pulse_display_list.Color.new(0xff808080)
+    assert tween.lerp(0.7) == pulse_display_list.Color.new(0xffb3b3b3)
+    assert tween.lerp(1.0) == pulse_display_list.Color.new(0xffffffff)
+}
+
+test "StepTween control test" {
+    let tween = StepTween.new(5, 9)
+    assert tween.lerp(0.5) == 7
+    assert tween.lerp(0.7) == 7
+}
+
+test "CurveTween control test" {
+    let tween = CurveTween.new(CURVE_EASE_IN)
+    assert tween.transform(0.0) == 0.0
+    assert tween.transform(0.5) == 0.31640625
+    assert tween.transform(1.0) == 1.0
+    assert tween.lerp(0.5) == 0.31640625
+}
+
+test "DoubleTween OffsetTween AlignmentTween EdgeInsetsTween" {
+    let d = DoubleTween.new(0.30, 0.50)
+    assert close_to(d.lerp(0.5), 0.40, 1e-15)
+    assert d.transform(0.0) == 0.30
+    assert d.transform(1.0) == 0.50
+    let o = OffsetTween.new(pulse_geometry.Offset.new(0.0, 0.0), pulse_geometry.Offset.new(10.0, 20.0))
+    assert o.lerp(0.5) == pulse_geometry.Offset.new(5.0, 10.0)
+    let a = AlignmentTween.new(pulse_geometry.ALIGNMENT_TOP_LEFT, pulse_geometry.ALIGNMENT_TOP_RIGHT)
+    assert a.lerp(0.5) == pulse_geometry.Alignment.new(0.0, -1.0)
+    let e = EdgeInsetsTween.new(pulse_geometry.EDGE_INSETS_ZERO, pulse_geometry.EdgeInsets.all(10.0))
+    assert e.lerp(0.5) == pulse_geometry.EdgeInsets.all(5.0)
+}
+
+// ---------------------------------------------------------------------------
+// AnimationStatus
+// ---------------------------------------------------------------------------
+
+test "AnimationStatus is_dismissed is_completed is_animating" {
+    assert AnimationStatus.Dismissed.is_dismissed()
+    assert !AnimationStatus.Dismissed.is_completed()
+    assert !AnimationStatus.Dismissed.is_animating()
+    assert AnimationStatus.Completed.is_completed()
+    assert !AnimationStatus.Completed.is_animating()
+    assert AnimationStatus.Forward.is_animating()
+    assert AnimationStatus.Reverse.is_animating()
+    assert AnimationStatus.Forward.is_forward_or_completed()
+    assert AnimationStatus.Completed.is_forward_or_completed()
+    assert !AnimationStatus.Reverse.is_forward_or_completed()
+    assert !AnimationStatus.Dismissed.is_forward_or_completed()
+}
+
+// ---------------------------------------------------------------------------
+// AnimationController (animation_controller_test.dart) via TestScheduler
+// ---------------------------------------------------------------------------
+
+test "Forward and reverse with different durations" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(100)), .Some(ms(50)), 0.0, 1.0)
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, ms(10))
+    pump_controller(mut h, mut c, ms(20))
+    assert close_to(c.value(), 0.2, 1e-9)
+    pump_controller(mut h, mut c, ms(30))
+    assert close_to(c.value(), 0.5, 1e-9)
+    pump_controller(mut h, mut c, ms(30))
+    assert close_to(c.value(), 0.8, 1e-9)
+    pump_controller(mut h, mut c, ms(30))
+    assert close_to(c.value(), 1.0, 1e-9)
+    c.stop(mut h.binding)
+
+    c.reverse(mut h.binding, .None)
+    pump_controller(mut h, mut c, ms(90))
+    pump_controller(mut h, mut c, ms(10))
+    assert close_to(c.value(), 0.8, 1e-9)
+    pump_controller(mut h, mut c, ms(10))
+    assert close_to(c.value(), 0.6, 1e-9)
+    pump_controller(mut h, mut c, ms(10))
+    assert close_to(c.value(), 0.4, 1e-9)
+    pump_controller(mut h, mut c, ms(20))
+    assert close_to(c.value(), 0.0, 1e-9)
+    c.stop(mut h.binding)
+}
+
+test "Forward and reverse with swapped durations" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(50)), .Some(ms(100)), 0.0, 1.0)
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, ms(10))
+    pump_controller(mut h, mut c, ms(20))
+    assert close_to(c.value(), 0.4, 1e-9)
+    pump_controller(mut h, mut c, ms(30))
+    assert close_to(c.value(), 1.0, 1e-9)
+    c.stop(mut h.binding)
+
+    c.reverse(mut h.binding, .None)
+    pump_controller(mut h, mut c, ms(120))
+    pump_controller(mut h, mut c, ms(10))
+    assert close_to(c.value(), 0.9, 1e-9)
+    pump_controller(mut h, mut c, ms(10))
+    assert close_to(c.value(), 0.8, 1e-9)
+    pump_controller(mut h, mut c, ms(10))
+    assert close_to(c.value(), 0.7, 1e-9)
+    pump_controller(mut h, mut c, ms(20))
+    assert close_to(c.value(), 0.5, 1e-9)
+    pump_controller(mut h, mut c, ms(50))
+    assert close_to(c.value(), 0.0, 1e-9)
+    c.stop(mut h.binding)
+}
+
+test "lastElapsedDuration control test" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, ms(20))
+    pump_controller(mut h, mut c, ms(10))
+    pump_controller(mut h, mut c, ms(10))
+    assert c.last_elapsed_duration() is .Some(d) && d == ms(20)
+    c.stop(mut h.binding)
+}
+
+test "velocity test - linear" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(500))
+    assert in_range(c.velocity(), 0.9, 1.1)
+
+    c.forward(mut h.binding, .None)
+    assert in_range(c.velocity(), 0.4, 0.6)
+    pump_controller(mut h, mut c, us(0))
+    assert in_range(c.velocity(), 0.4, 0.6)
+    pump_controller(mut h, mut c, ms(5))
+    assert in_range(c.velocity(), 0.9, 1.1)
+
+    c.forward(mut h.binding, .Some(0.5))
+    assert in_range(c.velocity(), 0.4, 0.6)
+    pump_controller(mut h, mut c, us(0))
+    assert in_range(c.velocity(), 0.4, 0.6)
+    pump_controller(mut h, mut c, ms(5))
+    assert in_range(c.velocity(), 0.9, 1.1)
+
+    c.forward(mut h.binding, .Some(1.0))
+    assert c.velocity() == 0.0
+    pump_controller(mut h, mut c, us(0))
+    assert c.velocity() == 0.0
+    pump_controller(mut h, mut c, ms(500))
+    assert c.velocity() == 0.0
+
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(1000))
+    assert c.velocity() == 0.0
+    assert c.status() == .Completed
+    c.stop(mut h.binding)
+}
+
+test "Do not animate if already at target" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.5, .None, .None, 0.0, 1.0)
+    assert c.value() == 0.5
+    c.animate_to(mut h.binding, 0.5, .Some(ms(100)), CURVE_LINEAR)
+    assert c.status() == .Completed
+    assert c.value() == 0.5
+}
+
+test "Do not animate to upperBound if already at upperBound" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(1.0, .None, .None, 0.0, 1.0)
+    c.animate_to(mut h.binding, 1.0, .Some(ms(100)), CURVE_LINEAR)
+    assert c.status() == .Completed
+    assert c.value() == 1.0
+}
+
+test "Do not animate to lowerBound if already at lowerBound" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .None, .None, 0.0, 1.0)
+    c.animate_to(mut h.binding, 0.0, .Some(ms(100)), CURVE_LINEAR)
+    assert c.status() == .Completed
+    assert c.value() == 0.0
+}
+
+test "Do not animate if already at target mid-flight (forward)" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(500))
+    assert in_range(c.value(), 0.4, 0.6)
+    assert c.status() == .Forward
+    let current = c.value()
+    c.animate_to(mut h.binding, current, .Some(ms(100)), CURVE_LINEAR)
+    assert c.status() == .Completed
+    assert c.value() == current
+}
+
+test "Do not animate if already at target mid-flight (reverse)" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(1.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    c.reverse(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(500))
+    assert in_range(c.value(), 0.4, 0.6)
+    assert c.status() == .Reverse
+    let current = c.value()
+    c.animate_to(mut h.binding, current, .Some(ms(100)), CURVE_LINEAR)
+    assert c.status() == .Completed
+    assert c.value() == current
+}
+
+test "animateTo can deal with duration == Duration.zero" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.forward(mut h.binding, .Some(0.2))
+    assert c.value() == 0.2
+    c.animate_to(mut h.binding, 1.0, .Some(pulse_foundation.DURATION_ZERO), CURVE_LINEAR)
+    // Flutter asserts transientCallbackCount == 0. Pulse Ticker.stop cancels the
+    // callback but SchedulerBinding.has_scheduled_frame stays true until the next
+    // pump (T-002 contract). The controller itself is stopped and at the target.
+    assert !c.is_animating()
+    assert c.value() == 1.0
+    assert c.status() == .Completed
+}
+
+test "resetting animation works at all phases" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    assert c.value() == 0.0
+    assert c.status() == .Dismissed
+    c.reset(mut h.binding)
+    assert c.value() == 0.0
+    assert c.status() == .Dismissed
+
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(50))
+    assert c.status() == .Forward
+    c.reset(mut h.binding)
+    assert c.value() == 0.0
+    assert c.status() == .Dismissed
+
+    c.set_value(mut h.binding, 1.0)
+    c.reverse(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(50))
+    assert c.status() == .Reverse
+    c.reset(mut h.binding)
+    assert c.value() == 0.0
+    assert c.status() == .Dismissed
+
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.status() == .Completed
+    c.reset(mut h.binding)
+    assert c.value() == 0.0
+    assert c.status() == .Dismissed
+}
+
+test "setting value directly sets correct status" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .None, .None, 0.0, 1.0)
+    assert c.status() == .Dismissed
+    c.set_value(mut h.binding, 0.5)
+    assert c.value() == 0.5
+    assert c.status() == .Forward
+    c.set_value(mut h.binding, 1.0)
+    assert c.status() == .Completed
+    c.set_value(mut h.binding, 0.5)
+    assert c.status() == .Forward
+    c.set_value(mut h.binding, 0.0)
+    assert c.status() == .Dismissed
+}
+
+test "animateTo sets correct status" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.animate_to(mut h.binding, 0.5, .None, CURVE_LINEAR)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 0.5
+    assert c.status() == .Completed
+
+    c.animate_to(mut h.binding, 1.0, .None, CURVE_LINEAR)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 1.0
+    assert c.status() == .Completed
+
+    c.animate_to(mut h.binding, 0.5, .None, CURVE_LINEAR)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 0.5
+    assert c.status() == .Completed
+
+    c.animate_to(mut h.binding, 0.0, .None, CURVE_LINEAR)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 0.0
+    assert c.status() == .Completed
+}
+
+test "after a reverse call animateTo sets correct status" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(1.0, .Some(ms(100)), .None, 0.0, 1.0)
+    c.reverse(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 0.0
+    assert c.status() == .Dismissed
+    c.animate_to(mut h.binding, 0.5, .None, CURVE_LINEAR)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 0.5
+    assert c.status() == .Completed
+}
+
+test "after a forward call animateTo sets correct status" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 1.0
+    assert c.status() == .Completed
+    c.animate_to(mut h.binding, 0.5, .None, CURVE_LINEAR)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(150))
+    assert c.value() == 0.5
+    assert c.status() == .Completed
+}
+
+test "calling repeat with reverse set to true makes the animation alternate between lowerBound and upperBound values on each repeat" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.repeat(mut h.binding, true)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 0.25, 1e-9)
+
+    pump_controller(mut h, mut c, ms(0))
+    pump_controller(mut h, mut c, ms(100))
+    assert close_to(c.value(), 0.75, 1e-9)
+
+    c.reset(mut h.binding)
+    c.set_value(mut h.binding, 1.0)
+    c.repeat(mut h.binding, true)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 0.75, 1e-9)
+
+    pump_controller(mut h, mut c, ms(0))
+    pump_controller(mut h, mut c, ms(100))
+    assert close_to(c.value(), 0.25, 1e-9)
+
+    c.reset(mut h.binding)
+    c.set_value(mut h.binding, 0.5)
+    c.repeat(mut h.binding, true)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(50))
+    assert close_to(c.value(), 1.0, 1e-9)
+
+    pump_controller(mut h, mut c, ms(0))
+    pump_controller(mut h, mut c, ms(100))
+    assert close_to(c.value(), 0.0, 1e-9)
+}
+
+test "calling repeat with specified min and max values between 0 and 1 makes the animation alternate between min and max values on each repeat" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.repeat_ex(mut h.binding, true, .Some(0.5), .Some(1.0), .None, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(50))
+    assert close_to(c.value(), 0.75, 1e-9)
+    pump_controller(mut h, mut c, ms(0))
+    pump_controller(mut h, mut c, ms(50))
+    assert close_to(c.value(), 1.0, 1e-9)
+    pump_controller(mut h, mut c, ms(0))
+    pump_controller(mut h, mut c, ms(100))
+    assert close_to(c.value(), 0.5, 1e-9)
+
+    c.reset(mut h.binding)
+    c.repeat_ex(mut h.binding, true, .Some(1.0), .Some(1.0), .None, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(25))
+    assert c.value() == 1.0
+
+    c.reset(mut h.binding)
+    c.set_value(mut h.binding, 0.2)
+    c.repeat_ex(mut h.binding, true, .Some(0.2), .Some(0.6), .None, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(50))
+    assert close_to(c.value(), 0.4, 1e-9)
+}
+
+test "calling repeat with negative min value and positive max value makes the animation alternate between min and max values on each repeat" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(1.0, .Some(ms(100)), .None, -1.0, 3.0)
+    c.repeat_ex(mut h.binding, false, .Some(1.0), .Some(3.0), .None, .None)
+    pump_controller(mut h, mut c, us(0))
+    assert c.value() == 1.0
+    pump_controller(mut h, mut c, ms(50))
+    assert close_to(c.value(), 2.0, 1e-9)
+
+    c.reset(mut h.binding)
+    c.set_value(mut h.binding, 0.0)
+    c.repeat_ex(mut h.binding, false, .Some(-1.0), .Some(3.0), .None, .None)
+    pump_controller(mut h, mut c, us(0))
+    assert c.value() == 0.0
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 1.0, 1e-9)
+}
+
+test "Simulations run forward" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    let spring = pulse_physics.SpringSimulation.new(
+        pulse_physics.SpringDescription.with_damping_ratio(1.0, 400.0, 1.0),
+        0.0,
+        1.0,
+        0.0,
+    )
+    c.animate_with(mut h.binding, pulse_physics.Simulation.Spring(spring))
+    assert c.status() == .Forward
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(2000))
+    assert c.status() == .Completed
+    assert close_to(c.value(), 1.0, 0.01)
+}
+
+test "Simulations run forward even after a reverse run" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    c.reverse(mut h.binding, .Some(1.0))
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(2000))
+    assert c.status() == .Dismissed
+    let spring = pulse_physics.SpringSimulation.new(
+        pulse_physics.SpringDescription.with_damping_ratio(1.0, 400.0, 1.0),
+        0.0,
+        1.0,
+        0.0,
+    )
+    c.animate_with(mut h.binding, pulse_physics.Simulation.Spring(spring))
+    assert c.status() == .Forward
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(2000))
+    assert c.status() == .Completed
+}
+
+test "Repeating animation with reverse: true report as forward and reverse" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    c.repeat(mut h.binding, true)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(999))
+    assert c.status() == .Forward
+    pump_controller(mut h, mut c, ms(1))
+    assert c.status() == .Reverse
+}
+
+test "calling repeat by setting count as valid with reverse as false, shall run animation accordingly" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.repeat_ex(mut h.binding, false, .None, .None, .None, .Some(1))
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 0.25, 1e-9)
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 0.5, 1e-9)
+    pump_controller(mut h, mut c, ms(49))
+    assert close_to(c.value(), 0.99, 1e-9)
+    pump_controller(mut h, mut c, ms(1))
+    assert close_to(c.value(), 0.0, 1e-9)
+    assert !c.is_animating()
+
+    c.reset(mut h.binding)
+    c.repeat_ex(mut h.binding, false, .None, .None, .None, .Some(2))
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 0.25, 1e-9)
+    pump_controller(mut h, mut c, ms(25))
+    assert close_to(c.value(), 0.5, 1e-9)
+    pump_controller(mut h, mut c, ms(150))
+    assert close_to(c.value(), 0.0, 1e-9)
+}
+
+test "Forward and reverse from values" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.reverse(mut h.binding, .Some(0.2))
+    assert c.status() == .Reverse
+    assert c.value() == 0.2
+    c.forward(mut h.binding, .Some(0.0))
+    assert c.status() == .Forward
+    assert c.value() == 0.0
+}
+
+test "Forward only from value" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.forward(mut h.binding, .Some(0.2))
+    assert c.status() == .Forward
+    assert c.value() == 0.2
+}
+
+test "interpolation isDone is strict greater-than duration" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.forward(mut h.binding, .None)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(100))
+    assert close_to(c.value(), 1.0, 1e-9)
+    assert c.status() == .Forward
+    assert c.is_animating()
+    pump_controller(mut h, mut c, ms(1))
+    assert c.status() == .Completed
+    assert !c.is_animating()
+}
+
+test "tick reports value and status changes" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = controller_100ms()
+    c.forward(mut h.binding, .None)
+    let first = pump_controller(mut h, mut c, us(0))
+    assert !first.value_changed
+    let mid = pump_controller(mut h, mut c, ms(50))
+    assert mid.value_changed
+    assert close_to(mid.value, 0.5, 1e-9)
+    assert mid.status == .Forward
+    // InterpolationSimulation.isDone is `time > duration`, so completion needs a
+    // tick strictly after 100ms (Flutter tests likewise overshoot, e.g. 150ms).
+    let done = pump_controller(mut h, mut c, ms(51))
+    assert done.value_changed
+    assert done.status_changed
+    assert done.status == .Completed
+    assert close_to(done.value, 1.0, 1e-9)
+}
+
+test "animateTo with ease curve" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = AnimationController.new(0.0, .Some(ms(1000)), .None, 0.0, 1.0)
+    c.animate_to(mut h.binding, 1.0, .Some(ms(1000)), CURVE_EASE_IN)
+    pump_controller(mut h, mut c, us(0))
+    pump_controller(mut h, mut c, ms(500))
+    assert close_to(c.value(), 0.31640625, 1e-9)
+}

@@ -1,0 +1,246 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_animation
+
+// Port of Flutter easing curves from
+// packages/flutter/lib/src/animation/curves.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause).
+//
+// Blood has no dyn trait objects, so the open `Curve` class becomes a closed
+// tagged enum. `Interval` and `Flipped` store the inner curve behind
+// `std.Box<Curve>` so the enum's size stays finite. `transform` maps t=0 to 0
+// and t=1 to 1, then delegates to `transform_internal`, matching `Curve.transform`.
+
+/// Flutter `_cubicErrorBound`.
+pub const CUBIC_ERROR_BOUND: f64 = 0.001
+
+/// Parametric easing curve (`Curve`). Closed enum; no dyn dispatch.
+@derive(Eq, Show)
+pub enum Curve {
+    Linear,
+    Decelerate,
+    Cubic { a: f64, b: f64, c: f64, d: f64 },
+    Interval { begin: f64, end: f64, inner: std.Box<Curve> },
+    Threshold { threshold: f64 },
+    SawTooth { count: i64 },
+    BounceIn,
+    BounceOut,
+    BounceInOut,
+    ElasticIn,
+    ElasticOut,
+    ElasticInOut,
+    Flipped { inner: std.Box<Curve> },
+}
+
+/// `Curves.linear`.
+pub const CURVE_LINEAR: Curve = Curve.Linear
+/// `Curves.decelerate`.
+pub const CURVE_DECELERATE: Curve = Curve.Decelerate
+/// `Curves.ease` = Cubic(0.25, 0.1, 0.25, 1.0).
+pub const CURVE_EASE: Curve = Curve.Cubic { a: 0.25, b: 0.1, c: 0.25, d: 1.0 }
+/// `Curves.easeIn` = Cubic(0.42, 0.0, 1.0, 1.0).
+pub const CURVE_EASE_IN: Curve = Curve.Cubic { a: 0.42, b: 0.0, c: 1.0, d: 1.0 }
+/// `Curves.easeOut` = Cubic(0.0, 0.0, 0.58, 1.0).
+pub const CURVE_EASE_OUT: Curve = Curve.Cubic { a: 0.0, b: 0.0, c: 0.58, d: 1.0 }
+/// `Curves.easeInOut` = Cubic(0.42, 0.0, 0.58, 1.0).
+pub const CURVE_EASE_IN_OUT: Curve = Curve.Cubic { a: 0.42, b: 0.0, c: 0.58, d: 1.0 }
+/// `Curves.fastOutSlowIn` = Cubic(0.4, 0.0, 0.2, 1.0).
+pub const CURVE_FAST_OUT_SLOW_IN: Curve = Curve.Cubic { a: 0.4, b: 0.0, c: 0.2, d: 1.0 }
+/// `Curves.easeInOutCubic` = Cubic(0.645, 0.045, 0.355, 1.0).
+pub const CURVE_EASE_IN_OUT_CUBIC: Curve = Curve.Cubic { a: 0.645, b: 0.045, c: 0.355, d: 1.0 }
+/// `Curves.fastLinearToSlowEaseIn`.
+pub const CURVE_FAST_LINEAR_TO_SLOW_EASE_IN: Curve = Curve.Cubic { a: 0.18, b: 1.0, c: 0.04, d: 1.0 }
+/// `Curves.easeInToLinear`.
+pub const CURVE_EASE_IN_TO_LINEAR: Curve = Curve.Cubic { a: 0.67, b: 0.03, c: 0.65, d: 0.09 }
+/// `Curves.linearToEaseOut`.
+pub const CURVE_LINEAR_TO_EASE_OUT: Curve = Curve.Cubic { a: 0.35, b: 0.91, c: 0.33, d: 0.97 }
+/// `Curves.easeInSine`.
+pub const CURVE_EASE_IN_SINE: Curve = Curve.Cubic { a: 0.47, b: 0.0, c: 0.745, d: 0.715 }
+/// `Curves.easeInQuad`.
+pub const CURVE_EASE_IN_QUAD: Curve = Curve.Cubic { a: 0.55, b: 0.085, c: 0.68, d: 0.53 }
+/// `Curves.easeInCubic`.
+pub const CURVE_EASE_IN_CUBIC: Curve = Curve.Cubic { a: 0.55, b: 0.055, c: 0.675, d: 0.19 }
+/// `Curves.easeInQuart`.
+pub const CURVE_EASE_IN_QUART: Curve = Curve.Cubic { a: 0.895, b: 0.03, c: 0.685, d: 0.22 }
+/// `Curves.easeInQuint`.
+pub const CURVE_EASE_IN_QUINT: Curve = Curve.Cubic { a: 0.755, b: 0.05, c: 0.855, d: 0.06 }
+/// `Curves.easeInExpo`.
+pub const CURVE_EASE_IN_EXPO: Curve = Curve.Cubic { a: 0.95, b: 0.05, c: 0.795, d: 0.035 }
+/// `Curves.easeInCirc`.
+pub const CURVE_EASE_IN_CIRC: Curve = Curve.Cubic { a: 0.6, b: 0.04, c: 0.98, d: 0.335 }
+/// `Curves.easeInBack`.
+pub const CURVE_EASE_IN_BACK: Curve = Curve.Cubic { a: 0.6, b: -0.28, c: 0.735, d: 0.045 }
+/// `Curves.easeOutSine`.
+pub const CURVE_EASE_OUT_SINE: Curve = Curve.Cubic { a: 0.39, b: 0.575, c: 0.565, d: 1.0 }
+/// `Curves.easeOutQuad`.
+pub const CURVE_EASE_OUT_QUAD: Curve = Curve.Cubic { a: 0.25, b: 0.46, c: 0.45, d: 0.94 }
+/// `Curves.easeOutCubic`.
+pub const CURVE_EASE_OUT_CUBIC: Curve = Curve.Cubic { a: 0.215, b: 0.61, c: 0.355, d: 1.0 }
+/// `Curves.easeOutQuart`.
+pub const CURVE_EASE_OUT_QUART: Curve = Curve.Cubic { a: 0.165, b: 0.84, c: 0.44, d: 1.0 }
+/// `Curves.easeOutQuint`.
+pub const CURVE_EASE_OUT_QUINT: Curve = Curve.Cubic { a: 0.23, b: 1.0, c: 0.32, d: 1.0 }
+/// `Curves.easeOutExpo`.
+pub const CURVE_EASE_OUT_EXPO: Curve = Curve.Cubic { a: 0.19, b: 1.0, c: 0.22, d: 1.0 }
+/// `Curves.easeOutCirc`.
+pub const CURVE_EASE_OUT_CIRC: Curve = Curve.Cubic { a: 0.075, b: 0.82, c: 0.165, d: 1.0 }
+/// `Curves.easeOutBack`.
+pub const CURVE_EASE_OUT_BACK: Curve = Curve.Cubic { a: 0.175, b: 0.885, c: 0.32, d: 1.275 }
+/// `Curves.easeInOutSine`.
+pub const CURVE_EASE_IN_OUT_SINE: Curve = Curve.Cubic { a: 0.445, b: 0.05, c: 0.55, d: 0.95 }
+/// `Curves.easeInOutQuad`.
+pub const CURVE_EASE_IN_OUT_QUAD: Curve = Curve.Cubic { a: 0.455, b: 0.03, c: 0.515, d: 0.955 }
+/// `Curves.easeInOutQuart`.
+pub const CURVE_EASE_IN_OUT_QUART: Curve = Curve.Cubic { a: 0.77, b: 0.0, c: 0.175, d: 1.0 }
+/// `Curves.easeInOutQuint`.
+pub const CURVE_EASE_IN_OUT_QUINT: Curve = Curve.Cubic { a: 0.86, b: 0.0, c: 0.07, d: 1.0 }
+/// `Curves.easeInOutExpo`.
+pub const CURVE_EASE_IN_OUT_EXPO: Curve = Curve.Cubic { a: 1.0, b: 0.0, c: 0.0, d: 1.0 }
+/// `Curves.easeInOutCirc`.
+pub const CURVE_EASE_IN_OUT_CIRC: Curve = Curve.Cubic { a: 0.785, b: 0.135, c: 0.15, d: 0.86 }
+/// `Curves.easeInOutBack`.
+pub const CURVE_EASE_IN_OUT_BACK: Curve = Curve.Cubic { a: 0.68, b: -0.55, c: 0.265, d: 1.55 }
+/// `Curves.slowMiddle`.
+pub const CURVE_SLOW_MIDDLE: Curve = Curve.Cubic { a: 0.15, b: 0.85, c: 0.85, d: 0.15 }
+/// `Curves.bounceIn`.
+pub const CURVE_BOUNCE_IN: Curve = Curve.BounceIn
+/// `Curves.bounceOut`.
+pub const CURVE_BOUNCE_OUT: Curve = Curve.BounceOut
+/// `Curves.bounceInOut`.
+pub const CURVE_BOUNCE_IN_OUT: Curve = Curve.BounceInOut
+/// `Curves.elasticIn` (period 0.4).
+pub const CURVE_ELASTIC_IN: Curve = Curve.ElasticIn
+/// `Curves.elasticOut` (period 0.4).
+pub const CURVE_ELASTIC_OUT: Curve = Curve.ElasticOut
+/// `Curves.elasticInOut` (period 0.4).
+pub const CURVE_ELASTIC_IN_OUT: Curve = Curve.ElasticInOut
+
+/// `Interval(begin, end, curve: inner)`.
+pub fn Curve.interval(begin: f64, end: f64, inner: Curve) -> Curve {
+    Curve.Interval { begin, end, inner: std.Box.new(inner.clone()) }
+}
+
+/// `Curve.flipped` / `FlippedCurve`.
+pub fn Curve.flipped(c: Curve) -> Curve {
+    Curve.Flipped { inner: std.Box.new(c.clone()) }
+}
+
+/// `Curve.transform`: t=0 -> 0, t=1 -> 1, otherwise `transform_internal`.
+pub fn Curve.transform(c: Curve, t: f64) -> f64 {
+    if t == 0.0 || t == 1.0 {
+        return t
+    }
+    assert t >= 0.0 && t <= 1.0
+    c.transform_internal(t)
+}
+
+/// `Curve.transformInternal`. Cubic also clamps values outside `[0, 1]`.
+pub fn Curve.transform_internal(c: Curve, t: f64) -> f64 {
+    match c {
+        .Linear => t,
+        .Decelerate => {
+            let u = 1.0 - t
+            1.0 - u * u
+        },
+        .Cubic { a, b, c: cx, d } => cubic_transform(a, b, cx, d, t),
+        .Interval { begin, end, inner } => {
+            assert begin >= 0.0 && begin <= 1.0
+            assert end >= 0.0 && end <= 1.0
+            assert end >= begin
+            let u = pulse_geometry.clamp_double((t - begin) / (end - begin), 0.0, 1.0)
+            if u == 0.0 || u == 1.0 {
+                u
+            } else {
+                Curve.transform(std.Box.view(inner), u)
+            }
+        },
+        .Threshold { threshold } => {
+            assert threshold >= 0.0 && threshold <= 1.0
+            if t < threshold { 0.0 } else { 1.0 }
+        },
+        .SawTooth { count } => {
+            let scaled = t * count.to_f64()
+            scaled - scaled.trunc()
+        },
+        .BounceIn => 1.0 - bounce(1.0 - t),
+        .BounceOut => bounce(t),
+        .BounceInOut => {
+            if t < 0.5 {
+                (1.0 - bounce(1.0 - t * 2.0)) * 0.5
+            } else {
+                bounce(t * 2.0 - 1.0) * 0.5 + 0.5
+            }
+        },
+        .ElasticIn => elastic_in(t, 0.4),
+        .ElasticOut => elastic_out(t, 0.4),
+        .ElasticInOut => elastic_in_out(t, 0.4),
+        .Flipped { inner } => 1.0 - Curve.transform(std.Box.view(inner), 1.0 - t),
+    }
+}
+
+fn evaluate_cubic(a: f64, b: f64, m: f64) -> f64 {
+    3.0 * a * (1.0 - m) * (1.0 - m) * m + 3.0 * b * (1.0 - m) * m * m + m * m * m
+}
+
+fn cubic_transform(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    assert !t.is_nan()
+    if t <= 0.0 {
+        return 0.0
+    }
+    if t >= 1.0 {
+        return 1.0
+    }
+    let start = 0.0
+    let end = 1.0
+    while true {
+        let midpoint = (start + end) / 2.0
+        let estimate = evaluate_cubic(a, c, midpoint)
+        let diff = t - estimate
+        let abs_diff = if diff < 0.0 { -diff } else { diff }
+        if abs_diff < CUBIC_ERROR_BOUND {
+            return evaluate_cubic(b, d, midpoint)
+        }
+        if estimate < t {
+            start = midpoint
+        } else {
+            end = midpoint
+        }
+    }
+    0.0
+}
+
+fn bounce(t: f64) -> f64 {
+    if t < 1.0 / 2.75 {
+        7.5625 * t * t
+    } else if t < 2.0 / 2.75 {
+        let u = t - 1.5 / 2.75
+        7.5625 * u * u + 0.75
+    } else if t < 2.5 / 2.75 {
+        let u = t - 2.25 / 2.75
+        7.5625 * u * u + 0.9375
+    } else {
+        let u = t - 2.625 / 2.75
+        7.5625 * u * u + 0.984375
+    }
+}
+
+fn elastic_in(t: f64, period: f64) -> f64 {
+    let s = period / 4.0
+    let u = t - 1.0
+    -std.f64.pow(2.0, 10.0 * u) * std.f64.sin((u - s) * (std.f64.PI * 2.0) / period)
+}
+
+fn elastic_out(t: f64, period: f64) -> f64 {
+    let s = period / 4.0
+    std.f64.pow(2.0, -10.0 * t) * std.f64.sin((t - s) * (std.f64.PI * 2.0) / period) + 1.0
+}
+
+fn elastic_in_out(t: f64, period: f64) -> f64 {
+    let s = period / 4.0
+    let u = 2.0 * t - 1.0
+    if u < 0.0 {
+        -0.5 * std.f64.pow(2.0, 10.0 * u) * std.f64.sin((u - s) * (std.f64.PI * 2.0) / period)
+    } else {
+        std.f64.pow(2.0, -10.0 * u) * std.f64.sin((u - s) * (std.f64.PI * 2.0) / period) * 0.5 + 1.0
+    }
+}

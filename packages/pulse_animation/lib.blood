@@ -1,11 +1,22 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
 namespace pulse_animation
 
-/// Placeholder marker replaced by T-012 (Curves, Tweens, AnimationStatus, AnimationController).
+// pulse_animation: Blood port of Flutter animation primitives (curves, tweens,
+// AnimationStatus, Ticker-driven AnimationController).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/animation/curves.dart               -> curves.blood
+//   packages/flutter/lib/src/animation/tween.dart                -> tween.blood
+//   packages/flutter/lib/src/animation/animation.dart            -> animation.blood
+//   packages/flutter/lib/src/animation/animation_controller.dart -> animation_controller.blood
+//   packages/flutter/lib/src/rendering/tweens.dart               -> AlignmentTween
+//   packages/flutter/lib/src/widgets/implicit_animations.dart    -> EdgeInsetsTween
+
+/// Smoke check retained from the T-000 scaffold.
 pub fn package_ready() -> bool {
-    let _z = pulse_foundation.DURATION_ZERO
-    let _o = pulse_geometry.OFFSET_ZERO
-    let _c = pulse_display_list.COLOR_BLACK
-    pulse_physics.package_ready()
+    CURVE_LINEAR.transform(0.5) == 0.5 && pulse_physics.package_ready()
 }
 
 test "pulse_animation baseline smoke" {
