@@ -210,3 +210,68 @@ test "GPU gradient with duplicate stops matches software and last duplicate wins
         assert gpu.get_pixel(1, 0) == pulse_display_list.COLOR_BLUE
     }
 }
+
+test "GPU applies more than eight nested rounded clips like software" {
+    provide { MetalHost } {
+        let c = pulse_display_list.Canvas.new()
+        for i in 0..9u64 {
+            let _ = c.save()
+            let r = if i == 8 { 16.0 } else { 1.0 }
+            c.clip_rrect(pulse_geometry.RRect.from_ltrb_xy(0.0, 0.0, 32.0, 32.0, r, r))
+        }
+        c.draw_color(INK)
+        let dl = c.build()
+        let sw = pulse_rasterizer.SoftwareRasterizer.rasterize_display_list(dl, 32, 32, BG)
+        let gpu = MetalRasterizer.rasterize_display_list(dl, 32, 32, BG)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert diff.matches
+        // The ninth clip (radius 16) must still remove the corner that the first
+        // eight radius-1 clips keep; a truncated clip list would fill it.
+        assert gpu.get_pixel(2, 2) == BG
+        assert gpu.get_pixel(16, 16) == INK
+    }
+}
+
+test "GPU diagonal gradient stays within one u8 step of software" {
+    provide { MetalHost } {
+        // A diagonal, Mirror-mode gradient whose middle color is translucent. The
+        // f32 stop/t/lerp on the GPU and the f64 path in software land on opposite
+        // sides of a `round(x * 255)` boundary for a small number of pixels; the
+        // bound is one u8 step because the GPU evaluates a single two-term lerp (no
+        // accumulation), so the tolerance is pinned at 1.
+        let g = pulse_rasterizer.LinearGradient.linear(
+            pulse_geometry.Offset.new(0.3, 1.7),
+            pulse_geometry.Offset.new(61.9, 47.1),
+            [pulse_display_list.COLOR_RED, pulse_display_list.COLOR_GREEN.with_alpha(130), pulse_display_list.COLOR_BLUE],
+            [0.0, 0.37, 1.0],
+            pulse_rasterizer.TileMode.Mirror)
+        let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 64.0, 64.0)
+        let sw = pulse_rasterizer.Surface.new(64, 64, BG)
+        pulse_rasterizer.draw_linear_gradient(mut sw, rect, g)
+        let gpu = pulse_rasterizer.Surface.new(64, 64, BG)
+        fill_linear_gradient(mut gpu, rect, g)?
+        assert gpu.count_non_color_pixels(BG) > 0
+        let exact = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert exact.max_delta <= 1
+        assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 1).matches
+    }
+}
+
+test "GPU empty gradient is a no-op like software" {
+    provide { MetalHost } {
+        let g = pulse_rasterizer.LinearGradient.linear(
+            pulse_geometry.Offset.new(0.0, 0.0),
+            pulse_geometry.Offset.new(8.0, 8.0),
+            [],
+            [],
+            pulse_rasterizer.TileMode.Clamp)
+        let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 8.0)
+        let sw = pulse_rasterizer.Surface.new(8, 8, BG)
+        pulse_rasterizer.draw_linear_gradient(mut sw, rect, g)
+        let gpu = pulse_rasterizer.Surface.new(8, 8, BG)
+        let rc = fill_linear_gradient(mut gpu, rect, g)?
+        assert rc == 0
+        assert gpu == sw
+        assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0).matches
+    }
+}

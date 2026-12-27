@@ -9,8 +9,6 @@
 #include <stdint.h>
 #include <string.h>
 
-enum { PULSE_METAL_MAX_CLIP_RRECTS = 8 };
-
 typedef struct {
     uint32_t width;
     uint32_t height;
@@ -309,14 +307,17 @@ int32_t pulse_metal_fill(uint8_t *pixels, size_t pixels_len, uint32_t width, uin
         for (int i = 0; i < 8; i++) u.radii[i] = (float)radii[i];
     }
     uint32_t clip_count = (uint32_t)(clips_len / 12);
-    if (clip_count > PULSE_METAL_MAX_CLIP_RRECTS) clip_count = PULSE_METAL_MAX_CLIP_RRECTS;
     u.clip_count = (float)clip_count;
-    float clip_f[PULSE_METAL_MAX_CLIP_RRECTS * 12];
-    memset(clip_f, 0, sizeof(clip_f));
-    if (clips) {
+    // Upload a clip buffer sized to the real clip count so every rounded clip is
+    // applied (software has no limit; the GPU previously truncated at 8).
+    size_t clip_floats = (size_t)clip_count * 12;
+    if (clip_floats == 0) clip_floats = 1;
+    float *clip_f = (float *)calloc(clip_floats, sizeof(float));
+    if (!clip_f) return -1;
+    if (clips && clip_count > 0) {
         for (uint32_t i = 0; i < clip_count * 12; i++) clip_f[i] = (float)clips[i];
     }
-    size_t clip_bytes = sizeof(clip_f);
+    size_t clip_bytes = clip_floats * sizeof(float);
     __block int rc = 0;
     @autoreleasepool {
         id<MTLBuffer> pix = [g_device newBufferWithBytes:pixels length:pixels_len options:MTLResourceStorageModeShared];
@@ -331,6 +332,7 @@ int32_t pulse_metal_fill(uint8_t *pixels, size_t pixels_len, uint32_t width, uin
         });
         if (rc == 0) memcpy(pixels, pix.contents, pixels_len);
     }
+    free(clip_f);
     return rc;
 }
 
@@ -358,25 +360,28 @@ int32_t pulse_metal_gradient(uint8_t *pixels, size_t pixels_len, uint32_t width,
     u.radial = radial ? 1.f : 0.f;
     u.radius = (float)radius;
     uint32_t clip_count = (uint32_t)(clips_len / 12);
-    if (clip_count > PULSE_METAL_MAX_CLIP_RRECTS) clip_count = PULSE_METAL_MAX_CLIP_RRECTS;
     u.clip_count = (float)clip_count;
+    // Upload a clip buffer sized to the real clip count so every rounded clip is
+    // applied (software has no limit; the GPU previously truncated at 8).
+    size_t clip_floats = (size_t)clip_count * 12;
+    if (clip_floats == 0) clip_floats = 1;
     float *stop_f = (float *)calloc(n, sizeof(float));
     float *col_f = (float *)calloc(n * 4, sizeof(float));
-    float clip_f[PULSE_METAL_MAX_CLIP_RRECTS * 12];
-    memset(clip_f, 0, sizeof(clip_f));
-    if (!stop_f || !col_f) { free(stop_f); free(col_f); return -1; }
+    float *clip_f = (float *)calloc(clip_floats, sizeof(float));
+    if (!stop_f || !col_f || !clip_f) { free(stop_f); free(col_f); free(clip_f); return -1; }
     for (uint32_t i = 0; i < n; i++) stop_f[i] = (float)stops[i];
     for (uint32_t i = 0; i < n * 4; i++) col_f[i] = (float)colors[i];
-    if (clips) {
+    if (clips && clip_count > 0) {
         for (uint32_t i = 0; i < clip_count * 12; i++) clip_f[i] = (float)clips[i];
     }
+    size_t clip_bytes = clip_floats * sizeof(float);
     __block int rc = 0;
     @autoreleasepool {
         id<MTLBuffer> pix = [g_device newBufferWithBytes:pixels length:pixels_len options:MTLResourceStorageModeShared];
         id<MTLBuffer> uni = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
         id<MTLBuffer> st = [g_device newBufferWithBytes:stop_f length:n * sizeof(float) options:MTLResourceStorageModeShared];
         id<MTLBuffer> co = [g_device newBufferWithBytes:col_f length:n * 4 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> cl = [g_device newBufferWithBytes:clip_f length:sizeof(clip_f) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> cl = [g_device newBufferWithBytes:clip_f length:clip_bytes options:MTLResourceStorageModeShared];
         rc = submit(^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:g_gradient];
             [enc setBuffer:pix offset:0 atIndex:0];
@@ -390,6 +395,7 @@ int32_t pulse_metal_gradient(uint8_t *pixels, size_t pixels_len, uint32_t width,
     }
     free(stop_f);
     free(col_f);
+    free(clip_f);
     return rc;
 }
 

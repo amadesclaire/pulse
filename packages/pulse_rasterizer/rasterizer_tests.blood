@@ -279,6 +279,26 @@ test "gradient duplicate stops use Flutter lastIndexWhere" {
     assert s.get_pixel(2, 0) == INK
 }
 
+test "gradient with no colors is a transparent no-op" {
+    let g = LinearGradient.linear(
+        pulse_geometry.Offset.new(0.0, 0.0),
+        pulse_geometry.Offset.new(8.0, 8.0),
+        [],
+        [],
+        TileMode.Clamp)
+    let s = Surface.new(8, 8, BG)
+    draw_linear_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 8.0), g)
+    assert s == Surface.new(8, 8, BG)
+    let r = RadialGradient.radial(
+        pulse_geometry.Offset.new(4.0, 4.0),
+        4.0,
+        [],
+        [],
+        TileMode.Clamp)
+    draw_radial_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 8.0), r)
+    assert s == Surface.new(8, 8, BG)
+}
+
 test "rounded clip golden still matches fill after restore" {
     let c = pulse_display_list.Canvas.new()
     let _a = c.save()

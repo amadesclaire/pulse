@@ -130,6 +130,9 @@ priv fn fill_shape(mut s: pulse_rasterizer.Surface, shape: pulse_geometry.RRect,
 }
 
 pub fn fill_linear_gradient(mut s: pulse_rasterizer.Surface, rect: pulse_geometry.Rect, g: pulse_rasterizer.LinearGradient) -> i32 needs { MetalHost } fails { MetalError } {
+    if g.colors.len() == 0 {
+        return 0
+    }
     let clips = Vec.new<f64>()
     check(MetalHost.gradient(
         mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height,
@@ -142,6 +145,9 @@ pub fn fill_linear_gradient(mut s: pulse_rasterizer.Surface, rect: pulse_geometr
 }
 
 pub fn fill_radial_gradient(mut s: pulse_rasterizer.Surface, rect: pulse_geometry.Rect, g: pulse_rasterizer.RadialGradient) -> i32 needs { MetalHost } fails { MetalError } {
+    if g.colors.len() == 0 {
+        return 0
+    }
     let clips = Vec.new<f64>()
     check(MetalHost.gradient(
         mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height,
