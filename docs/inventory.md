@@ -43,7 +43,7 @@
 | `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | implemented (subset verified: `Offset`, `Size`, `Rect`, `Radius`, `RRect`, lerp/clamp; remaining `dart:ui` pending) | [T-001.md](evidence/T-001.md) |
 | `display_list` | 171 | `packages/pulse_display_list` | T-005 | verified (core `Canvas`/`DisplayList` recorder, save/restore, clip/translate bounds, `Color`/`Paint`/`TextStyle`/`TextMeasurer` + pinned Flutter fixture parity) | [T-005.md](evidence/T-005.md) |
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | T-014 | verified (`LayerNode`/`LayerKind`, `SceneBuilder`, `Scene`, `compute_paint_bounds`, `flatten`, `compute_damage_rect`) | [T-014.md](evidence/T-014.md) |
-| `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | T-018 (software RGBA8888 rasterizer; GPU/Metal pending) | scaffolded | — |
+| `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | T-018 | verified (pure-Blood software RGBA8888 `DisplayList`/`Scene` rasterizer, SrcOver blending, bitmap font, PPM export, `GoldenDiff`; GPU/Metal pending) | [T-018.md](evidence/T-018.md) |
 | `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
 | `runtime` & `shell/common` | 142 | `packages/pulse_engine` | TBD | missing | — |
 
