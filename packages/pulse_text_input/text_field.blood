@@ -1,0 +1,76 @@
+namespace pulse_text_input
+
+// Port of TextField / RenderEditable semantics from
+// packages/flutter/lib/src/material/text_field.dart and
+// packages/flutter/lib/src/rendering/editable.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter).
+//
+// `WidgetKind.Semantics` in pulse_widgets cannot carry `is_text_field` /
+// `is_focused`. Those flags live on `text_field_semantics`. The widget still
+// emits label=placeholder and value=text (or U+2022 bullets when obscured).
+
+/// Flutter default `obscuringCharacter` U+2022 BULLET.
+pub const OBSCURING_CHARACTER: str = "•"
+
+/// One bullet per Unicode scalar, matching Flutter's obscured plain text for
+/// BMP characters. Pulse counts scalars; Flutter counts UTF-16 code units.
+pub fn obscure_text_value(text: str) -> str {
+    let out = ""
+    for _c in text.chars() {
+        out.push(OBSCURING_CHARACTER)
+    }
+    out
+}
+
+fn displayed_value(controller: TextEditingController, obscure_text: bool) -> str {
+    if obscure_text {
+        obscure_text_value(controller.text())
+    } else {
+        controller.text()
+    }
+}
+
+/// SemanticsConfiguration for a text field, including flags the widget AST
+/// cannot yet express.
+pub fn text_field_semantics(controller: TextEditingController, focused: bool, placeholder: str, obscure_text: bool) -> pulse_semantics.SemanticsConfiguration {
+    let actions = Vec.new<pulse_semantics.SemanticsAction>()
+    actions.push(pulse_semantics.SemanticsAction.Tap)
+    actions.push(pulse_semantics.SemanticsAction.Focus)
+    pulse_semantics.SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: placeholder.clone(),
+        value: displayed_value(controller, obscure_text),
+        flags: pulse_semantics.SemanticsFlags {
+            is_enabled: true,
+            is_focusable: true,
+            is_focused: focused,
+            is_text_field: true,
+        },
+        actions,
+    }
+}
+
+/// Build a tappable text field: Semantics(label, value) wrapping a
+/// GestureDetector that requests focus on tap.
+pub fn build_text_field_widget(controller: TextEditingController, focused: bool, placeholder: str, obscure_text: bool, action_id: u64, style: pulse_display_list.TextStyle) -> pulse_widgets.WidgetNode {
+    let _focused = focused
+    let display = displayed_value(controller, obscure_text)
+    let leaf = pulse_widgets.text_styled(display, style, pulse_display_list.TextAlign.Start)
+    let detector = pulse_widgets.gesture_detector_with_behavior(
+        action_id,
+        pulse_rendering.HitTestBehavior.Opaque,
+        move leaf,
+    )
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: placeholder.clone(),
+        value: display.clone(),
+        hint: "",
+        is_button: false,
+        is_enabled: true,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: true,
+        container: true,
+        child: .Some(move detector),
+    })
+}

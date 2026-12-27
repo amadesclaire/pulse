@@ -1,0 +1,374 @@
+namespace pulse_text_input
+
+// Behavioral tests for pulse_text_input (T-023).
+//
+// Expected values come from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   packages/flutter/lib/src/widgets/focus_manager.dart
+//     FocusNode.canRequestFocus / skipTraversal, FocusNode.requestFocus / unfocus
+//   packages/flutter/lib/src/widgets/focus_traversal.dart
+//     _canRequestTraversalFocus (canRequestFocus && !skipTraversal)
+//   packages/flutter/test/widgets/focus_manager_test.dart
+//     skipTraversal doesn't affect children; requestFocus / unfocus
+//   packages/flutter/lib/src/widgets/editable_text.dart
+//     TextEditingController text/selection/composing/clear, obscureText
+//   packages/flutter/lib/src/rendering/editable.dart
+//     describeSemanticsConfiguration: isTextField, isFocused, obscured value
+//   packages/flutter/lib/src/material/text_field.dart
+//     TextField Semantics + tap-to-focus
+//   packages/flutter/test/widgets/editable_text_test.dart
+//     cut and copy do nothing in obscured mode
+//
+// Pulse deviations exercised here: UTF-8 byte offsets (T-013), flat focus list
+// (no FocusScope tree), clipboard passed as `mut str`.
+
+priv fn ts() -> pulse_foundation.Duration {
+    pulse_foundation.DURATION_ZERO
+}
+
+priv fn down(key: u64, character: Option<str>) -> pulse_services.KeyEvent {
+    pulse_services.KeyEvent.down(key, character.clone(), ts())
+}
+
+priv fn up(key: u64) -> pulse_services.KeyEvent {
+    pulse_services.KeyEvent.up(key, ts())
+}
+
+priv fn send(mut field: TextFieldState, mut kb: pulse_services.HardwareKeyboard, event: pulse_services.KeyEvent, mut clipboard: str) -> EditableTextResult {
+    field.handle_key_event(mut kb, event, mut clipboard)
+}
+
+priv fn type_char(mut field: TextFieldState, mut kb: pulse_services.HardwareKeyboard, ch: str, mut clipboard: str) -> EditableTextResult {
+    send(mut field, mut kb, down(0, .Some(ch.clone())), mut clipboard)
+}
+
+// ---------------------------------------------------------------------------
+// FocusManager
+// ---------------------------------------------------------------------------
+
+test "Tab and Shift Tab wrap, bypass disabled and skipped nodes, and release detached focus" {
+    let m = FocusManager.new()
+    assert m.next_focus() == .None
+    let a = m.register_node(FocusNode.new("a"))
+    let skip = FocusNode.new("skip")
+    skip.skip_traversal = true
+    let b = m.register_node(skip)
+    let disabled = FocusNode.new("disabled")
+    disabled.can_request_focus = false
+    let c = m.register_node(disabled)
+    let d = m.register_node(FocusNode.new("d"))
+    assert m.previous_focus() == .Some(d)
+    assert m.next_focus() == .Some(a)
+    assert !m.request_focus(c)
+    assert m.next_focus() == .Some(d)
+    assert m.previous_focus() == .Some(a)
+    assert m.request_focus(b)
+    assert m.request_focus(b)
+    m.unfocus(a)
+    assert m.has_focus(b)
+    assert m.focus_events().len() == 5
+    m.unregister_node(b)
+    assert !m.request_focus(b)
+    assert m.primary_focus() == .None
+    assert m.focus_events()[5].previous == .Some(b)
+    assert m.request_focus(a)
+    m.unfocus(a)
+    assert !m.has_focus(a)
+}
+
+test "request_focus, unfocus, has_focus, and primary_focus follow Flutter FocusNode rules" {
+    let m = FocusManager.new()
+    assert m.primary_focus() == .None
+    let a = m.register_node(FocusNode.new("email"))
+    let b = m.register_node(FocusNode.new("password"))
+    assert m.request_focus(a)
+    assert m.has_focus(a)
+    assert !m.has_focus(b)
+    assert m.primary_focus() == .Some(a)
+    assert m.request_focus(b)
+    assert m.has_focus(b)
+    assert !m.has_focus(a)
+    m.unfocus(a)
+    assert m.has_focus(b)
+    m.unfocus(b)
+    assert m.primary_focus() == .None
+    assert !m.has_focus(b)
+    let events = m.focus_events()
+    assert events.len() == 3
+    assert events[0].previous == .None && events[0].current == .Some(a)
+    assert events[1].previous == .Some(a) && events[1].current == .Some(b)
+    assert events[2].previous == .Some(b) && events[2].current == .None
+}
+
+test "Tab from the last node wraps to the first traversable node" {
+    let m = FocusManager.new()
+    let a = m.register_node(FocusNode.new("a"))
+    let b = m.register_node(FocusNode.new("b"))
+    assert m.request_focus(b)
+    assert m.next_focus() == .Some(a)
+    assert m.has_focus(a)
+    assert m.previous_focus() == .Some(b)
+}
+
+// ---------------------------------------------------------------------------
+// TextEditingController
+// ---------------------------------------------------------------------------
+
+test "TextEditingController new, set_text, set_selection, clear, and update_from_ime" {
+    let c = TextEditingController.new("hello")
+    assert c.text() == "hello"
+    assert c.selection().is_collapsed()
+    assert c.selection().extent_offset == 5
+    assert !c.composing().is_valid()
+    c.set_text("world")
+    assert c.text() == "world"
+    assert c.set_selection(pulse_services.TextSelection.new(1, 4, .Downstream, false))
+    assert c.selection().start() == 1
+    assert c.selection().end() == 4
+    assert !c.set_selection(pulse_services.TextSelection.new(0, 99, .Downstream, false))
+    assert c.selection().end() == 4
+    c.clear()
+    assert c.text() == ""
+    assert c.selection().is_collapsed()
+    assert c.selection().extent_offset == 0
+    let ime = pulse_services.TextEditingValue.new(
+        "にほん",
+        pulse_services.TextSelection.collapsed(9, .Downstream),
+        pulse_services.TextRange.new(0, 9),
+    )
+    c.update_from_ime(ime)
+    assert c.text() == "にほん"
+    assert c.composing() == pulse_services.TextRange.new(0, 9)
+    assert c.selection().extent_offset == 9
+}
+
+// ---------------------------------------------------------------------------
+// EditableText / TextField keyboard
+// ---------------------------------------------------------------------------
+
+test "typing, Backspace, Delete, Shift+Arrow selection, copy/cut/paste, and Enter submit" {
+    let field = TextFieldState.new(pulse_foundation.NodeId.new(1), "")
+    field.focused = true
+    let kb = pulse_services.HardwareKeyboard.new()
+    let clipboard = ""
+
+    assert type_char(mut field, mut kb, "H", mut clipboard).handled
+    assert type_char(mut field, mut kb, "i", mut clipboard).handled
+    assert field.controller.text() == "Hi"
+    assert field.controller.selection().extent_offset == 2
+
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_BACKSPACE, .None), mut clipboard).handled
+    assert field.controller.text() == "H"
+
+    assert type_char(mut field, mut kb, "é", mut clipboard).handled
+    assert type_char(mut field, mut kb, "猫", mut clipboard).handled
+    assert field.controller.text() == "Hé猫"
+
+    // Caret after 猫; Delete at end is a no-op. Move left then Delete removes 猫.
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_DELETE, .None), mut clipboard).handled
+    assert field.controller.text() == "Hé猫"
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_ARROW_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_DELETE, .None), mut clipboard).handled
+    assert field.controller.text() == "Hé"
+
+    // Shift+ArrowLeft selects é (UTF-8 width 2).
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_SHIFT_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_ARROW_LEFT, .None), mut clipboard).handled
+    let _ = send(mut field, mut kb, up(pulse_services.LOGICAL_KEY_SHIFT_LEFT), mut clipboard)
+    assert !field.controller.selection().is_collapsed()
+    assert field.controller.selection().start() == 1
+    assert field.controller.selection().end() == 3
+
+    // Cmd+C copies the selection.
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_META_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_A, .Some("a")), mut clipboard).handled
+    // Select-all then copy the whole string.
+    assert field.controller.selection().start() == 0
+    assert field.controller.selection().end() == 3
+    assert send(mut field, mut kb, down(pulse_services.logical_key_for_ascii(99), .Some("c")), mut clipboard).handled
+    assert clipboard == "Hé"
+    let _ = send(mut field, mut kb, up(pulse_services.LOGICAL_KEY_META_LEFT), mut clipboard)
+
+    // Ctrl+X cuts the current selection (still select-all).
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_CONTROL_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.logical_key_for_ascii(120), .Some("x")), mut clipboard).handled
+    assert field.controller.text() == ""
+    assert clipboard == "Hé"
+    let _ = send(mut field, mut kb, up(pulse_services.LOGICAL_KEY_CONTROL_LEFT), mut clipboard)
+
+    // Ctrl+V pastes.
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_CONTROL_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.logical_key_for_ascii(118), .Some("v")), mut clipboard).handled
+    assert field.controller.text() == "Hé"
+    let _ = send(mut field, mut kb, up(pulse_services.LOGICAL_KEY_CONTROL_LEFT), mut clipboard)
+
+    // Home / End move the caret.
+    assert send(mut field, mut kb, down(LOGICAL_KEY_HOME, .None), mut clipboard).handled
+    assert field.controller.selection().extent_offset == 0
+    assert send(mut field, mut kb, down(LOGICAL_KEY_END, .None), mut clipboard).handled
+    assert field.controller.selection().extent_offset == 3
+
+    let submitted = send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_ENTER, .None), mut clipboard)
+    assert submitted.handled && submitted.submitted
+    assert field.controller.text() == "Hé"
+}
+
+test "paste replaces the current selection and Shift+ArrowRight extends it" {
+    let field = TextFieldState.new(pulse_foundation.NodeId.new(6), "abcd")
+    field.focused = true
+    let kb = pulse_services.HardwareKeyboard.new()
+    let clipboard = "XY"
+    assert field.controller.set_selection(pulse_services.TextSelection.new(1, 3, .Downstream, false))
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_CONTROL_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.logical_key_for_ascii(118), .Some("v")), mut clipboard).handled
+    assert field.controller.text() == "aXYd"
+    let _ = send(mut field, mut kb, up(pulse_services.LOGICAL_KEY_CONTROL_LEFT), mut clipboard)
+    assert send(mut field, mut kb, down(LOGICAL_KEY_HOME, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_SHIFT_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_ARROW_RIGHT, .None), mut clipboard).handled
+    assert field.controller.selection().start() == 0
+    assert field.controller.selection().end() == 1
+}
+
+test "unfocused and read_only fields ignore editing keys" {
+    let field = TextFieldState.new(pulse_foundation.NodeId.new(2), "keep")
+    let kb = pulse_services.HardwareKeyboard.new()
+    let clipboard = ""
+    field.focused = false
+    assert !type_char(mut field, mut kb, "x", mut clipboard).handled
+    assert field.controller.text() == "keep"
+    field.focused = true
+    field.read_only = true
+    assert !type_char(mut field, mut kb, "x", mut clipboard).handled
+    assert !send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_BACKSPACE, .None), mut clipboard).handled
+    assert !send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_ENTER, .None), mut clipboard).submitted
+    assert field.controller.text() == "keep"
+}
+
+test "obscured fields refuse copy and cut of the secret text" {
+    let field = TextFieldState.new(pulse_foundation.NodeId.new(3), "secret")
+    field.focused = true
+    field.obscure_text = true
+    let kb = pulse_services.HardwareKeyboard.new()
+    let clipboard = ""
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_META_LEFT, .None), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.LOGICAL_KEY_A, .Some("a")), mut clipboard).handled
+    assert send(mut field, mut kb, down(pulse_services.logical_key_for_ascii(99), .Some("c")), mut clipboard).handled
+    assert clipboard == ""
+    assert send(mut field, mut kb, down(pulse_services.logical_key_for_ascii(120), .Some("x")), mut clipboard).handled
+    assert field.controller.text() == "secret"
+    assert clipboard == ""
+}
+
+// ---------------------------------------------------------------------------
+// IME composing
+// ---------------------------------------------------------------------------
+
+test "preedit replaces selection and prior preedit without touching suffix" {
+    let f = TextFieldState.new(pulse_foundation.NodeId.new(1), "éold末")
+    f.focused = true
+    assert f.controller.set_selection(pulse_services.TextSelection.new(5, 2, .Downstream, false))
+    f.handle_ime_composing("に")
+    assert f.controller.text() == "éに末"
+    f.handle_ime_composing("日本")
+    assert f.controller.composing() == pulse_services.TextRange.new(2, 8)
+    f.commit_ime_text("猫é")
+    assert f.controller.text() == "é猫é末"
+    assert f.controller.selection().extent_offset == 7
+    assert !f.controller.composing().is_valid()
+}
+
+test "IME composing and commit keep surrounding UTF-8 CJK and accented text" {
+    let f = TextFieldState.new(pulse_foundation.NodeId.new(4), "café")
+    f.focused = true
+    // "café" = c a f é => bytes 0..5, caret at end (5).
+    assert f.controller.selection().extent_offset == 5
+    f.handle_ime_composing("한")
+    assert f.controller.text() == "café한"
+    assert f.controller.composing().is_valid()
+    f.handle_ime_composing("한글")
+    assert f.controller.text() == "café한글"
+    f.commit_ime_text("한글!")
+    assert f.controller.text() == "café한글!"
+    assert !f.controller.composing().is_valid()
+    // Empty preedit removes the active composing range only.
+    f.handle_ime_composing("に")
+    assert f.controller.text() == "café한글!に"
+    f.handle_ime_composing("")
+    assert f.controller.text() == "café한글!"
+    assert !f.controller.composing().is_valid()
+}
+
+test "unfocused IME updates are ignored" {
+    let f = TextFieldState.new(pulse_foundation.NodeId.new(5), "stay")
+    f.focused = false
+    f.handle_ime_composing("に")
+    f.commit_ime_text("猫")
+    assert f.controller.text() == "stay"
+}
+
+// ---------------------------------------------------------------------------
+// TextField widget, obscure semantics, tap-to-focus
+// ---------------------------------------------------------------------------
+
+test "obscure_text semantics mask bullets and never leak the secret" {
+    let c = TextEditingController.new("é猫")
+    let config = text_field_semantics(c, true, "Password", true)
+    assert config.flags.is_text_field && config.flags.is_focused && config.flags.is_focusable
+    assert config.label == "Password"
+    assert config.value == "••"
+    assert !config.value.contains("猫")
+    let plain = text_field_semantics(c, false, "Name", false)
+    assert plain.flags.is_text_field && !plain.flags.is_focused
+    assert plain.value == "é猫"
+}
+
+test "binding tap requests field focus" {
+    let m = FocusManager.new()
+    let field = TextFieldState.new(m.register_node(FocusNode.new("secret")), "é猫")
+    let binding = pulse_widgets.WidgetsBinding.new()
+    binding.attach_root(build_text_field_widget(field.controller, false, "Password", true, 42, pulse_display_list.TextStyle.new()))?
+    let frame = binding.pump_frame(pulse_foundation.DURATION_ZERO)?
+    let pos = pulse_geometry.Offset.new(5.0, 5.0)
+    let found = false
+    for node in frame.semantics_update.nodes {
+        assert !node.label.contains("猫")
+        assert !node.value.contains("猫")
+        if node.label == "Password" {
+            assert node.value == "••"
+            pos = node.rect.center()
+            found = true
+        }
+    }
+    assert found
+    for tap in binding.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos)) {
+        assert !field.handle_tap(mut m, 42, tap)
+    }
+    assert !field.focused
+    for tap in binding.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos)) {
+        let _ = field.handle_tap(mut m, 42, tap)
+    }
+    assert m.has_focus(field.id)
+    let config = text_field_semantics(field.controller, field.focused, "Password", true)
+    assert config.flags.is_text_field && config.flags.is_focused
+    assert config.value == "••"
+}
+
+test "build_text_field_widget paints placeholder label and visible value" {
+    let c = TextEditingController.new("hello")
+    let widget = build_text_field_widget(c, false, "Search", false, 7, pulse_display_list.TextStyle.new())
+    let binding = pulse_widgets.WidgetsBinding.new()
+    binding.attach_root(widget)?
+    let frame = binding.pump_frame(pulse_foundation.DURATION_ZERO)?
+    let saw_label = false
+    let saw_value = false
+    for node in frame.semantics_update.nodes {
+        if node.label == "Search" {
+            saw_label = true
+            assert node.value == "hello"
+        }
+        if node.label == "hello" || node.value == "hello" {
+            saw_value = true
+        }
+    }
+    assert saw_label && saw_value
+}

@@ -1,0 +1,121 @@
+namespace pulse_text_input
+
+// Port of TextEditingController from
+// packages/flutter/lib/src/widgets/editable_text.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter).
+//
+// The controller wraps `pulse_services.TextEditingValue`. Offsets are UTF-8
+// byte offsets (T-013). `new` places a collapsed caret at the end of the
+// initial text so a field can accept typing immediately; Flutter leaves the
+// selection invalid until the field is focused.
+
+/// Holds the text, selection, and composing range for one editable field.
+pub struct TextEditingController {
+    priv value: pulse_services.TextEditingValue
+}
+
+/// `TextEditingController(text: initial_text)` with the caret at the end.
+pub fn TextEditingController.new(initial_text: str) -> TextEditingController {
+    let text = initial_text.clone()
+    let caret = text.len().to_i64()
+    TextEditingController {
+        value: pulse_services.TextEditingValue.new(
+            text,
+            pulse_services.TextSelection.collapsed(caret, .Downstream),
+            pulse_services.TEXT_RANGE_EMPTY,
+        ),
+    }
+}
+
+pub fn TextEditingController.value(c: TextEditingController) -> pulse_services.TextEditingValue {
+    c.value.clone()
+}
+
+pub fn TextEditingController.text(c: TextEditingController) -> str {
+    c.value.text.clone()
+}
+
+pub fn TextEditingController.selection(c: TextEditingController) -> pulse_services.TextSelection {
+    c.value.selection
+}
+
+pub fn TextEditingController.composing(c: TextEditingController) -> pulse_services.TextRange {
+    c.value.composing
+}
+
+/// Replace the text and park the caret at the end. Clears composing.
+pub fn TextEditingController.set_text(mut c: TextEditingController, new_text: str) {
+    let text = new_text.clone()
+    let caret = text.len().to_i64()
+    c.value = pulse_services.TextEditingValue.new(
+        text,
+        pulse_services.TextSelection.collapsed(caret, .Downstream),
+        pulse_services.TEXT_RANGE_EMPTY,
+    )
+}
+
+/// `TextEditingController.selection=`. Returns false when the range is outside
+/// the current text or splits a UTF-8 character. Clears composing when the
+/// selection leaves the composing range.
+pub fn TextEditingController.set_selection(mut c: TextEditingController, selection: pulse_services.TextSelection) -> bool {
+    if !selection.is_valid() {
+        return false
+    }
+    let start = selection.start()
+    let end = selection.end()
+    let len = c.value.text.len().to_i64()
+    if start < 0 || end > len {
+        return false
+    }
+    if c.value.text.floor_char_boundary(start.to_u64()) != start.to_u64() {
+        return false
+    }
+    if c.value.text.floor_char_boundary(end.to_u64()) != end.to_u64() {
+        return false
+    }
+    let composing = if c.value.composing.is_valid()
+        && start >= c.value.composing.start
+        && end <= c.value.composing.end
+    {
+        c.value.composing
+    } else {
+        pulse_services.TEXT_RANGE_EMPTY
+    }
+    c.value = pulse_services.TextEditingValue.new(c.value.text.clone(), selection, composing)
+    true
+}
+
+/// `TextEditingController.clear`: empty text, caret at 0.
+pub fn TextEditingController.clear(mut c: TextEditingController) {
+    c.value = pulse_services.TextEditingValue.new(
+        "",
+        pulse_services.TextSelection.collapsed(0, .Downstream),
+        pulse_services.TEXT_RANGE_EMPTY,
+    )
+}
+
+/// Apply a platform IME `TextEditingValue`. Drops an invalid composing range.
+pub fn TextEditingController.update_from_ime(mut c: TextEditingController, value: pulse_services.TextEditingValue) {
+    let composing = if value.is_composing_range_valid() {
+        value.composing
+    } else {
+        pulse_services.TEXT_RANGE_EMPTY
+    }
+    c.value = pulse_services.TextEditingValue.new(value.text.clone(), value.selection, composing)
+}
+
+pub fn TextEditingController.set_value(mut c: TextEditingController, value: pulse_services.TextEditingValue) {
+    c.value = value.clone()
+}
+
+/// If the selection is missing or stale, collapse it to the end of the text.
+pub fn TextEditingController.ensure_selection(mut c: TextEditingController) {
+    let len = c.value.text.len().to_i64()
+    if !c.value.selection.is_valid() || c.value.selection.end() > len || c.value.selection.start() < 0 {
+        c.value = pulse_services.TextEditingValue.new(
+            c.value.text.clone(),
+            pulse_services.TextSelection.collapsed(len, .Downstream),
+            c.value.composing,
+        )
+    }
+}
