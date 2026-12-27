@@ -1,0 +1,129 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_web_plugins
+
+// Port of packages/flutter_web_plugins/lib/src/plugin_registry.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse is synchronous: handleFrameworkMessage returns the plugin reply
+// immediately, and send delivers to an optional in-memory framework handler.
+// There is no ui_web.setPluginHandler hookup to the web engine.
+
+/// A raw plugin message captured for tests.
+pub struct PluginMessage {
+    pub channel: str
+    pub data: Vec<u8>
+}
+
+/// Registrar for Pulse plugins. Implements the web BinaryMessenger surface.
+pub struct Registrar {
+    handlers: Map<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>
+    framework_handlers: Map<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>
+    sent_to_framework: Vec<PluginMessage>
+    message_handler_registered: bool
+}
+
+pub fn Registrar.new() -> Registrar {
+    Registrar {
+        handlers: Map.new<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>(),
+        framework_handlers: Map.new<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>(),
+        sent_to_framework: Vec.new<PluginMessage>(),
+        message_handler_registered: false,
+    }
+}
+
+/// Registers the registrar as the engine plugin handler.
+///
+/// A second call replaces the previous registration, matching Flutter.
+pub fn Registrar.register_message_handler(mut registrar: Registrar) {
+    registrar.message_handler_registered = true
+}
+
+pub fn Registrar.is_message_handler_registered(registrar: Registrar) -> bool {
+    registrar.message_handler_registered
+}
+
+/// Registers or replaces the plugin handler for `channel`.
+pub fn Registrar.set_message_handler(mut registrar: Registrar, move channel: str, handler: fn(move Option<Vec<u8>>) -> Option<Vec<u8>>) {
+    registrar.handlers.insert(channel, handler)
+}
+
+/// Removes the plugin handler for `channel`.
+pub fn Registrar.clear_message_handler(mut registrar: Registrar, channel: str) {
+    let _ = registrar.handlers.remove(channel)
+}
+
+/// Registers a framework-side handler used by [Registrar.send].
+pub fn Registrar.set_framework_handler(mut registrar: Registrar, move channel: str, handler: fn(move Option<Vec<u8>>) -> Option<Vec<u8>>) {
+    registrar.framework_handlers.insert(channel, handler)
+}
+
+/// Receives a platform message from the framework.
+///
+/// If no handler is registered, the reply is null. Messages are not buffered.
+pub fn Registrar.handle_framework_message(registrar: Registrar, channel: str, data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match registrar.handlers.lookup(channel) {
+        .None => .None,
+        .Some(handler) => {
+            let f = handler
+            f(data.clone())
+        },
+    }
+}
+
+/// Sends a platform message from the plugin side back to the framework.
+pub fn Registrar.send(mut registrar: Registrar, channel: str, move message: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match message {
+        .None => registrar.sent_to_framework.push(PluginMessage { channel: channel.clone(), data: Vec.new<u8>() }),
+        .Some(bytes) => registrar.sent_to_framework.push(PluginMessage { channel: channel.clone(), data: bytes.clone() }),
+    }
+    match registrar.framework_handlers.lookup(channel) {
+        .None => .None,
+        .Some(handler) => {
+            let f = handler
+            f(message.clone())
+        },
+    }
+}
+
+pub fn Registrar.sent_to_framework_count(registrar: Registrar) -> u64 {
+    registrar.sent_to_framework.len()
+}
+
+/// Deprecated alias for [Registrar].
+pub struct PluginRegistry {
+    pub registrar: Registrar
+}
+
+pub fn PluginRegistry.new() -> PluginRegistry {
+    PluginRegistry { registrar: Registrar.new() }
+}
+
+pub fn PluginRegistry.register_message_handler(mut registry: PluginRegistry) {
+    registry.registrar.register_message_handler()
+}
+
+pub fn PluginRegistry.set_message_handler(mut registry: PluginRegistry, move channel: str, handler: fn(move Option<Vec<u8>>) -> Option<Vec<u8>>) {
+    registry.registrar.set_message_handler(channel, handler)
+}
+
+pub fn PluginRegistry.clear_message_handler(mut registry: PluginRegistry, channel: str) {
+    registry.registrar.clear_message_handler(channel)
+}
+
+pub fn PluginRegistry.handle_framework_message(registry: PluginRegistry, channel: str, data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    registry.registrar.handle_framework_message(channel, data)
+}
+
+pub fn PluginRegistry.send(mut registry: PluginRegistry, channel: str, move message: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    registry.registrar.send(channel, message)
+}
+
+/// Returns a borrow of this registry's registrar. Flutter returns `this`.
+///
+/// Blood `mut` methods need a place, so plugins register handlers on the
+/// registry or on `registry.registrar`. The returned view dispatches against
+/// that same registrar.
+pub fn PluginRegistry.registrar_for(registry: PluginRegistry) -> view Registrar from { registry } {
+    registry.registrar
+}

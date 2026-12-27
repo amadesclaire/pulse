@@ -402,3 +402,66 @@ test "web ABI: non-finite pointer coordinates do not crash" {
         assert json1.contains("\"value\":\"1\"")
     }
 }
+
+fn exit_zero(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code: 0 } => true,
+        .Code { .. } => false,
+        .Signal { .. } => false,
+        .Unknown => false,
+    }
+}
+
+fn host_verify_script() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let candidates = [
+        "embedders/pulse_web/web/host_verify.js",
+        "../embedders/pulse_web/web/host_verify.js",
+        "../../embedders/pulse_web/web/host_verify.js",
+        "web/host_verify.js",
+    ]
+    for candidate in candidates {
+        if std.sys.Fs.exists(candidate)? {
+            return candidate.clone()
+        }
+    }
+    fail std.sys.io(.Invalid, "embedders/pulse_web/web/host_verify.js")
+}
+
+fn last_line(s: str) -> str {
+    let lines = s.trim().lines()
+    if lines.len() == 0 {
+        ""
+    } else {
+        lines[lines.len() - 1].clone()
+    }
+}
+
+test "pulse_host.js Node verification" {
+    provide { std.sys.Host } {
+        let version_cmd = std.sys.command("node")
+        std.sys.arg(mut version_cmd, "--version")
+        let node_present = try {
+            exit_zero(std.sys.Process.run_status(version_cmd)?.status)
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !node_present {
+            let _ = dbg("untested: node is not installed")
+            return
+        }
+
+        let script = host_verify_script()?
+        let cmd = std.sys.command("node")
+        std.sys.arg(mut cmd, script)
+        let out = std.sys.Process.run_status(cmd)?
+        if !exit_zero(out.status) {
+            let _ = dbg(out.stdout.clone())
+            let _ = dbg(out.stderr.clone())
+        }
+        assert exit_zero(out.status)
+        let summary = last_line(out.stdout)
+        assert summary.starts_with("host_verify:")
+        assert summary.ends_with(", 0 failed")
+        assert summary != "host_verify: 0 passed, 0 failed"
+    }
+}

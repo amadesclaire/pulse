@@ -1,0 +1,312 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_web_plugins
+
+// Port of packages/flutter_web_plugins/lib/src/navigation/utils.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+// extract_pathname follows Dart Uri.parse(url).path, then ensureLeadingSlash.
+
+/// Failures raised by URL-strategy and plugin-registry operations.
+@derive(Copy, Eq, Show)
+pub enum WebPluginError {
+    /// `checkBaseHref` received null: the document has no `<base>` element.
+    MissingBaseHref,
+    /// `checkBaseHref` received a value that does not end with `/`.
+    BaseHrefMustEndWithSlash,
+    /// PathUrlStrategy route names must start with `/`.
+    RouteMustStartWithSlash,
+    /// Custom URL strategy can be set only once.
+    UrlStrategyAlreadySet,
+    /// Removing a pop-state listener that is not registered.
+    ListenerNotRegistered,
+}
+
+priv fn bytes_to_str(bytes: Vec<u8>) -> str {
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn find_ascii(s: str, needle: str) -> Option<u64> {
+    let n = needle.len()
+    if n == 0 {
+        return .Some(0)
+    }
+    if s.len() < n {
+        return .None
+    }
+    let last = s.len() - n
+    for i in 0..=last {
+        let matched = true
+        for j in 0..n {
+            if s.byte(i + j) != needle.byte(j) {
+                matched = false
+            }
+        }
+        if matched {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn slice_str(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() {
+        return ""
+    }
+    let stop = if end > s.len() { s.len() } else { end }
+    s[start..stop].clone()
+}
+
+priv fn is_alpha(b: u8) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+}
+
+priv fn is_scheme_char(b: u8) -> bool {
+    is_alpha(b) || (b >= 48 && b <= 57) || b == 43 || b == 45 || b == 46
+}
+
+priv fn is_unreserved(b: u8) -> bool {
+    is_alpha(b) || (b >= 48 && b <= 57) || b == 45 || b == 46 || b == 95 || b == 126
+}
+
+priv fn is_path_char(b: u8) -> bool {
+    // RFC 3986 pchar plus '/': A-Za-z0-9!$&'()*+,-./:;=@_~
+    if is_unreserved(b) {
+        return true
+    }
+    b == 33 || b == 36 || b == 38 || b == 39 || b == 40 || b == 41 || b == 42 || b == 43 || b == 44 || b == 47 || b == 58 || b == 59 || b == 61 || b == 64
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 {
+        return .Some(b - 48)
+    }
+    if b >= 65 && b <= 70 {
+        return .Some(b - 55)
+    }
+    if b >= 97 && b <= 102 {
+        return .Some(b - 87)
+    }
+    .None
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10 {
+        48 + v
+    } else {
+        55 + v
+    }
+}
+
+priv fn push_percent(mut encoded: std.bytes.Bytes, b: u8) {
+    encoded.push_byte(37)
+    encoded.push_byte(hex_digit(b / 16))
+    encoded.push_byte(hex_digit(b % 16))
+}
+
+/// Index of the `:` that ends a valid URI scheme, if [url] has one.
+priv fn scheme_colon(url: str) -> Option<u64> {
+    if url.is_empty() || !is_alpha(url.byte(0)) {
+        return .None
+    }
+    for i in 1..url.len() {
+        let b = url.byte(i)
+        if b == 58 {
+            return .Some(i)
+        }
+        if !is_scheme_char(b) {
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn normalize_path_bytes(path: str) -> str {
+    let encoded = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < path.len() {
+        let b = path.byte(i)
+        if b == 37 {
+            if i + 2 < path.len() {
+                let hi = hex_value(path.byte(i + 1))
+                let lo = hex_value(path.byte(i + 2))
+                if hi is .Some(h) && lo is .Some(l) {
+                    let value = h * 16 + l
+                    if is_unreserved(value) {
+                        encoded.push_byte(value)
+                    } else {
+                        encoded.push_byte(37)
+                        encoded.push_byte(hex_digit(h))
+                        encoded.push_byte(hex_digit(l))
+                    }
+                    i = i + 3
+                    continue
+                }
+            }
+            encoded.push_str("%25")
+            i = i + 1
+            continue
+        }
+        if b == 92 {
+            encoded.push_byte(47)
+        } else if is_path_char(b) {
+            encoded.push_byte(b)
+        } else {
+            push_percent(mut encoded, b)
+        }
+        i = i + 1
+    }
+    bytes_to_str(encoded.into_vec())
+}
+
+priv fn may_contain_dot_segments(path: str) -> bool {
+    path.starts_with(".") || path.contains("/.")
+}
+
+priv fn remove_dot_segments(path: str) -> str {
+    if path.is_empty() || !may_contain_dot_segments(path) {
+        return path.clone()
+    }
+    let parts = path.split("/")
+    let output = Vec.new<str>()
+    let append_slash = false
+    for segment in parts {
+        append_slash = false
+        if segment == ".." {
+            if output.len() > 0 {
+                let _ = try {
+                    output.pop()?
+                    true
+                } catch {
+                    std.NotFound => false,
+                }
+                if output.len() == 0 {
+                    output.push("")
+                }
+            }
+            append_slash = true
+        } else if segment == "." {
+            append_slash = true
+        } else {
+            output.push(segment.clone())
+        }
+    }
+    if append_slash {
+        output.push("")
+    }
+    std.text.join(output, "/")
+}
+
+priv fn normalize_relative_path(path: str) -> str {
+    if path.is_empty() || !may_contain_dot_segments(path) {
+        return path.clone()
+    }
+    let parts = path.split("/")
+    let output = Vec.new<str>()
+    let append_slash = false
+    for segment in parts {
+        append_slash = false
+        if segment == ".." {
+            let can_pop = output.len() > 0 && output[output.len() - 1] != ".." && output[output.len() - 1] != ""
+            if can_pop {
+                let _ = try {
+                    output.pop()?
+                    true
+                } catch {
+                    std.NotFound => false,
+                }
+                append_slash = true
+            } else {
+                output.push("..")
+            }
+        } else if segment == "." {
+            append_slash = true
+        } else {
+            output.push(segment.clone())
+        }
+    }
+    if append_slash {
+        output.push("")
+    }
+    let joined = std.text.join(output, "/")
+    if joined.is_empty() && !path.is_empty() {
+        "./"
+    } else {
+        joined
+    }
+}
+
+/// Dart `Uri.parse(url).path` for the URL strings Flutter web plugins pass in.
+priv fn uri_path(url: str) -> str {
+    let hash_at = find_ascii(url, "#") ?? url.len()
+    let before_hash = slice_str(url, 0, hash_at)
+    let query_at = find_ascii(before_hash, "?") ?? before_hash.len()
+    let before_query = slice_str(before_hash, 0, query_at)
+
+    let scheme = scheme_colon(before_query)
+    let has_scheme = scheme is .Some(_)
+    let after_scheme = if scheme is .Some(colon) { colon + 1 } else { 0 }
+    let rest = slice_str(before_query, after_scheme, before_query.len())
+
+    let has_authority = rest.starts_with("//")
+    let raw_path = if has_authority {
+        let after_slashes = slice_str(rest, 2, rest.len())
+        let slash = find_ascii(after_slashes, "/")
+        if slash is .Some(rel) {
+            slice_str(after_slashes, rel, after_slashes.len())
+        } else {
+            ""
+        }
+    } else {
+        rest
+    }
+
+    let encoded = normalize_path_bytes(raw_path)
+    if has_scheme || has_authority || encoded.starts_with("/") || encoded.starts_with("\\") {
+        remove_dot_segments(encoded)
+    } else {
+        normalize_relative_path(encoded)
+    }
+}
+
+/// Extracts the pathname part of a full [url].
+///
+/// Example: for the url `http://example.com/foo`, the extracted pathname will
+/// be `/foo`. Matches Dart `ensureLeadingSlash(Uri.parse(url).path)`.
+pub fn extract_pathname(url: str) -> str {
+    ensure_leading_slash(uri_path(url))
+}
+
+/// Checks that [baseHref] is set.
+///
+/// Throws an exception otherwise.
+pub fn check_base_href(base_href: Option<str>) -> str fails { WebPluginError } {
+    let .Some(href) = base_href else {
+        fail .MissingBaseHref
+    }
+    if !href.ends_with("/") {
+        fail .BaseHrefMustEndWithSlash
+    }
+    href.clone()
+}
+
+/// Prepends a forward slash to [path] if it doesn't start with one already.
+///
+/// Returns [path] unchanged if it already starts with a forward slash.
+pub fn ensure_leading_slash(path: str) -> str {
+    if path.starts_with("/") {
+        path.clone()
+    } else {
+        let out = "/"
+        out.push(path)
+        out
+    }
+}
+
+/// Removes the trailing forward slash from [path] if any.
+pub fn strip_trailing_slash(path: str) -> str {
+    if path.ends_with("/") && path.len() > 0 {
+        slice_str(path, 0, path.len() - 1)
+    } else {
+        path.clone()
+    }
+}

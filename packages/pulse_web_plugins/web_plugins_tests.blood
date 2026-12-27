@@ -1,0 +1,538 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Behavioral tests ported from flutter_web_plugins and dart:ui_web navigation
+// tests @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+namespace pulse_web_plugins
+
+fn location_with_base(base: str) -> PlatformLocation {
+    let location = PlatformLocation.test()
+    location.base_href = .Some(base.clone())
+    location
+}
+
+fn path_strategy(base: str) -> PathUrlStrategy fails { WebPluginError } {
+    PathUrlStrategy.new(location_with_base(base), false)?
+}
+
+fn echo_plugin(move data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    data
+}
+
+fn test1_plugin(move data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    let .Some(bytes) = data else {
+        return .None
+    }
+    let codec = pulse_services.StandardMethodCodec.new()
+    let decoded = try {
+        codec.decode_method_call(std.Vec.view_of(bytes))?
+    } catch {
+        pulse_services.CodecError.InvalidMethodCall => {
+            return .None
+        },
+        pulse_services.CodecError.MessageCorrupted => {
+            return .None
+        },
+        pulse_services.CodecError.InvalidEnvelope => {
+            return .None
+        },
+    }
+    if decoded.method == "test1" {
+        .Some(codec.encode_success_envelope(.Null))
+    } else {
+        .None
+    }
+}
+
+fn framework_echo(move data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    data
+}
+
+test "utils: checks base href" {
+    let missing = try {
+        let _ = check_base_href(.None)?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => true,
+        WebPluginError.BaseHrefMustEndWithSlash => false,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => false,
+        WebPluginError.ListenerNotRegistered => false,
+    }
+    assert missing
+
+    let bad = ["foo", "/foo", "foo/bar", "/foo/bar"]
+    for href in bad {
+        let failed = try {
+            let _ = check_base_href(.Some(href.clone()))?
+            false
+        } catch {
+            WebPluginError.MissingBaseHref => false,
+            WebPluginError.BaseHrefMustEndWithSlash => true,
+            WebPluginError.RouteMustStartWithSlash => false,
+            WebPluginError.UrlStrategyAlreadySet => false,
+            WebPluginError.ListenerNotRegistered => false,
+        }
+        assert failed
+    }
+
+    assert check_base_href(.Some("/"))? == "/"
+    assert check_base_href(.Some("/foo/"))? == "/foo/"
+    assert check_base_href(.Some("/foo/bar/"))? == "/foo/bar/"
+}
+
+test "utils: extracts pathname from URL" {
+    assert extract_pathname("/") == "/"
+    assert extract_pathname("/foo") == "/foo"
+    assert extract_pathname("/foo/") == "/foo/"
+    assert extract_pathname("/foo/bar") == "/foo/bar"
+    assert extract_pathname("/foo/bar/") == "/foo/bar/"
+
+    assert extract_pathname("https://example.com") == "/"
+    assert extract_pathname("https://example.com/") == "/"
+    assert extract_pathname("https://example.com/foo") == "/foo"
+    assert extract_pathname("https://example.com/foo#bar") == "/foo"
+    assert extract_pathname("https://example.com/foo/#bar") == "/foo/"
+
+    assert extract_pathname("/foo bar") == "/foo%20bar"
+    assert extract_pathname("https://example.com/foo bar") == "/foo%20bar"
+
+    // Dart Uri.parse(url).path, then ensureLeadingSlash. Values from the
+    // pinned SDK dart binary @ 6655482ec06e547f90abf8ae7590466f4415978d.
+    assert extract_pathname("/app/?r=https://x.com/y") == "/app/"
+    assert extract_pathname("http://example.com?a=/b") == "/"
+    assert extract_pathname("//cdn.example.com/app/") == "/app/"
+    assert extract_pathname("/app/?r=https://x.com/y#frag") == "/app/"
+    assert extract_pathname("http://example.com/?a=/b") == "/"
+    assert extract_pathname("http://example.com#/b") == "/"
+    assert extract_pathname("/foo/bar?x=https://y.com/z") == "/foo/bar"
+    assert extract_pathname("https://example.com/foo?x=/bar") == "/foo"
+    assert extract_pathname("//example.com") == "/"
+    assert extract_pathname("//example.com/") == "/"
+    assert extract_pathname("//example.com/foo") == "/foo"
+    assert extract_pathname("http://example.com:8080/app/") == "/app/"
+    assert extract_pathname("https://user:pass@example.com/app/") == "/app/"
+    assert extract_pathname("http://[::1]/app/") == "/app/"
+    assert extract_pathname("http:/example.com/foo") == "/example.com/foo"
+    assert extract_pathname("foo://bar/baz") == "/baz"
+    assert extract_pathname("/foo\"bar") == "/foo%22bar"
+    assert extract_pathname("/foo<bar>") == "/foo%3Cbar%3E"
+    assert extract_pathname("/café") == "/caf%C3%A9"
+    assert extract_pathname("https://example.com/café") == "/caf%C3%A9"
+    assert extract_pathname("/foo|bar") == "/foo%7Cbar"
+    assert extract_pathname("/{foo}") == "/%7Bfoo%7D"
+    assert extract_pathname("/[foo]") == "/%5Bfoo%5D"
+    assert extract_pathname("/`foo`") == "/%60foo%60"
+    assert extract_pathname("/^foo") == "/%5Efoo"
+    assert extract_pathname("/%") == "/%25"
+    assert extract_pathname("/%2") == "/%252"
+    assert extract_pathname("/%zz") == "/%25zz"
+    assert extract_pathname("/foo%2fbar") == "/foo%2Fbar"
+    assert extract_pathname("/foo%41") == "/fooA"
+    assert extract_pathname("/foo\\bar") == "/foo/bar"
+    assert extract_pathname("/./foo") == "/foo"
+    assert extract_pathname("/../foo") == "/foo"
+    assert extract_pathname("https://example.com/foo/../bar") == "/bar"
+}
+
+test "utils: leading slash and trailing slash helpers" {
+    assert ensure_leading_slash("") == "/"
+    assert ensure_leading_slash("foo") == "/foo"
+    assert ensure_leading_slash("/foo") == "/foo"
+    assert strip_trailing_slash("/") == ""
+    assert strip_trailing_slash("/foo/") == "/foo"
+    assert strip_trailing_slash("/foo") == "/foo"
+}
+
+test "HashUrlStrategy: leading slash is optional" {
+    let strategy = HashUrlStrategy.new(PlatformLocation.test())
+    strategy.location.hash = "#/"
+    assert strategy.get_path() == "/"
+    strategy.location.hash = "#/foo"
+    assert strategy.get_path() == "/foo"
+    strategy.location.hash = "#foo"
+    assert strategy.get_path() == "foo"
+}
+
+test "HashUrlStrategy: path should not be empty" {
+    let strategy = HashUrlStrategy.new(PlatformLocation.test())
+    strategy.location.hash = ""
+    assert strategy.get_path() == "/"
+    strategy.location.hash = "#"
+    assert strategy.get_path() == "/"
+}
+
+test "HashUrlStrategy: prepareExternalUrl" {
+    let strategy = HashUrlStrategy.new(PlatformLocation.test())
+    strategy.location.pathname = "/"
+    assert strategy.prepare_external_url("/menu?foo=bar") == "/#/menu?foo=bar"
+    strategy.location.pathname = "/main"
+    assert strategy.prepare_external_url("/menu?foo=bar") == "/main#/menu?foo=bar"
+    strategy.location.search = "?foo=bar"
+    assert strategy.prepare_external_url("/menu?foo=bar") == "/main?foo=bar#/menu?foo=bar"
+}
+
+test "HashUrlStrategy: removes /#/ from the home page" {
+    let strategy = HashUrlStrategy.new(PlatformLocation.test())
+    strategy.location.pathname = "/"
+    assert strategy.prepare_external_url("/") == "/"
+    assert strategy.prepare_external_url("") == "/"
+    strategy.location.pathname = "/main"
+    assert strategy.prepare_external_url("/") == "/main"
+    strategy.location.search = "?foo=bar"
+    assert strategy.prepare_external_url("/") == "/main?foo=bar"
+}
+
+test "HashUrlStrategy: popstate listener receives history state" {
+    let strategy = HashUrlStrategy.new(PlatformLocation.test())
+    let id = strategy.add_pop_state_listener()
+    strategy.location.debug_trigger_pop_state(.None)
+    let first = strategy.location.drain_pop_states()
+    assert first.len() == 1
+    assert first[0] is .None
+
+    strategy.location.debug_trigger_pop_state(.Some("expected value"))
+    let second = strategy.location.drain_pop_states()
+    assert second.len() == 1
+    assert second[0] is .Some("expected value")
+
+    strategy.remove_pop_state_listener(id)?
+}
+
+test "HashUrlStrategy: pushState and replaceState write prepared URLs" {
+    let strategy = HashUrlStrategy.new(PlatformLocation.test())
+    strategy.location.pathname = "/"
+    strategy.push_state(.None, "", "/menu")
+    assert strategy.location.last_written_url() == "/#/menu"
+    strategy.replace_state(.Some("s"), "t", "/")
+    assert strategy.location.last_written_url() == "/"
+}
+
+test "PathUrlStrategy: allows null state" {
+    let strategy = path_strategy("/")?
+    strategy.push_state(.None, "", "/")?
+    strategy.replace_state(.None, "", "/")?
+}
+
+test "PathUrlStrategy: validates base href" {
+    let location = PlatformLocation.test()
+    location.base_href = .Some("/")
+    let _ok = PathUrlStrategy.new(location.clone(), false)?
+
+    location.base_href = .Some("/foo/")
+    let _ok2 = PathUrlStrategy.new(location.clone(), false)?
+
+    location.base_href = .Some("")
+    let empty_failed = try {
+        let _ = PathUrlStrategy.new(location.clone(), false)?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => false,
+        WebPluginError.BaseHrefMustEndWithSlash => true,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => false,
+        WebPluginError.ListenerNotRegistered => false,
+    }
+    assert empty_failed
+
+    location.base_href = .Some("foo")
+    let foo_failed = try {
+        let _ = PathUrlStrategy.new(location.clone(), false)?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => false,
+        WebPluginError.BaseHrefMustEndWithSlash => true,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => false,
+        WebPluginError.ListenerNotRegistered => false,
+    }
+    assert foo_failed
+
+    location.base_href = .Some("/foo")
+    let slash_failed = try {
+        let _ = PathUrlStrategy.new(location.clone(), false)?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => false,
+        WebPluginError.BaseHrefMustEndWithSlash => true,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => false,
+        WebPluginError.ListenerNotRegistered => false,
+    }
+    assert slash_failed
+
+    location.base_href = .None
+    let null_failed = try {
+        let _ = PathUrlStrategy.new(location.clone(), false)?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => true,
+        WebPluginError.BaseHrefMustEndWithSlash => false,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => false,
+        WebPluginError.ListenerNotRegistered => false,
+    }
+    assert null_failed
+}
+
+test "PathUrlStrategy: leading slash is always prepended" {
+    let strategy = path_strategy("/")?
+    strategy.location.pathname = ""
+    assert strategy.get_path() == "/"
+    strategy.location.pathname = "foo"
+    assert strategy.get_path() == "/foo"
+}
+
+test "PathUrlStrategy: gets path correctly in the presence of basePath" {
+    let strategy = path_strategy("https://example.com/foo/")?
+    strategy.location.pathname = "/foo/"
+    assert strategy.get_path() == "/"
+    strategy.location.pathname = "/foo"
+    assert strategy.get_path() == "/"
+    strategy.location.pathname = "/foo/bar"
+    assert strategy.get_path() == "/bar"
+}
+
+test "PathUrlStrategy: query params omit fragment unless includeHash" {
+    let strategy = path_strategy("https://example.com/foo/")?
+    strategy.location.pathname = "/foo/bar"
+    strategy.location.search = "?q=1"
+    assert strategy.get_path() == "/bar?q=1"
+    strategy.location.search = "?q=1&t=r"
+    assert strategy.get_path() == "/bar?q=1&t=r"
+    strategy.location.hash = "#fragment=1"
+    assert strategy.get_path() == "/bar?q=1&t=r"
+}
+
+test "PathUrlStrategy: query params and fragment when includeHash" {
+    let strategy = PathUrlStrategy.new(location_with_base("https://example.com/foo/"), true)?
+    strategy.location.pathname = "/foo/bar"
+    strategy.location.search = "?q=1"
+    assert strategy.get_path() == "/bar?q=1"
+    strategy.location.search = "?q=1&t=r"
+    assert strategy.get_path() == "/bar?q=1&t=r"
+    strategy.location.hash = "#fragment=1"
+    assert strategy.get_path() == "/bar?q=1&t=r#fragment=1"
+}
+
+test "PathUrlStrategy: empty route name is ok" {
+    let strategy = path_strategy("/")?
+    assert strategy.prepare_external_url("")? == "/"
+    strategy.push_state(.None, "", "")?
+    strategy.replace_state(.None, "", "")?
+}
+
+test "PathUrlStrategy: route names must start with /" {
+    let strategy = path_strategy("/")?
+    let bad = ["foo", "foo/", "foo/bar"]
+    for name in bad {
+        let prep_failed = try {
+            let _ = strategy.prepare_external_url(name)?
+            false
+        } catch {
+            WebPluginError.MissingBaseHref => false,
+            WebPluginError.BaseHrefMustEndWithSlash => false,
+            WebPluginError.RouteMustStartWithSlash => true,
+            WebPluginError.UrlStrategyAlreadySet => false,
+            WebPluginError.ListenerNotRegistered => false,
+        }
+        assert prep_failed
+
+        let push_failed = try {
+            strategy.push_state(.None, "", name)?
+            false
+        } catch {
+            WebPluginError.MissingBaseHref => false,
+            WebPluginError.BaseHrefMustEndWithSlash => false,
+            WebPluginError.RouteMustStartWithSlash => true,
+            WebPluginError.UrlStrategyAlreadySet => false,
+            WebPluginError.ListenerNotRegistered => false,
+        }
+        assert push_failed
+
+        let replace_failed = try {
+            strategy.replace_state(.None, "", name)?
+            false
+        } catch {
+            WebPluginError.MissingBaseHref => false,
+            WebPluginError.BaseHrefMustEndWithSlash => false,
+            WebPluginError.RouteMustStartWithSlash => true,
+            WebPluginError.UrlStrategyAlreadySet => false,
+            WebPluginError.ListenerNotRegistered => false,
+        }
+        assert replace_failed
+    }
+}
+
+test "PathUrlStrategy: generates external path correctly in the presence of basePath" {
+    let strategy = path_strategy("https://example.com/foo/")?
+    assert strategy.prepare_external_url("")? == "/foo/"
+    assert strategy.prepare_external_url("/")? == "/foo/"
+    assert strategy.prepare_external_url("/bar")? == "/foo/bar"
+    assert strategy.prepare_external_url("/bar/")? == "/foo/bar/"
+}
+
+test "PathUrlStrategy: protocol-relative base href uses Dart pathname" {
+    let strategy = path_strategy("//cdn.example.com/app/")?
+    strategy.location.pathname = "/app/"
+    assert strategy.get_path() == "/"
+    strategy.location.pathname = "/app/home"
+    assert strategy.get_path() == "/home"
+    assert strategy.prepare_external_url("/home")? == "/app/home"
+}
+
+test "UrlStrategyStore: default is HashUrlStrategy and custom set is once" {
+    let store = UrlStrategyStore.new()
+    assert !store.is_custom_set()
+    assert store.current_kind() is .Hash
+
+    store.set_url_strategy(.Some(.Path(path_strategy("/")?)))?
+    assert store.is_custom_set()
+    assert store.current_kind() is .Path
+
+    let again = try {
+        store.set_url_strategy(.Some(.Hash(HashUrlStrategy.new(PlatformLocation.test()))))?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => false,
+        WebPluginError.BaseHrefMustEndWithSlash => false,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => true,
+        WebPluginError.ListenerNotRegistered => false,
+    }
+    assert again
+
+    store.debug_reset()
+    store.set_url_strategy(.None)?
+    assert store.is_custom_set()
+    assert store.current_kind() is .Disabled
+}
+
+test "UrlStrategyStore: usePathUrlStrategy installs PathUrlStrategy" {
+    let store = UrlStrategyStore.new()
+    store.use_path_url_strategy(location_with_base("/"))?
+    assert store.current_kind() is .Path
+}
+
+test "PlatformLocation: push replace go and popstate" {
+    let location = PlatformLocation.test()
+    location.pathname = "/"
+    location.reset_history()
+    let id = location.add_pop_state_listener()
+    location.push_state(.Some("a"), "A", "/#/a")
+    assert location.hash == "#/a"
+    assert location.history_len() == 2
+    location.push_state(.Some("b"), "B", "/#/b")
+    assert location.state is .Some("b")
+    location.go(-1)
+    assert location.hash == "#/a"
+    assert location.state is .Some("a")
+    let pops = location.drain_pop_states()
+    assert pops.len() == 1
+    assert pops[0] is .Some("a")
+    location.replace_state(.Some("c"), "C", "/#/c")
+    assert location.hash == "#/c"
+    assert location.history_len() == 3
+    location.remove_pop_state_listener(id)?
+    let missing = try {
+        location.remove_pop_state_listener(id)?
+        false
+    } catch {
+        WebPluginError.MissingBaseHref => false,
+        WebPluginError.BaseHrefMustEndWithSlash => false,
+        WebPluginError.RouteMustStartWithSlash => false,
+        WebPluginError.UrlStrategyAlreadySet => false,
+        WebPluginError.ListenerNotRegistered => true,
+    }
+    assert missing
+}
+
+test "Registrar: framework message reaches a registered plugin" {
+    let registrar = Registrar.new()
+    registrar.register_message_handler()
+    assert registrar.is_message_handler_registered()
+    registrar.set_message_handler("test_plugin", test1_plugin)
+
+    let codec = pulse_services.StandardMethodCodec.new()
+    let call = pulse_services.MethodCall.new("test1", .Null)
+    let encoded = codec.encode_method_call(call)
+    let reply = registrar.handle_framework_message("test_plugin", .Some(encoded))
+    let .Some(bytes) = reply else {
+        assert false
+        return
+    }
+    let envelope = codec.decode_envelope(std.Vec.view_of(bytes))?
+    assert envelope is .Success(.Null)
+}
+
+test "Registrar: missing handler replies with null" {
+    let registrar = Registrar.new()
+    let reply = registrar.handle_framework_message("missing", .Some(Vec.new<u8>()))
+    assert reply is .None
+}
+
+test "Registrar: plugin send reaches the framework handler" {
+    let registrar = Registrar.new()
+    registrar.set_framework_handler("test_send", framework_echo)
+    let codec = pulse_services.StandardMessageCodec.new()
+    let hello = codec.encode(.String("hello"))
+    let world = codec.encode(.String("world"))
+    let reply1 = registrar.send("test_send", .Some(hello.clone()))
+    let reply2 = registrar.send("test_send", .Some(world.clone()))
+    let .Some(got1) = reply1 else {
+        assert false
+        return
+    }
+    let .Some(got2) = reply2 else {
+        assert false
+        return
+    }
+    assert codec.decode(std.Vec.view_of(got1))? is .String("hello")
+    assert codec.decode(std.Vec.view_of(got2))? is .String("world")
+    assert registrar.sent_to_framework_count() == 2
+}
+
+test "Registrar: clearing a handler unregisters it" {
+    let registrar = Registrar.new()
+    registrar.set_message_handler("echo", echo_plugin)
+    let payload = Vec.filled<u8>(1, 7)
+    let reply = registrar.handle_framework_message("echo", .Some(payload.clone()))
+    assert reply is .Some(_)
+    registrar.clear_message_handler("echo")
+    let after = registrar.handle_framework_message("echo", .Some(payload))
+    assert after is .None
+}
+
+test "PluginRegistry: registrarFor returns the same registrar" {
+    let registry = PluginRegistry.new()
+    // Flutter registrarFor returns `this`, so a plugin registers on the
+    // returned registrar and the registry sees the handler. Blood `mut`
+    // methods need a place, so registration writes through
+    // `registry.registrar`. registrar_for must observe that same registrar.
+    registry.registrar.set_message_handler("echo", echo_plugin)
+    let payload = Vec.filled<u8>(2, 9)
+    let reply = registry.handle_framework_message("echo", .Some(payload.clone()))
+    let .Some(bytes) = reply else {
+        assert false
+        return
+    }
+    assert bytes.len() == 2
+    assert bytes[0] == 9
+
+    let registrar = registry.registrar_for()
+    let via_registrar = registrar.handle_framework_message("echo", .Some(payload.clone()))
+    let .Some(registrar_bytes) = via_registrar else {
+        assert false
+        return
+    }
+    assert registrar_bytes.len() == 2
+    assert registrar_bytes[0] == 9
+
+    registry.registrar.clear_message_handler("echo")
+    let cleared = registry.registrar_for().handle_framework_message("echo", .Some(payload))
+    assert cleared is .None
+}
+
+test "pulse_web_plugins package ready" {
+    assert package_ready()
+}

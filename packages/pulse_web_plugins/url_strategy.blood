@@ -1,0 +1,219 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_web_plugins
+
+// Port of HashUrlStrategy (dart:ui_web) and PathUrlStrategy
+// (packages/flutter_web_plugins/lib/src/navigation/url_strategy.dart)
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// Uses the browser URL hash fragment to represent Flutter's route name.
+pub struct HashUrlStrategy {
+    pub location: PlatformLocation
+}
+
+pub fn HashUrlStrategy.new(move location: PlatformLocation) -> HashUrlStrategy {
+    HashUrlStrategy { location }
+}
+
+/// Adds a pop-state listener and returns its id.
+pub fn HashUrlStrategy.add_pop_state_listener(mut strategy: HashUrlStrategy) -> u64 {
+    strategy.location.add_pop_state_listener()
+}
+
+/// Removes a previously added pop-state listener.
+pub fn HashUrlStrategy.remove_pop_state_listener(mut strategy: HashUrlStrategy, id: u64) fails { WebPluginError } {
+    strategy.location.remove_pop_state_listener(id)?
+}
+
+/// Returns the active path in the browser.
+pub fn HashUrlStrategy.get_path(strategy: HashUrlStrategy) -> str {
+    let path = strategy.location.hash.clone()
+    if path.is_empty() || path == "#" {
+        return "/"
+    }
+    if path.starts_with("#") {
+        slice_str(path, 1, path.len())
+    } else {
+        path
+    }
+}
+
+/// The state of the current browser history entry.
+pub fn HashUrlStrategy.get_state(strategy: HashUrlStrategy) -> Option<str> {
+    strategy.location.state.clone()
+}
+
+/// Given an internal path, create the external URL used in the browser.
+pub fn HashUrlStrategy.prepare_external_url(strategy: HashUrlStrategy, internal_url: str) -> str {
+    let hash = if internal_url.is_empty() || internal_url == "/" {
+        ""
+    } else {
+        let tagged = "#"
+        tagged.push(internal_url)
+        tagged
+    }
+    let out = strategy.location.pathname.clone()
+    out.push(strategy.location.search)
+    out.push(hash)
+    out
+}
+
+/// Push a new history entry.
+pub fn HashUrlStrategy.push_state(mut strategy: HashUrlStrategy, state: Option<str>, title: str, url: str) {
+    let external = strategy.prepare_external_url(url)
+    strategy.location.push_state(state, title, external)
+}
+
+/// Replace the currently active history entry.
+pub fn HashUrlStrategy.replace_state(mut strategy: HashUrlStrategy, state: Option<str>, title: str, url: str) {
+    let external = strategy.prepare_external_url(url)
+    strategy.location.replace_state(state, title, external)
+}
+
+/// Moves through the history stack and delivers the resulting pop-state.
+pub fn HashUrlStrategy.go(mut strategy: HashUrlStrategy, count: i64) {
+    strategy.location.go(count)
+}
+
+/// Uses the browser URL pathname to represent Flutter's route name.
+pub struct PathUrlStrategy {
+    pub location: PlatformLocation
+    pub include_hash: bool
+    base_path: str
+}
+
+pub fn PathUrlStrategy.new(move location: PlatformLocation, include_hash: bool) -> PathUrlStrategy fails { WebPluginError } {
+    let href = check_base_href(location.get_base_href())?
+    let base_path = strip_trailing_slash(extract_pathname(href))
+    PathUrlStrategy {
+        location,
+        include_hash,
+        base_path,
+    }
+}
+
+pub fn PathUrlStrategy.add_pop_state_listener(mut strategy: PathUrlStrategy) -> u64 {
+    strategy.location.add_pop_state_listener()
+}
+
+pub fn PathUrlStrategy.remove_pop_state_listener(mut strategy: PathUrlStrategy, id: u64) fails { WebPluginError } {
+    strategy.location.remove_pop_state_listener(id)?
+}
+
+/// Returns the active path, stripping the configured base path.
+pub fn PathUrlStrategy.get_path(strategy: PathUrlStrategy) -> str {
+    let path = strategy.location.pathname.clone()
+    path.push(strategy.location.search)
+    if strategy.include_hash {
+        path.push(strategy.location.hash)
+    }
+    if !strategy.base_path.is_empty() && path.starts_with(strategy.base_path) {
+        ensure_leading_slash(slice_str(path, strategy.base_path.len(), path.len()))
+    } else {
+        ensure_leading_slash(path)
+    }
+}
+
+pub fn PathUrlStrategy.get_state(strategy: PathUrlStrategy) -> Option<str> {
+    strategy.location.state.clone()
+}
+
+/// Prefixes the internal route with the base path.
+pub fn PathUrlStrategy.prepare_external_url(strategy: PathUrlStrategy, internal_url: str) -> str fails { WebPluginError } {
+    let route = if internal_url.is_empty() { "/" } else { internal_url.clone() }
+    if !route.starts_with("/") {
+        fail .RouteMustStartWithSlash
+    }
+    let out = strategy.base_path.clone()
+    out.push(route)
+    out
+}
+
+pub fn PathUrlStrategy.push_state(mut strategy: PathUrlStrategy, state: Option<str>, title: str, url: str) fails { WebPluginError } {
+    let external = strategy.prepare_external_url(url)?
+    strategy.location.push_state(state, title, external)
+}
+
+pub fn PathUrlStrategy.replace_state(mut strategy: PathUrlStrategy, state: Option<str>, title: str, url: str) fails { WebPluginError } {
+    let external = strategy.prepare_external_url(url)?
+    strategy.location.replace_state(state, title, external)
+}
+
+pub fn PathUrlStrategy.go(mut strategy: PathUrlStrategy, count: i64) {
+    strategy.location.go(count)
+}
+
+/// Closed URL strategy value stored by [UrlStrategyStore].
+pub enum ActiveUrlStrategy {
+    Hash(HashUrlStrategy),
+    Path(PathUrlStrategy),
+}
+
+/// Observable kind of the current URL strategy.
+@derive(Copy, Eq, Show)
+pub enum UrlStrategyKind {
+    Hash,
+    Path,
+    Disabled,
+}
+
+/// Owns the current URL strategy.
+///
+/// Flutter stores this in a module-level setter. Blood has no mutable module
+/// globals, so callers keep an explicit store.
+pub struct UrlStrategyStore {
+    custom_set: bool
+    can_be_set: bool
+    active: Option<ActiveUrlStrategy>
+    default_strategy: HashUrlStrategy
+}
+
+pub fn UrlStrategyStore.new() -> UrlStrategyStore {
+    UrlStrategyStore {
+        custom_set: false,
+        can_be_set: true,
+        active: .None,
+        default_strategy: HashUrlStrategy.new(PlatformLocation.test()),
+    }
+}
+
+pub fn UrlStrategyStore.is_custom_set(store: UrlStrategyStore) -> bool {
+    store.custom_set
+}
+
+pub fn UrlStrategyStore.current_kind(store: UrlStrategyStore) -> UrlStrategyKind {
+    if store.custom_set && store.active is .None {
+        return .Disabled
+    }
+    match store.active {
+        .Some(.Path(_)) => .Path,
+        .Some(.Hash(_)) => .Hash,
+        .None => .Hash,
+    }
+}
+
+/// Change the strategy to use for handling browser URL.
+///
+/// Setting this to null disables all integration with the browser history.
+/// The setter can be called only once until [debug_reset].
+pub fn UrlStrategyStore.set_url_strategy(mut store: UrlStrategyStore, strategy: Option<ActiveUrlStrategy>) fails { WebPluginError } {
+    if !store.can_be_set {
+        fail .UrlStrategyAlreadySet
+    }
+    store.can_be_set = false
+    store.custom_set = true
+    store.active = strategy.clone()
+}
+
+/// Use PathUrlStrategy with the given platform location.
+pub fn UrlStrategyStore.use_path_url_strategy(mut store: UrlStrategyStore, move location: PlatformLocation) fails { WebPluginError } {
+    let strategy = PathUrlStrategy.new(location, false)?
+    store.set_url_strategy(.Some(.Path(strategy)))?
+}
+
+/// Test helper matching dart:ui_web `debugResetCustomUrlStrategy`.
+pub fn UrlStrategyStore.debug_reset(mut store: UrlStrategyStore) {
+    store.custom_set = false
+    store.can_be_set = true
+    store.active = .None
+}
