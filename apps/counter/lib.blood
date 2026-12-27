@@ -33,13 +33,13 @@ fn attach() -> pulse_widgets.WidgetsBinding fails { pulse_foundation.FoundationE
     app.binding
 }
 
-fn present(mut b: pulse_widgets.WidgetsBinding, dt: i64) -> u64 needs { pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed } {
+fn present(handle: i32, mut b: pulse_widgets.WidgetsBinding, dt: i64) -> u64 needs { pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed } {
     let frame = b.pump_frame(pulse_foundation.Duration.from_microseconds(dt))?
-    pulse_macos.sync(frame.semantics_update)?
-    pulse_macos.raster(frame.display_list)?
+    pulse_macos.sync(handle, frame.semantics_update)?
+    pulse_macos.raster(handle, frame.display_list)?
 }
 
-fn check_frame(b: pulse_widgets.WidgetsBinding, expected: i64, hash: u64, trace: std.json.Value) -> bool needs { std.sys.Stdio, pulse_macos.Host } fails { std.Malformed, std.NotFound } {
+fn check_frame(handle: i32, b: pulse_widgets.WidgetsBinding, expected: i64, hash: u64, trace: std.json.Value) -> bool needs { std.sys.Stdio, pulse_macos.Host } fails { std.Malformed, std.NotFound } {
     let initial = trace.get("initial")?
     let layout = initial.get("layout")?
     let count0 = fixture_rect(layout.get("countText")?.get("rect")?)?
@@ -55,60 +55,134 @@ fn check_frame(b: pulse_widgets.WidgetsBinding, expected: i64, hash: u64, trace:
     let label = false
     for n in b.last_semantics().nodes {
         if n.flags.is_button {
-            button = pulse_macos.matches(n.id.raw, true, button_label, "$expected")?
-            if !pulse_macos.frame_matches(n.id.raw, n.rect) || n.rect != button_rect { return false }
+            button = pulse_macos.matches(handle, n.id.raw, true, button_label, "$expected")?
+            if !pulse_macos.frame_matches(handle, n.id.raw, n.rect) || n.rect != button_rect { return false }
         } else if n.label == "$expected" {
-            label = pulse_macos.matches(n.id.raw, false, "$expected", "")?
-            if !pulse_macos.frame_matches(n.id.raw, n.rect) || n.rect != count_rect { return false }
+            label = pulse_macos.matches(handle, n.id.raw, false, "$expected", "")?
+            if !pulse_macos.frame_matches(handle, n.id.raw, n.rect) || n.rect != count_rect { return false }
         }
     }
-    let notes = pulse_macos.notes()
+    let notes = pulse_macos.notes(handle)
     std.sys.Stdio.eprintln("frame=${b.frame_number()} hash=$hash AX=$expected button=$button static=$label notifications=$notes")
     button && label && notes == expected.to_u64()
 }
 
-fn verify() -> bool needs { std.sys.Stdio, std.sys.Fs, pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed, std.sys.IoError, std.json.Bad, std.NotFound } {
+/// The pointer -> hit test -> tap arena -> setState -> frame -> NSAccessibility
+/// path, driven headlessly against the pinned Flutter fixture.
+fn verify_pointer() -> bool needs { std.sys.Stdio, std.sys.Fs, pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed, std.sys.IoError, std.json.Bad, std.NotFound } {
     let trace = fixture()?
     let viewport = trace.get("viewport")?
     let w = jnum(viewport, "width")?.to_i64().to_i32()
     let h = jnum(viewport, "height")?.to_i64().to_i32()
-    if !pulse_macos.open(w, h, false) { return false }
-    defer pulse_macos.close()
+    let handle = pulse_macos.open(w, h, false)
+    if handle == 0 { return false }
+    defer pulse_macos.close(handle)
     let b = attach()?
     let last = pulse_geometry.OFFSET_ZERO
     let initial_count = trace.get("initial")?.get("count")?.as_i64() ?? -1
-    let initial = present(mut b, 0)?
-    if !check_frame(b, initial_count, initial, trace)? { return false }
+    let initial = present(handle, mut b, 0)?
+    if !check_frame(handle, b, initial_count, initial, trace)? { return false }
     let hash = initial
     let taps = trace.get("taps")?
     for i in 0..taps.len() {
         let tap = taps.at(i)?
         let loc = tap.get("location")?
-        pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
-        pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
-        let events = pulse_macos.dispatch(mut b, mut last)
+        pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
+        pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
+        let events = pulse_macos.dispatch(handle, mut b, mut last)
         if events.len() != tap.get("gestureSequence")?.len() || events[0].kind != .Down ||
             events[1].kind != .Up || events[2].kind != .Tap || !b.has_scheduled_frame() { return false }
-        let next = present(mut b, 16667)?
+        let next = present(handle, mut b, 16667)?
         let after = tap.get("countAfter")?.as_i64() ?? -1
-        if next == hash || next == initial || !check_frame(b, after, next, trace)? { return false }
+        if next == hash || next == initial || !check_frame(handle, b, after, next, trace)? { return false }
         hash = next
     }
     let outside = trace.get("adversarialTapOutside")?
     let loc = outside.get("location")?
-    pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
-    pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
-    if !pulse_macos.dispatch(mut b, mut last).is_empty() || b.has_scheduled_frame() { return false }
-    let unchanged = pulse_macos.raster(b.last_display_list())?
+    pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
+    pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
+    if !pulse_macos.dispatch(handle, mut b, mut last).is_empty() || b.has_scheduled_frame() { return false }
+    let unchanged = pulse_macos.raster(handle, b.last_display_list())?
     let after = outside.get("countAfter")?.as_i64() ?? -1
-    unchanged == hash && check_frame(b, after, unchanged, trace)?
+    unchanged == hash && check_frame(handle, b, after, unchanged, trace)?
+}
+
+/// The host-level input paths the embedder adds: key -> logical key/character,
+/// IME composing/commit, scroll deltas, resize, and multi-app handle isolation.
+fn verify_inputs() -> bool needs { pulse_macos.Host } fails { std.Malformed } {
+    let h = pulse_macos.open(800, 600, false)
+    if h == 0 { return false }
+    defer pulse_macos.close(h)
+
+    // Key translation: 'a' down carries character + lowercase logical and its
+    // key-up reuses the same logical key; Enter down/up carries no character.
+    let tracker = pulse_macos.KeyTracker.new()
+    pulse_macos.send_key(h, 0x00, .Down, 0x61, 0x61)
+    pulse_macos.send_key(h, 0x00, .Up, 0, 0)
+    pulse_macos.send_key(h, 0x24, .Down, 0, 0)
+    pulse_macos.send_key(h, 0x24, .Up, 0, 0)
+    let keys = pulse_macos.dispatch_key(h, mut tracker)
+    if keys.len() != 4 { return false }
+    if keys[0].logical_key != 0x61 || keys[0].character != .Some("a") { return false }
+    if keys[1].kind != .Up || keys[1].logical_key != 0x61 || keys[1].character != .None { return false }
+    if keys[2].logical_key != pulse_services.LOGICAL_KEY_ENTER || keys[2].character != .None { return false }
+    if keys[3].kind != .Up || keys[3].logical_key != pulse_services.LOGICAL_KEY_ENTER { return false }
+    if pulse_macos.KeyTracker.pressed_count(tracker) != 0 { return false }
+
+    // Arrow keys resolve through the special map (no layout character needed).
+    pulse_macos.send_key(h, 0x7b, .Down, 0, 0)
+    let arrow = pulse_macos.dispatch_key(h, mut tracker)
+    if arrow.len() != 1 || arrow[0].logical_key != pulse_services.LOGICAL_KEY_ARROW_LEFT { return false }
+
+    // IME composing then commit round-trip their text, including a payload
+    // longer than the previous 63-byte native cap.
+    pulse_macos.send_ime_composing(h, "abc")?
+    pulse_macos.send_ime_commit(h, "def")?
+    let long_ime = ""
+    for _ in 0..32 { long_ime.push("é") }
+    pulse_macos.send_ime_commit(h, long_ime)?
+    let imes = pulse_macos.dispatch_ime(h)
+    if imes.len() != 3 || imes[0].kind != .Composing || imes[0].text != "abc" ||
+        imes[1].kind != .Commit || imes[1].text != "def" ||
+        imes[2].kind != .Commit || imes[2].text != long_ime { return false }
+
+    // Live keyDown must reach NSTextInputContext so insertText commits.
+    pulse_macos.live_key(h, 0x00, .Down, "a", "a", 0)?
+    let live_imes = pulse_macos.dispatch_ime(h)
+    if live_imes.len() != 1 || live_imes[0].kind != .Commit || live_imes[0].text != "a" { return false }
+    let _live_keys = pulse_macos.dispatch_key(h, mut tracker)
+
+    // Scroll deltas round-trip in order. A live (0,0) must not stall the queue.
+    pulse_macos.send_scroll(h, 0.0, -10.0)
+    pulse_macos.send_scroll(h, 5.0, 3.0)
+    pulse_macos.live_scroll(h, 0.0, 0.0)
+    pulse_macos.live_scroll(h, 0.0, -12.0)
+    let scrolls = pulse_macos.dispatch_scroll(h)
+    if scrolls.len() != 4 || scrolls[0].dy != -10.0 || scrolls[1].dx != 5.0 || scrolls[1].dy != 3.0 ||
+        scrolls[2].dx != 0.0 || scrolls[2].dy != 0.0 || scrolls[3].dy != -12.0 { return false }
+
+    // Resize updates the surface size; invalid sizes are rejected.
+    if !pulse_macos.resize(h, 1024, 768) { return false }
+    if pulse_macos.surface_size(h) != pulse_geometry.Size.new(1024.0, 768.0) { return false }
+    if pulse_macos.resize(h, 0, 100) { return false }
+    if pulse_macos.surface_size(h) != pulse_geometry.Size.new(1024.0, 768.0) { return false }
+
+    // Multi-app: two handles own independent surfaces and state.
+    let h2 = pulse_macos.open(320, 240, false)
+    if h2 == 0 { return false }
+    defer pulse_macos.close(h2)
+    if pulse_macos.surface_size(h2) != pulse_geometry.Size.new(320.0, 240.0) { return false }
+    if !pulse_macos.resize(h2, 640, 480) { return false }
+    if pulse_macos.surface_size(h) != pulse_geometry.Size.new(1024.0, 768.0) { return false }
+    if pulse_macos.notes(h2) != 0 { return false }
+    true
 }
 
 fn run(args: Vec<str>) -> bool needs { std.sys.Stdio, std.sys.Fs, pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed, std.sys.IoError, std.json.Bad, std.NotFound } {
     let clicks: i64 = 0
     let timeout: i64 = 0
     for i in 0..args.len() {
-        if args[i] == "--headless-check" { return verify()? }
+        if args[i] == "--headless-check" { return verify_pointer()? && verify_inputs()? }
         if args[i] == "--auto-click" {
             clicks = 1
             if i + 1 < args.len() { clicks = std.num.parse_i64(args[i+1]) ?? 1 }
@@ -122,27 +196,31 @@ fn run(args: Vec<str>) -> bool needs { std.sys.Stdio, std.sys.Fs, pulse_macos.Ho
     let viewport = trace.get("viewport")?
     let w = jnum(viewport, "width")?.to_i64().to_i32()
     let h = jnum(viewport, "height")?.to_i64().to_i32()
-    if !pulse_macos.open(w, h, true) { return false }
-    defer pulse_macos.close()
+    let handle = pulse_macos.open(w, h, true)
+    if handle == 0 { return false }
+    defer pulse_macos.close(handle)
     let b = attach()?
     let last = pulse_geometry.OFFSET_ZERO
     let start = pulse_macos.time()
     let previous = start
-    let hash = present(mut b, 0)?
+    let hash = present(handle, mut b, 0)?
     let sent: i64 = 0
-    while pulse_macos.pump() {
-        let _actions = pulse_macos.dispatch(mut b, mut last)
+    let tracker = pulse_macos.KeyTracker.new()
+    while pulse_macos.pump(handle) {
+        // The counter has no key bindings, but the host retains every release.
+        let _keys = pulse_macos.dispatch_key(handle, mut tracker)
+        let _actions = pulse_macos.dispatch(handle, mut b, mut last)
         let now = pulse_macos.time()
         if b.has_scheduled_frame() {
-            hash = present(mut b, ((now - previous) * 1000000.0).to_i64())?
+            hash = present(handle, mut b, ((now - previous) * 1000000.0).to_i64())?
             previous = now
         }
         if sent < clicks && b.frame_number() == sent.to_u64() + 1 {
             for n in b.last_semantics().nodes {
                 if n.flags.is_button {
                     let p = n.rect.center()
-                    pulse_macos.send(p.dx, p.dy, 1)
-                    pulse_macos.send(p.dx, p.dy, 3)
+                    pulse_macos.send(handle, p.dx, p.dy, 1)
+                    pulse_macos.send(handle, p.dx, p.dy, 3)
                     sent = sent + 1
                     break
                 }
@@ -150,7 +228,7 @@ fn run(args: Vec<str>) -> bool needs { std.sys.Stdio, std.sys.Fs, pulse_macos.Ho
         }
         if timeout > 0 && (now - start) * 1000.0 >= timeout.to_f64() { break }
     }
-    if clicks > 0 { return check_frame(b, clicks, hash, trace)? }
+    if clicks > 0 { return check_frame(handle, b, clicks, hash, trace)? }
     true
 }
 

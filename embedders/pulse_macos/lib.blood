@@ -1,4 +1,15 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// BSD 3-Clause license in THIRD_PARTY_NOTICES.md.
 namespace pulse_macos
+
+// macOS AppKit embedder: multi-app host surface plus key / IME / scroll /
+// resize input translation. The C/Obj-C host in native/macos_embedder.m keeps
+// one instance per open app, addressed by the handle `open` returns. This file
+// wraps that host in `extern service Host` and drives the widget pipeline.
+//
+// Key -> logical key / character translation lives in keys.blood (a port of
+// KeyCodeMap.g.mm + FlutterEmbedderKeyResponder.mm); the native host captures
+// only raw keyCode + codepoints and this file produces pulse_services.KeyEvent.
 
 @repr(C)
 pub struct Box {
@@ -29,40 +40,116 @@ pub struct Pointer {
     phase: i32
 }
 
+/// One raw key event captured (or injected) by the host: the macOS virtual
+/// key code, its kind (0 down, 1 repeat, 2 up), and the first UTF-32 codepoint
+/// of `charactersIgnoringModifiers` / `characters` (0 when absent).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct Key {
+    pub code: i32
+    pub kind: i32
+    pub ignoring: u32
+    pub character: u32
+}
+
+/// A scroll-wheel delta (host `scrollingDeltaX` / `scrollingDeltaY`).
+@repr(C) @derive(Copy, Eq, Show)
+pub struct ScrollDelta {
+    pub dx: f64
+    pub dy: f64
+}
+
+/// Host poll result: `kind < 0` means the scroll queue is empty. A real
+/// `(0, 0)` delta is a valid event (`kind == 0`), matching `poll_key`.
+@repr(C) @derive(Copy)
+priv struct HostScroll {
+    dx: f64
+    dy: f64
+    kind: i32
+}
+
+/// Key event kind, mirroring the host KEY_DOWN / KEY_REPEAT / KEY_UP values.
+@derive(Copy, Eq, Show)
+pub enum KeyKind {
+    Down,
+    Repeat,
+    Up,
+}
+
+pub fn KeyKind.from_host(kind: i32) -> Option<KeyKind> {
+    match kind {
+        0 => .Some(.Down),
+        1 => .Some(.Repeat),
+        2 => .Some(.Up),
+        _ => .None,
+    }
+}
+
+/// One IME update delivered by the host.
+@derive(Copy, Eq, Show)
+pub enum ImeKind {
+    Composing,
+    Commit,
+}
+
+@derive(Eq, Show)
+pub struct ImeEvent {
+    pub kind: ImeKind
+    pub text: str
+}
+
 pub extern service Host {
     fn open(w: i32, h: i32, visible: i32) -> i32 = "pulse_embedder_open"
-    fn close() = "pulse_embedder_close"
-    fn pump() -> i32 = "pulse_embedder_pump"
+    fn close(handle: i32) = "pulse_embedder_close"
+    fn pump(handle: i32) -> i32 = "pulse_embedder_pump"
     fn time() -> f64 = "pulse_embedder_time"
-    fn poll() -> Pointer = "pulse_embedder_poll"
-    fn send(x: f64, y: f64, phase: i32) = "pulse_embedder_send"
-    fn begin() -> i32 = "pulse_embedder_begin"
-    fn present() -> u64 = "pulse_embedder_present"
-    fn pixel(x: i32, y: i32) -> u32 = "pulse_embedder_pixel"
-    fn state(op: i32, x: f64, y: f64) = "pulse_embedder_state"
-    fn flood(color: u32) = "pulse_embedder_flood"
-    fn shape(move a: Box, mode: i32, color: u32, width: f64, aa: i32) = "pulse_embedder_shape"
+    fn poll(handle: i32) -> Pointer = "pulse_embedder_poll"
+    fn send(handle: i32, x: f64, y: f64, phase: i32) = "pulse_embedder_send"
+    fn begin(handle: i32) -> i32 = "pulse_embedder_begin"
+    fn present(handle: i32) -> u64 = "pulse_embedder_present"
+    fn pixel(handle: i32, x: i32, y: i32) -> u32 = "pulse_embedder_pixel"
+    fn state(handle: i32, op: i32, x: f64, y: f64) = "pulse_embedder_state"
+    fn flood(handle: i32, color: u32) = "pulse_embedder_flood"
+    fn shape(handle: i32, move a: Box, mode: i32, color: u32, width: f64, aa: i32) = "pulse_embedder_shape"
     fn measure(s: std.ffi.CStr, size: f64, weight: i32, kern: f64) -> Metrics = "pulse_embedder_measure_text"
-    fn text(s: std.ffi.CStr, size: f64, weight: i32, kern: f64, color: u32, x: f64, y: f64) = "pulse_embedder_text"
-    fn start_ax() = "pulse_embedder_start_ax"
-    fn node(key: u64, button: i32, label: std.ffi.CStr, value: std.ffi.CStr, x: f64, y: f64, w: f64, h: f64) = "pulse_embedder_node"
-    fn end_ax() = "pulse_embedder_end_ax"
-    fn notes() -> u64 = "pulse_embedder_notes"
-    fn frame_matches(key: u64, x: f64, y: f64, w: f64, h: f64) -> i32 = "pulse_embedder_frame_matches"
-    fn matches(key: u64, button: i32, label: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "pulse_embedder_matches"
+    fn text(handle: i32, s: std.ffi.CStr, size: f64, weight: i32, kern: f64, color: u32, x: f64, y: f64) = "pulse_embedder_text"
+    fn start_ax(handle: i32) = "pulse_embedder_start_ax"
+    fn node(handle: i32, key: u64, button: i32, label: std.ffi.CStr, value: std.ffi.CStr, x: f64, y: f64, w: f64, h: f64) = "pulse_embedder_node"
+    fn end_ax(handle: i32) = "pulse_embedder_end_ax"
+    fn notes(handle: i32) -> u64 = "pulse_embedder_notes"
+    fn frame_matches(handle: i32, key: u64, x: f64, y: f64, w: f64, h: f64) -> i32 = "pulse_embedder_frame_matches"
+    fn matches(handle: i32, key: u64, button: i32, label: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "pulse_embedder_matches"
+    fn send_key(handle: i32, code: i32, kind: i32, ignoring: u32, character: u32) = "pulse_embedder_send_key"
+    fn poll_key(handle: i32) -> Key = "pulse_embedder_poll_key"
+    fn send_scroll(handle: i32, dx: f64, dy: f64) = "pulse_embedder_send_scroll"
+    fn poll_scroll(handle: i32) -> HostScroll = "pulse_embedder_poll_scroll"
+    fn send_ime(handle: i32, kind: i32, text: std.ffi.CStr) = "pulse_embedder_send_ime"
+    fn ime_text_len(handle: i32) -> i32 = "pulse_embedder_ime_text_len"
+    fn poll_ime(handle: i32, mut out: [u8]) -> i32 = "pulse_embedder_poll_ime"
+    fn resize(handle: i32, w: i32, h: i32) -> i32 = "pulse_embedder_resize"
+    fn surface_width(handle: i32) -> i32 = "pulse_embedder_surface_width"
+    fn surface_height(handle: i32) -> i32 = "pulse_embedder_surface_height"
+    fn live_key(handle: i32, code: i32, kind: i32, chars: std.ffi.CStr, ignoring: std.ffi.CStr, modifiers: u64) = "pulse_embedder_live_key"
+    fn live_flags(handle: i32, code: i32, modifiers: u64) = "pulse_embedder_live_flags"
+    fn live_scroll(handle: i32, dx: f64, dy: f64) = "pulse_embedder_live_scroll"
+    fn ime_insert(handle: i32, text: std.ffi.CStr) = "pulse_embedder_ime_insert"
+    fn ime_mark(handle: i32, text: std.ffi.CStr) = "pulse_embedder_ime_mark"
+    fn ime_unmark(handle: i32) = "pulse_embedder_ime_unmark"
+    fn ime_has_marked(handle: i32) -> i32 = "pulse_embedder_ime_has_marked"
 }
 
 fn bit(b: bool) -> i32 { if b { 1 } else { 0 } }
 
-pub fn open(w: i32, h: i32, visible: bool) -> bool needs { Host } {
-    Host.open(w, h, bit(visible)) == 1
+/// Open a new app surface and return its host handle (0 on failure). Several
+/// handles can be open at once; each owns independent state.
+pub fn open(w: i32, h: i32, visible: bool) -> i32 needs { Host } {
+    Host.open(w, h, bit(visible))
 }
 
-pub fn close() needs { Host } { Host.close() }
-pub fn pump() -> bool needs { Host } { Host.pump() == 1 }
+pub fn close(handle: i32) needs { Host } { Host.close(handle) }
+pub fn pump(handle: i32) -> bool needs { Host } { Host.pump(handle) == 1 }
 pub fn time() -> f64 needs { Host } { Host.time() }
-pub fn notes() -> u64 needs { Host } { Host.notes() }
-pub fn pixel(x: i32, y: i32) -> u32 needs { Host } { Host.pixel(x, y) }
+pub fn notes(handle: i32) -> u64 needs { Host } { Host.notes(handle) }
+pub fn pixel(handle: i32, x: i32, y: i32) -> u32 needs { Host } { Host.pixel(handle, x, y) }
 
 pub fn measure_text(s: str, style: pulse_display_list.TextStyle) -> Metrics needs { Host } fails { std.Malformed } {
     provide { std.mem.Arena } {
@@ -70,70 +157,70 @@ pub fn measure_text(s: str, style: pulse_display_list.TextStyle) -> Metrics need
     }
 }
 
-fn shape(raw: pulse_geometry.RRect, paint: pulse_display_list.Paint, clip: bool) needs { Host } {
+fn shape(handle: i32, raw: pulse_geometry.RRect, paint: pulse_display_list.Paint, clip: bool) needs { Host } {
     let a = raw.scale_radii()
     let box = Box { l: a.left, t: a.top, r: a.right, b: a.bottom,
         tx: a.tl.x, ty: a.tl.y, ux: a.tr.x, uy: a.tr.y,
         vx: a.br.x, vy: a.br.y, wx: a.bl.x, wy: a.bl.y }
     let mode: i32 = if clip { 0 } else if paint.style == .Fill { 1 } else { 2 }
-    Host.shape(move box, mode, paint.color.value, paint.stroke_width, bit(paint.is_anti_alias))
+    Host.shape(handle, move box, mode, paint.color.value, paint.stroke_width, bit(paint.is_anti_alias))
 }
 
-pub fn raster(list: pulse_display_list.DisplayList) -> u64 needs { Host } fails { std.Malformed } {
-    if Host.begin() == 0 { return 0 }
+pub fn raster(handle: i32, list: pulse_display_list.DisplayList) -> u64 needs { Host } fails { std.Malformed } {
+    if Host.begin(handle) == 0 { return 0 }
     for op in list.ops {
         match op {
-            .Save => Host.state(0, 0.0, 0.0),
-            .Restore => Host.state(1, 0.0, 0.0),
-            .Translate { dx, dy } => Host.state(2, dx, dy),
-            .ClipRect { rect } => shape(pulse_geometry.RRect.from_rect_xy(rect, 0.0, 0.0), pulse_display_list.Paint.new(), true),
-            .ClipRRect { rrect } => shape(rrect, pulse_display_list.Paint.new(), true),
-            .DrawColor { color } => Host.flood(color.value),
-            .DrawRect { rect, paint } => shape(pulse_geometry.RRect.from_rect_xy(rect, 0.0, 0.0), paint, false),
-            .DrawRRect { rrect, paint } => shape(rrect, paint, false),
+            .Save => Host.state(handle, 0, 0.0, 0.0),
+            .Restore => Host.state(handle, 1, 0.0, 0.0),
+            .Translate { dx, dy } => Host.state(handle, 2, dx, dy),
+            .ClipRect { rect } => shape(handle, pulse_geometry.RRect.from_rect_xy(rect, 0.0, 0.0), pulse_display_list.Paint.new(), true),
+            .ClipRRect { rrect } => shape(handle, rrect, pulse_display_list.Paint.new(), true),
+            .DrawColor { color } => Host.flood(handle, color.value),
+            .DrawRect { rect, paint } => shape(handle, pulse_geometry.RRect.from_rect_xy(rect, 0.0, 0.0), paint, false),
+            .DrawRRect { rrect, paint } => shape(handle, rrect, paint, false),
             .DrawText { text, offset, style } => {
                 provide { std.mem.Arena } {
-                    Host.text(std.ffi.CStr.from_str(text)?, style.font_size, style.font_weight.value.to_i32(),
+                    Host.text(handle, std.ffi.CStr.from_str(text)?, style.font_size, style.font_weight.value.to_i32(),
                         style.letter_spacing, style.color.value, offset.dx, offset.dy)
                 }
             },
         }
     }
-    Host.present()
+    Host.present(handle)
 }
 
-pub fn sync(update: pulse_semantics.SemanticsUpdate) needs { Host } fails { std.Malformed } {
+pub fn sync(handle: i32, update: pulse_semantics.SemanticsUpdate) needs { Host } fails { std.Malformed } {
     provide { std.mem.Arena } {
-        Host.start_ax()
+        Host.start_ax(handle)
         for n in update.nodes {
             if n.flags.is_button || !n.label.is_empty() || !n.value.is_empty() {
                 let r = n.rect
-                Host.node(n.id.raw, bit(n.flags.is_button), std.ffi.CStr.from_str(n.label)?,
+                Host.node(handle, n.id.raw, bit(n.flags.is_button), std.ffi.CStr.from_str(n.label)?,
                     std.ffi.CStr.from_str(n.value)?, r.left, r.top, r.width(), r.height())
             }
         }
-        Host.end_ax()
+        Host.end_ax(handle)
     }
 }
 
-pub fn frame_matches(key: u64, r: pulse_geometry.Rect) -> bool needs { Host } {
-    Host.frame_matches(key, r.left, r.top, r.width(), r.height()) == 1
+pub fn frame_matches(handle: i32, key: u64, r: pulse_geometry.Rect) -> bool needs { Host } {
+    Host.frame_matches(handle, key, r.left, r.top, r.width(), r.height()) == 1
 }
 
-pub fn matches(key: u64, button: bool, label: str, value: str) -> bool needs { Host } fails { std.Malformed } {
+pub fn matches(handle: i32, key: u64, button: bool, label: str, value: str) -> bool needs { Host } fails { std.Malformed } {
     provide { std.mem.Arena } {
-        Host.matches(key, bit(button), std.ffi.CStr.from_str(label)?, std.ffi.CStr.from_str(value)?) == 1
+        Host.matches(handle, key, bit(button), std.ffi.CStr.from_str(label)?, std.ffi.CStr.from_str(value)?) == 1
     }
 }
 
-pub fn send(x: f64, y: f64, phase: i32) needs { Host } {
-    Host.send(x, y, phase)
+pub fn send(handle: i32, x: f64, y: f64, phase: i32) needs { Host } {
+    Host.send(handle, x, y, phase)
 }
 
-pub fn dispatch(mut binding: pulse_widgets.WidgetsBinding, mut last: pulse_geometry.Offset) -> Vec<pulse_widgets.ActionTap> needs { Host } {
+pub fn dispatch(handle: i32, mut binding: pulse_widgets.WidgetsBinding, mut last: pulse_geometry.Offset) -> Vec<pulse_widgets.ActionTap> needs { Host } {
     let taps = Vec.new<pulse_widgets.ActionTap>()
     loop {
-        let p = Host.poll()
+        let p = Host.poll(handle)
         if p.phase == 0 { break }
         let pos = pulse_geometry.Offset.new(p.x, p.y)
         let event = match p.phase {
@@ -148,6 +235,232 @@ pub fn dispatch(mut binding: pulse_widgets.WidgetsBinding, mut last: pulse_geome
         }
     }
     taps
+}
+
+/// Enqueue a raw key event for headless injection. `code` is the macOS virtual
+/// key code; `ignoring` / `character` are the first `charactersIgnoringModifiers`
+/// / `characters` codepoints.
+pub fn send_key(handle: i32, code: i32, kind: KeyKind, ignoring: u32, character: u32) needs { Host } {
+    let k = match kind {
+        .Down => 0,
+        .Repeat => 1,
+        .Up => 2,
+    }
+    Host.send_key(handle, code, k, ignoring, character)
+}
+
+/// Dequeue one raw key event, or `.None` when the queue is empty.
+pub fn poll_key(handle: i32) -> Option<Key> needs { Host } {
+    let k = Host.poll_key(handle)
+    if k.kind < 0 { return .None }
+    .Some(k)
+}
+
+/// Tracks the logical key of each pressed key code so a key-up reuses the same
+/// logical key its key-down produced (mirroring Flutter's `_pressingRecords`).
+pub struct KeyTracker {
+    priv pressed: Map<i32, u64>
+}
+
+pub fn KeyTracker.new() -> KeyTracker {
+    KeyTracker { pressed: Map.new<i32, u64>() }
+}
+
+/// Translate the primary event. dispatch_key also emits the synthetic
+/// release preceding a duplicate down (FlutterEmbedderKeyResponder.mm).
+pub fn KeyTracker.translate(mut t: KeyTracker, k: Key) -> Option<pulse_services.KeyEvent> {
+    let raw = KeyKind.from_host(k.kind)?
+    let held = t.pressed.lookup(k.code)
+    let kind = match raw {
+        .Repeat => if held is .Some(_) { KeyKind.Repeat } else { KeyKind.Down },
+        .Down => KeyKind.Down,
+        .Up => KeyKind.Up,
+    }
+    let logical = match kind {
+        .Down => {
+            let key = key_code_to_logical_key(k.code, k.ignoring)
+            let _ = t.pressed.insert(k.code, key)
+            key
+        },
+        .Repeat => held?,
+        .Up => {
+            let key = held?
+            let _ = t.pressed.remove(k.code)
+            key
+        },
+    }
+    let character: Option<str> = match kind {
+        .Up => .None,
+        .Down => key_character(k.character),
+        .Repeat => key_character(k.character),
+    }
+    .Some(pulse_services.KeyEvent {
+        kind: match kind {
+            .Down => .Down,
+            .Repeat => .Repeat,
+            .Up => .Up,
+        },
+        logical_key: logical,
+        character,
+        timestamp: pulse_foundation.DURATION_ZERO,
+    })
+}
+
+/// Number of keys currently held down.
+pub fn KeyTracker.pressed_count(t: KeyTracker) -> u64 {
+    t.pressed.keys_view().len()
+}
+
+/// Drain the key queue, translating each event through `tracker`.
+pub fn dispatch_key(handle: i32, mut tracker: KeyTracker) -> Vec<pulse_services.KeyEvent> needs { Host } {
+    let out = Vec.new<pulse_services.KeyEvent>()
+    loop {
+        if poll_key(handle) is .Some(k) {
+            if k.kind == 0 {
+                let release = Key { code: k.code, kind: 2, ignoring: 0, character: 0 }
+                if tracker.translate(release) is .Some(up) { out.push(up) }
+            }
+            if tracker.translate(k) is .Some(ev) {
+                out.push(ev)
+            }
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Enqueue a scroll delta.
+pub fn send_scroll(handle: i32, dx: f64, dy: f64) needs { Host } {
+    Host.send_scroll(handle, dx, dy)
+}
+
+/// Dequeue one scroll delta, or `.None` when the queue is empty.
+pub fn poll_scroll(handle: i32) -> Option<ScrollDelta> needs { Host } {
+    let s = Host.poll_scroll(handle)
+    if s.kind < 0 { return .None }
+    .Some(ScrollDelta { dx: s.dx, dy: s.dy })
+}
+
+/// Drain the scroll queue.
+pub fn dispatch_scroll(handle: i32) -> Vec<ScrollDelta> needs { Host } {
+    let out = Vec.new<ScrollDelta>()
+    loop {
+        if poll_scroll(handle) is .Some(s) {
+            out.push(s)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Enqueue an IME composing (mark) update.
+pub fn send_ime_composing(handle: i32, text: str) needs { Host } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Host.send_ime(handle, 0, std.ffi.CStr.from_str(text)?)
+    }
+}
+
+/// Enqueue an IME commit.
+pub fn send_ime_commit(handle: i32, text: str) needs { Host } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Host.send_ime(handle, 1, std.ffi.CStr.from_str(text)?)
+    }
+}
+
+fn cstr_from_bytes(bytes: [u8]) -> str {
+    let s = std.text.from_utf8_slice(bytes) ?? ""
+    match std.text.find_byte_from(s, 0, { b => b == 0 }) {
+        .Some(i) => s[0..i].clone(),
+        .None => s,
+    }
+}
+
+/// Dequeue one IME event, or `.None` when the queue is empty.
+/// The native side reports the UTF-8 length first so the buffer has no
+/// fixed cap; a too-small buffer leaves the event queued (`kind == -2`).
+pub fn poll_ime(handle: i32) -> Option<ImeEvent> needs { Host } {
+    let n = Host.ime_text_len(handle)
+    if n < 0 { return .None }
+    let cap = n.to_u64() + 1
+    let buf = Vec.filled<u8>(cap, 0)
+    let kind = Host.poll_ime(handle, mut buf.view_of_mut())
+    if kind < 0 { return .None }
+    let text = cstr_from_bytes(buf.view_of())
+    .Some(ImeEvent {
+        kind: if kind == 0 { .Composing } else { .Commit },
+        text,
+    })
+}
+
+/// Drain the IME queue.
+pub fn dispatch_ime(handle: i32) -> Vec<ImeEvent> needs { Host } {
+    let out = Vec.new<ImeEvent>()
+    loop {
+        if poll_ime(handle) is .Some(ev) {
+            out.push(ev)
+        } else {
+            break
+        }
+    }
+    out
+}
+
+/// Resize the surface (logical points). Returns false for invalid sizes.
+pub fn resize(handle: i32, w: i32, h: i32) -> bool needs { Host } {
+    Host.resize(handle, w, h) == 1
+}
+
+/// The surface size in logical points.
+pub fn surface_size(handle: i32) -> pulse_geometry.Size needs { Host } {
+    pulse_geometry.Size.new(Host.surface_width(handle).to_f64(), Host.surface_height(handle).to_f64())
+}
+
+/// Drive the live `keyDown:` / `keyUp:` responder with a synthesized NSEvent.
+pub fn live_key(handle: i32, code: i32, kind: KeyKind, chars: str, ignoring: str, modifiers: u64) needs { Host } fails { std.Malformed } {
+    let k = match kind {
+        .Down => 0,
+        .Repeat => 1,
+        .Up => 2,
+    }
+    provide { std.mem.Arena } {
+        Host.live_key(handle, code, k, std.ffi.CStr.from_str(chars)?, std.ffi.CStr.from_str(ignoring)?, modifiers)
+    }
+}
+
+/// Drive the live `flagsChanged:` responder with a synthesized NSEvent.
+pub fn live_flags(handle: i32, code: i32, modifiers: u64) needs { Host } {
+    Host.live_flags(handle, code, modifiers)
+}
+
+/// Drive the live `scrollWheel:` responder with a synthesized NSEvent.
+pub fn live_scroll(handle: i32, dx: f64, dy: f64) needs { Host } {
+    Host.live_scroll(handle, dx, dy)
+}
+
+/// Call `NSTextInputClient.insertText:replacementRange:` on the surface.
+pub fn ime_insert(handle: i32, text: str) needs { Host } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Host.ime_insert(handle, std.ffi.CStr.from_str(text)?)
+    }
+}
+
+/// Call `NSTextInputClient.setMarkedText:selectedRange:replacementRange:`.
+pub fn ime_mark(handle: i32, text: str) needs { Host } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Host.ime_mark(handle, std.ffi.CStr.from_str(text)?)
+    }
+}
+
+/// Call `NSTextInputClient.unmarkText` on the surface.
+pub fn ime_unmark(handle: i32) needs { Host } {
+    Host.ime_unmark(handle)
+}
+
+/// `NSTextInputClient.hasMarkedText` on the surface.
+pub fn ime_has_marked(handle: i32) -> bool needs { Host } {
+    Host.ime_has_marked(handle) == 1
 }
 
 /// Supply CoreText intrinsic dimensions to flex and alignment layout.

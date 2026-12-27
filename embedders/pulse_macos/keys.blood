@@ -1,0 +1,172 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// BSD 3-Clause license in THIRD_PARTY_NOTICES.md.
+namespace pulse_macos
+
+// macOS keyCode -> logical key / character translation, matching Flutter's
+// macOS key responder.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD
+// 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/shell/platform/darwin/macos/framework/Source/KeyCodeMap.g.mm
+//     keyCodeToLogicalKey (the special-key dictionary) and the kMacosPlane /
+//     kUnicodePlane constants.
+//   engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterEmbedderKeyResponder.mm
+//     GetLogicalKeyForEvent (L148): special-key map, then the single-codepoint
+//     `charactersIgnoringModifiers` -> `to_lower` on the Unicode plane, then a
+//     minted macOS-plane key. `toLower` (L86) and `IsControlCharacter` /
+//     `IsUnprintableKey` (L33/L40) drive that fallback.
+//   engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterEmbedderKeyResponder.mm
+//     getEventString (L221): the key character is `characters`, filtered to drop
+//     the private-use-area function-key range 0xF700-0xF7FF.
+
+// `flutter::kUnicodePlane` / `flutter::kMacosPlane`.
+pub const UNICODE_PLANE: u64 = 0x00000000000
+pub const MACOS_PLANE: u64 = 0x01400000000
+priv const VALUE_MASK: u64 = 0x000ffffffff
+
+// Logical keys pulse_services does not export (see KeyCodeMap.g.mm).
+pub const LOGICAL_KEY_CAPS_LOCK: u64 = 0x00100000104
+pub const LOGICAL_KEY_FN: u64 = 0x00100000106
+pub const LOGICAL_KEY_HOME: u64 = 0x00100000306
+pub const LOGICAL_KEY_END: u64 = 0x00100000305
+pub const LOGICAL_KEY_PAGE_UP: u64 = 0x00100000308
+pub const LOGICAL_KEY_PAGE_DOWN: u64 = 0x00100000307
+pub const LOGICAL_KEY_INSERT: u64 = 0x00100000407
+pub const LOGICAL_KEY_NUM_LOCK: u64 = 0x0010000010a
+
+/// `toLower` (FlutterEmbedderKeyResponder.mm:86): lowercase ASCII A-Z, then the
+/// Latin-1 EASCII block, leaving everything else untouched.
+pub fn to_lower(n: u64) -> u64 {
+    if n >= 0x41 && n <= 0x5a {
+        return n - 0x41 + 0x61
+    }
+    if n >= 0xc0 && n <= 0xde && n != 0xf7 {
+        return n - 0xc0 + 0xe0
+    }
+    n
+}
+
+/// `IsControlCharacter`: C0 or C1 control.
+priv fn is_control(c: u32) -> bool {
+    (c <= 0x1f) || (c >= 0x7f && c <= 0x9f)
+}
+
+/// `IsUnprintableKey`: the AppKit private-use function-key range.
+priv fn is_unprintable(c: u32) -> bool {
+    c >= 0xf700 && c <= 0xf8ff
+}
+
+/// The `keyCodeToLogicalKey` dictionary from KeyCodeMap.g.mm, verbatim.
+/// Modifiers, navigation, editing, function and numpad keys are mapped
+/// explicitly; every other key falls back to its layout character (or the
+/// macOS plane).
+priv fn key_code_to_logical_special(code: i32) -> Option<u64> {
+    match code {
+        0x24 => .Some(pulse_services.LOGICAL_KEY_ENTER),
+        0x30 => .Some(pulse_services.LOGICAL_KEY_TAB),
+        0x33 => .Some(pulse_services.LOGICAL_KEY_BACKSPACE),
+        0x35 => .Some(pulse_services.LOGICAL_KEY_ESCAPE),
+        0x36 => .Some(pulse_services.LOGICAL_KEY_META_RIGHT),
+        0x37 => .Some(pulse_services.LOGICAL_KEY_META_LEFT),
+        0x38 => .Some(pulse_services.LOGICAL_KEY_SHIFT_LEFT),
+        0x39 => .Some(LOGICAL_KEY_CAPS_LOCK),
+        0x3a => .Some(pulse_services.LOGICAL_KEY_ALT_LEFT),
+        0x3b => .Some(pulse_services.LOGICAL_KEY_CONTROL_LEFT),
+        0x3c => .Some(pulse_services.LOGICAL_KEY_SHIFT_RIGHT),
+        0x3d => .Some(pulse_services.LOGICAL_KEY_ALT_RIGHT),
+        0x3e => .Some(pulse_services.LOGICAL_KEY_CONTROL_RIGHT),
+        0x3f => .Some(LOGICAL_KEY_FN),
+        0x40 => .Some(0x00100000811),
+        0x41 => .Some(0x0020000022e),
+        0x43 => .Some(0x0020000022a),
+        0x45 => .Some(0x0020000022b),
+        0x47 => .Some(LOGICAL_KEY_NUM_LOCK),
+        0x48 => .Some(0x00100000a10),
+        0x49 => .Some(0x00100000a0f),
+        0x4a => .Some(0x00100000a11),
+        0x4b => .Some(0x0020000022f),
+        0x4c => .Some(0x0020000020d),
+        0x4e => .Some(0x0020000022d),
+        0x4f => .Some(0x00100000812),
+        0x50 => .Some(0x00100000813),
+        0x51 => .Some(0x0020000023d),
+        0x52 => .Some(0x00200000230),
+        0x53 => .Some(0x00200000231),
+        0x54 => .Some(0x00200000232),
+        0x55 => .Some(0x00200000233),
+        0x56 => .Some(0x00200000234),
+        0x57 => .Some(0x00200000235),
+        0x58 => .Some(0x00200000236),
+        0x59 => .Some(0x00200000237),
+        0x5a => .Some(0x00100000814),
+        0x5b => .Some(0x00200000238),
+        0x5c => .Some(0x00200000239),
+        0x5d => .Some(0x00200000022),
+        0x5e => .Some(0x00200000021),
+        0x5f => .Some(0x0020000022c),
+        0x60 => .Some(0x00100000805),
+        0x61 => .Some(0x00100000806),
+        0x62 => .Some(0x00100000807),
+        0x63 => .Some(0x00100000803),
+        0x64 => .Some(0x00100000808),
+        0x65 => .Some(0x00100000809),
+        0x66 => .Some(0x00200000011),
+        0x67 => .Some(0x0010000080b),
+        0x68 => .Some(0x00200000010),
+        0x69 => .Some(0x0010000080d),
+        0x6a => .Some(0x00100000810),
+        0x6b => .Some(0x0010000080e),
+        0x6d => .Some(0x0010000080a),
+        0x6e => .Some(0x00100000505),
+        0x6f => .Some(0x0010000080c),
+        0x71 => .Some(0x0010000080f),
+        0x72 => .Some(LOGICAL_KEY_INSERT),
+        0x73 => .Some(LOGICAL_KEY_HOME),
+        0x74 => .Some(LOGICAL_KEY_PAGE_UP),
+        0x75 => .Some(pulse_services.LOGICAL_KEY_DELETE),
+        0x76 => .Some(0x00100000804),
+        0x77 => .Some(LOGICAL_KEY_END),
+        0x78 => .Some(0x00100000802),
+        0x79 => .Some(LOGICAL_KEY_PAGE_DOWN),
+        0x7a => .Some(0x00100000801),
+        0x7b => .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT),
+        0x7c => .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT),
+        0x7d => .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN),
+        0x7e => .Some(pulse_services.LOGICAL_KEY_ARROW_UP),
+        _ => .None,
+    }
+}
+
+/// `GetLogicalKeyForEvent`: the logical key for a keyCode plus the first
+/// `charactersIgnoringModifiers` codepoint (0 when the string is empty).
+///
+/// 1. A special key in `keyCodeToLogicalKey` maps directly.
+/// 2. A single printable non-control, non-private-use character maps to
+///    `to_lower(character)` on the Unicode plane.
+/// 3. Anything else is minted onto the macOS plane from its key code.
+pub fn key_code_to_logical_key(code: i32, ignoring_modifiers: u32) -> u64 {
+    if key_code_to_logical_special(code) is .Some(logical) {
+        return logical
+    }
+    let c = ignoring_modifiers
+    if c != 0 && !is_control(c) && !is_unprintable(c) {
+        return to_lower(c.to_u64())
+    }
+    (code.to_u64() & VALUE_MASK) | MACOS_PLANE
+}
+
+/// `getEventString`: the character a key produces (`characters`), or `.None`
+/// when there is no character or it is a private-use function key
+/// (0xF700-0xF7FF). `character` is the first UTF-32 codepoint (0 = none).
+pub fn key_character(character: u32) -> Option<str> {
+    if character == 0 {
+        return .None
+    }
+    if character >= 0xf700 && character <= 0xf7ff {
+        return .None
+    }
+    if character > 0x10ffff || (character >= 0xd800 && character <= 0xdfff) {
+        return .None
+    }
+    .Some(std.text.from_scalar(character))
+}
