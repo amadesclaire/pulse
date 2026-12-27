@@ -466,14 +466,57 @@ pub fn GalleryApp.route(app: GalleryApp) -> str {
 }
 
 pub fn GalleryApp.navigate(mut app: GalleryApp, name: str) fails { pulse_foundation.FoundationError } {
+    // A pushed route builds fresh State (`State.initState`); the previous
+    // instance of a popped route was disposed with it.
+    if name == MATERIAL_ROUTE {
+        app.reset_material_kit_state()
+    } else if name == CUPERTINO_KIT_ROUTE {
+        app.reset_cupertino_kit_state()
+    }
     let _id = app.engine.navigator.push(pulse_navigation.RouteSettings.new(.Some(name.clone()), .None))
     app.sync_route_scopes()
     app.refresh()?
 }
 
+/// Initial State of the `/material_kit` route's widgets.
+fn GalleryApp.reset_material_kit_state(mut app: GalleryApp) {
+    app.material_tab = 0
+    app.material_slider = 25
+    app.snack_visible = true
+    app.tile_opened = false
+    app.dialog_open = false
+}
+
+/// Initial State of the `/cupertino_kit` route's widgets.
+fn GalleryApp.reset_cupertino_kit_state(mut app: GalleryApp) {
+    app.cup_tab = 0
+    app.cup_dialog_open = false
+    app.cup_field = pulse_text_input.TextEditingController.new("")
+}
+
+/// True while the current route shows a dialog. Stands in for the dialog
+/// route's `ModalBarrier`: only the dialog's own actions are accepted.
+pub fn GalleryApp.modal_open(app: GalleryApp) -> bool {
+    let r = app.route()
+    (r == MATERIAL_ROUTE && app.dialog_open) || (r == CUPERTINO_KIT_ROUTE && app.cup_dialog_open)
+}
+
+/// Actions owned by the dialogs themselves (the only ones above the barrier).
+fn is_dialog_action(id: u64) -> bool {
+    id == DIALOG_OK || id == CUP_DIALOG_CANCEL
+}
+
 /// Back button / system back: `NavigatorState.maybePop`, which refuses to pop
 /// the last route (returns false so the platform could handle it, e.g. exit).
 pub fn GalleryApp.navigate_back(mut app: GalleryApp) -> bool fails { pulse_foundation.FoundationError } {
+    // An open dialog is the topmost route (`showDialog` pushes a
+    // `DialogRoute`), so back dismisses it before the page underneath.
+    if app.modal_open() {
+        app.dialog_open = false
+        app.cup_dialog_open = false
+        app.refresh()?
+        return true
+    }
     let before = app.engine.navigator.history_len()
     let handled = app.engine.navigator.maybe_pop(.None)
     if app.engine.navigator.history_len() != before {
@@ -511,6 +554,10 @@ pub fn GalleryApp.handle_tap(mut app: GalleryApp, tap: pulse_widgets.ActionTap) 
         return false
     }
     let id = tap.action_id
+    // ModalBarrier: while a dialog is up, taps on the page beneath are absorbed.
+    if app.modal_open() && !is_dialog_action(id) {
+        return false
+    }
     if id == NAV_COUNTER {
         app.navigate("/counter")?
     } else if id == NAV_CUPERTINO {
@@ -594,9 +641,18 @@ pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widge
     }
     let down = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
     let up = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
+    // ModalBarrier (modal_barrier.dart) absorbs pointers outside the dialog:
+    // taps on the page beneath never reach their detectors, so they are
+    // neither handled nor reported. The decision uses the state at pointer
+    // down, as the barrier is part of the hit-tested tree for that frame.
+    let barrier = app.modal_open()
     let all = Vec.new<pulse_widgets.ActionTap>()
-    for t in down { all.push(t.clone()) }
-    for t in up { all.push(t.clone()) }
+    for t in down {
+        if !barrier || is_dialog_action(t.action_id) { all.push(t.clone()) }
+    }
+    for t in up {
+        if !barrier || is_dialog_action(t.action_id) { all.push(t.clone()) }
+    }
     let handled_field = false
     for t in all {
         // Nested detectors (field area + inner text) may both report the field tap.
@@ -913,9 +969,24 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let taps = tap_label(mut app, f.semantics_update, "Volume")?
     let f = app.pump(ms(16))?
     record(mut w, "slider tap advances Volume to 50%", did_tap(taps, SLIDER_ACTION) && node_value(f.semantics_update, "Volume") == .Some("50%"))
+    let taps = tap_button(mut app, f.semantics_update, "Show Dialog")?
+    let f = app.pump(ms(16))?
+    record(mut w, "Show Dialog opens the alert dialog", did_tap(taps, SHOW_DIALOG) && has_text(f.display_list, "Leave Material Kit?"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = app.pump(ms(16))?
+    record(mut w, "dialog barrier absorbs the page's Back", !did_tap(taps, BACK_ACTION) && app.route() == MATERIAL_ROUTE && has_text(f.display_list, "Leave Material Kit?"))
+    let back_closed = app.navigate_back()?
+    let f = app.pump(ms(16))?
+    record(mut w, "system back dismisses the dialog first", back_closed && app.route() == MATERIAL_ROUTE && !has_text(f.display_list, "Leave Material Kit?"))
     let taps = tap_button(mut app, f.semantics_update, "Back")?
     let f = app.pump(ms(16))?
     record(mut w, "Material Kit Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+    let _ = tap_button(mut app, f.semantics_update, "Material Kit")?
+    let f = app.pump(ms(16))?
+    record(mut w, "re-pushed Material Kit has fresh State", app.route() == MATERIAL_ROUTE && has_text(f.display_list, "Saved") && has_text(f.display_list, "3 unread") && !has_text(f.display_list, "Opened Inbox") && !has_text(f.display_list, "Leave Material Kit?"))
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    let f = app.pump(ms(16))?
+    record(mut w, "re-pushed Material Kit Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
 
     // -- Cupertino Kit -------------------------------------------------------
     let taps = tap_button(mut app, f.semantics_update, "Cupertino Kit")?

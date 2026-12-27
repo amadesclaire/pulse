@@ -9,7 +9,7 @@ checkout. It is not a Dart transpiler and it does not embed the Flutter engine.
 
 | Pin | Value |
 | --- | --- |
-| Flutter reference | `flutter/flutter` `6655482ec06e547f90abf8ae7590466f4415978d` (`flutter-3.47-candidate.0`) |
+| Flutter reference | `flutter/flutter` `6655482ec06e547f90abf8ae7590466f4415978d` (tag `3.47.1`, from `git tag --points-at`) |
 | Flutter engine sync | `5d531788691ec3404cac0cee66ead4007b177363` |
 | Blood toolchain | `blood 0.0.24 (store vintage #e480e909)` |
 | Pulse version | `0.1.0-bootstrap` (`pulse_foundation.pulse_version()`) |
@@ -168,4 +168,13 @@ ABIs are marked partial.
 
 Pulse adapts Flutter sources under the BSD 3-Clause license. The copyright
 notice and disclaimer are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-Each adapted package keeps `LICENSE.flutter`.
+Copies of the license are uneven. 15 of the 27 `packages/pulse_*` directories ship a
+`LICENSE.flutter` file. The other 12 do not: `pulse_benchmarks`, `pulse_compositor`,
+`pulse_display_list`, `pulse_foundation`, `pulse_geometry`, `pulse_gestures`,
+`pulse_localizations`, `pulse_painting`, `pulse_rasterizer`, `pulse_semantics`,
+`pulse_services` and `pulse_text`. Several of these are direct ports, for example
+`pulse_gestures/arena.blood` from `packages/flutter/lib/src/gestures/arena.dart`.
+Until each one carries its own copy, the repository-level
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) covers them. Adding the
+missing files is tracked as a coordinator follow-up, because those paths are
+outside T-044.

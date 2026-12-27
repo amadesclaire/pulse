@@ -44,7 +44,11 @@ draws. Path, oval and `drawDRRect` fills are incomplete at the canvas layer.
 **Material / Cupertino (T-020, T-021, T-038).** Builders return surfaces.
 Dialogs, drawers and snack bars have no route, barrier or animation of their
 own. The gallery places the Material alert dialog in a `Stack` over the
-scaffold. Material sliders report a tap; the caller supplies the next value.
+scaffold, with no scrim painted. A gallery-level barrier takes the place of
+`ModalBarrier` (see "Gallery-specific substitutes"). The Drawer is drawn inline
+in the Overview body, not as a hidden panel that slides in. The Cupertino alert
+dialog is a child of the Settings column, not an overlay. Material sliders
+report a tap and the caller supplies the next value.
 Cupertino sliders ignore taps, matching Flutter. Progress indicators are
 static. Tab indicator width uses `label.len() * font_size`. Cupertino
 `TextField` paints text and reports taps; IME stays on the Material gallery
@@ -123,12 +127,36 @@ module state or opaque ABI handles. The ABI tests keep the boundary visible.
 
 These are application choices on top of package deviations:
 
-1. Theme and locale live on the engine dispatcher. Field text and scroll
-   offset live on `GalleryApp`.
+1. Theme and locale live on the engine dispatcher. Field text, scroll
+   offset and the Material/Cupertino Kit widget state live on `GalleryApp`.
+   The kit state is reset whenever its route is pushed (item 6).
 2. `StatefulHost` builders pin the light theme because `fn(i64)` cannot read
    platform brightness. Scaffold chrome still follows the dispatcher.
 3. Navigation calls `navigator.push` / `maybe_pop` and remounts the tree.
 4. Material Kit dialogs use `pulse_widgets.stack` as a local overlay.
+5. A modal barrier is emulated. `showDialog` pushes a `DialogRoute`, and its
+   `ModalBarrier` (`packages/flutter/lib/src/widgets/modal_barrier.dart`)
+   absorbs pointers aimed at the page underneath. In the gallery,
+   `GalleryApp.modal_open()` is true while `/material_kit` or `/cupertino_kit`
+   shows its dialog. During that time `tap_at` drops every tap except the
+   dialog's own (`DIALOG_OK`, `CUP_DIALOG_CANCEL`) and does not report them, so
+   the page's Back, tabs and tiles are inert. `navigate_back()` dismisses the
+   dialog before popping the page, matching the dialog route being topmost.
+   The filter acts on app-handled actions. The engine applies `StatefulHost`
+   tap handlers before the filter runs, and no such handler is mounted on
+   either kit route. Tapping the barrier itself does not dismiss the dialog
+   (Flutter's default is `barrierDismissible: true`), because Pulse has no
+   barrier widget to hit-test.
+6. Route State is reset on push. A popped route's `State` objects are thrown
+   away in Flutter. Pushing `/material_kit` again runs a fresh `initState`:
+   Overview tab, "3 unread", "Saved" visible, Volume back to 25%, dialog
+   closed. Pushing `/cupertino_kit` again opens on the Home tab with no alert
+   and an empty `Name` controller. `GalleryApp.navigate` resets these fields
+   because they live on `GalleryApp` and not in per-route `State`.
+7. The Cupertino `Name` field (`cup_field`) is display-only. It paints its
+   placeholder and reports `CUP_FIELD` taps, which the gallery does not act
+   on. It never takes focus, keys or IME. Only the `/list_and_input` Material
+   TextField is wired to `FocusManager`.
 
 ## Untested at documentation time
 

@@ -164,6 +164,18 @@ A tap reports `SLIDER_ACTION`. The gallery then stores the next percent. That
 matches the documented Material slider deviation: Pulse GestureDetector is
 tap-only.
 
+The 25% step, which wraps from 100% back to 0%, is the gallery's own choice.
+Flutter's `Slider` does something different. A tap moves the thumb to the tap
+position. The semantic increase and decrease step is `_semanticActionUnit`:
+`1 / divisions`, or else `_adjustmentUnit`, which is 0.1 on iOS/macOS and 0.05
+on other platforms (`packages/flutter/lib/src/material/slider.dart`
+`_RenderSlider._adjustmentUnit`). The Drawer on this page is drawn inline in
+the Overview body, not opened from a hidden edge panel.
+
+While the dialog is open, a gallery-level barrier (`GalleryApp.modal_open`)
+absorbs taps on the page underneath. System back closes the dialog first. See
+`docs/deviations.md`, "Gallery-specific substitutes", items 5–6.
+
 ## Cupertino
 
 | Flutter | Pulse | Gallery |
@@ -181,6 +193,10 @@ tap-only.
 `CupertinoSlider` ignores taps, matching
 `packages/flutter/test/cupertino/slider_test.dart` ("Slider does not move when
 tapped (LTR)"). The gallery test asserts the spoken value stays `40%`.
+
+The alert dialog is placed inside the Settings tab column, not drawn as an
+overlay. Back and tab taps stay blocked until Cancel. The `Name` field is
+display-only and never takes focus.
 
 ## Engine, localization, testing, CLI
 
