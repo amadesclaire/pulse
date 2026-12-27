@@ -1,0 +1,23 @@
+namespace pulse_material
+
+// Material Drawer subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/drawer.dart
+//     _kWidth = 304.0 (L61), _kEdgeDragWidth = 20.0 (L62)
+//     _DrawerDefaultsM3 background surfaceContainerLow, elevation 1,
+//     end corner radius 16
+//
+// Deviation: no DrawerController, scrim, edge-drag or slide animation. Pulse
+// has no Stack yet, so the drawer is a 304px-wide surface the caller places.
+
+/// Default drawer width (`_kWidth`).
+pub const K_DRAWER_WIDTH: f64 = 304.0
+/// Edge drag hit width (`_kEdgeDragWidth`).
+pub const K_DRAWER_EDGE_DRAG_WIDTH: f64 = 20.0
+
+/// `Drawer` with M3 `surfaceContainerLow` fill and 304px width.
+pub fn material_drawer(move child: pulse_widgets.WidgetNode, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(0.0, 8.0, 0.0, 8.0), move child)
+    let body = surface(theme.color_scheme.surface_container_low, 16.0, move padded)
+    pulse_widgets.sized_box(.Some(K_DRAWER_WIDTH), .None, move body)
+}

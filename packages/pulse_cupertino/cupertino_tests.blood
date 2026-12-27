@@ -368,3 +368,191 @@ test "page scaffold renders nav bar, button and switch with light/dark theme col
     }
     assert dark_sw.value == "on"
 }
+
+// ---------------------------------------------------------------------------
+// T-038: CupertinoAlertDialog, CupertinoTabScaffold, CupertinoSlider, CupertinoTextField
+//
+// Expected values from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   cupertino/dialog.dart     _kCupertinoDialogWidth 270, _kCornerRadius 14,
+//                             _kDialogColor light 0xCCF2F2F2 / dark 0xCC2D2D2D,
+//                             _kDialogMinButtonHeight 45, _kDialogEdgePadding 20
+//   cupertino/bottom_tab_bar.dart  _kTabBarHeight 50, inactiveGray 0xFF999999
+//   cupertino/slider.dart     _kSliderWidth 176, _kSliderHeight 44, thumb radius 14
+//   cupertino/text_field.dart padding 7, radius 5, placeholderText light 0x4C3C3C43
+//   test/cupertino/slider_test.dart  'Slider does not move when tapped (LTR)'
+// ---------------------------------------------------------------------------
+
+test "CupertinoAlertDialog is 270px wide with 14px corners and tappable actions" {
+    let theme = CupertinoThemeData.light()
+    let actions = Vec.new<CupertinoDialogActionSpec>()
+    actions.push(CupertinoDialogActionSpec { label: "Cancel", action_id: 11, destructive: false })
+    actions.push(CupertinoDialogActionSpec { label: "Delete", action_id: 12, destructive: true })
+    let dialog = cupertino_alert_dialog("Delete?", "This cannot be undone.", move actions, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(pulse_widgets.center(dialog))?
+    let frame = b.pump_frame(dt())?
+    assert has_fill_color(frame.display_list, color(0xCCF2F2F2))
+    let painted_title = false
+    let painted_body = false
+    for op in frame.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == "Delete?" { painted_title = true }
+            if text == "This cannot be undone." { painted_body = true }
+        }
+    }
+    assert painted_title && painted_body
+    let .Some(title) = header_node(frame.semantics_update) else {
+        assert false
+        return
+    }
+    assert title.label == "Delete?"
+    // Title is inset by 20px on each side of the 270px dialog.
+    assert title.rect.width() + 40.0 >= K_CUPERTINO_DIALOG_WIDTH
+    let .Some(delete) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "Delete" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert delete.rect.height() >= K_CUPERTINO_DIALOG_MIN_BUTTON_HEIGHT
+    let events = down_up(mut b, delete.rect.center())
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    assert events[2].action_id == 12
+}
+
+test "CupertinoAlertDialog dark theme uses the dark dialog fill" {
+    let theme = CupertinoThemeData.dark()
+    let actions = Vec.new<CupertinoDialogActionSpec>()
+    actions.push(CupertinoDialogActionSpec { label: "OK", action_id: 13, destructive: false })
+    let dialog = cupertino_alert_dialog("Hello", "World", move actions, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(pulse_widgets.center(dialog))?
+    let frame = b.pump_frame(dt())?
+    assert has_fill_color(frame.display_list, color(0xCC2D2D2D))
+}
+
+test "CupertinoTabScaffold shows the selected tab above a 50px tab bar" {
+    let theme = CupertinoThemeData.light()
+    let tabs = Vec.new<CupertinoTabSpec>()
+    tabs.push(CupertinoTabSpec { label: "Home", action_id: 21 })
+    tabs.push(CupertinoTabSpec { label: "Search", action_id: 22 })
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.text("Home body"))
+    children.push(pulse_widgets.text("Search body"))
+    let scaffold = cupertino_tab_scaffold(0, move tabs, move children, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(scaffold)?
+    let frame = b.pump_frame(dt())?
+    let home = false
+    let search_body = false
+    for op in frame.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == "Home body" { home = true }
+            if text == "Search body" { search_body = true }
+        }
+    }
+    assert home && !search_body
+    let .Some(search) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.label == "Search" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert search.flags.is_button
+    assert search.rect.height() == K_CUPERTINO_TAB_BAR_HEIGHT
+    assert search.rect.bottom == 600.0
+    let events = down_up(mut b, search.rect.center())
+    assert events[2].action_id == 22
+}
+
+test "CupertinoSlider is 176x44 with a 28px thumb and does not change value on tap" {
+    let theme = CupertinoThemeData.light()
+    let slider = cupertino_slider(0.25, "Brightness", 31, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([slider]))?
+    let frame = b.pump_frame(dt())?
+    let .Some(node) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.label == "Brightness" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert node.rect.width() == K_CUPERTINO_SLIDER_WIDTH
+    assert node.rect.height() == K_CUPERTINO_SLIDER_HEIGHT
+    assert node.value == "25%"
+    assert has_white_thumb(frame.display_list, 28.0)
+    assert has_fill_color(frame.display_list, ACTIVE_BLUE)
+    // Flutter: tapping a CupertinoSlider does not move the thumb.
+    let _events = down_up(mut b, node.rect.center())
+    let again = b.pump_frame(dt())?
+    let .Some(after) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in again.semantics_update.nodes {
+            if n.label == "Brightness" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert after.value == "25%"
+}
+
+test "CupertinoTextField shows placeholder, value, and accepts a tap" {
+    let theme = CupertinoThemeData.light()
+    let controller = pulse_text_input.TextEditingController.new("")
+    let field = cupertino_text_field(controller, false, "Email", 41, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([field]))?
+    let frame = b.pump_frame(dt())?
+    let .Some(node) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.label == "Email" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert node.value == ""
+    let events = down_up(mut b, node.rect.center())
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    assert events[2].action_id == 41
+
+    let filled = pulse_text_input.TextEditingController.new("hi")
+    let field2 = cupertino_text_field(filled, true, "Email", 41, theme)
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([field2]))?
+    let frame2 = b2.pump_frame(dt())?
+    let .Some(node2) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame2.semantics_update.nodes {
+            if n.label == "Email" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert node2.value == "hi"
+    let painted = false
+    for op in frame2.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == "hi" { painted = true }
+        }
+    }
+    assert painted
+}

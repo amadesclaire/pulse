@@ -28,7 +28,7 @@ pub const MaterialColors: Palette = Palette {
     black: pulse_display_list.Color { value: 0xFF000000 },
 }
 
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct ColorScheme {
     pub primary: pulse_display_list.Color
     pub on_primary: pulse_display_list.Color
@@ -44,7 +44,14 @@ pub struct ColorScheme {
     pub primary_container: pulse_display_list.Color
     pub on_primary_container: pulse_display_list.Color
     pub surface_container_low: pulse_display_list.Color
+    pub surface_container_high: pulse_display_list.Color
     pub surface_container_highest: pulse_display_list.Color
+    pub secondary_container: pulse_display_list.Color
+    pub on_secondary_container: pulse_display_list.Color
+    pub on_surface_variant: pulse_display_list.Color
+    pub inverse_surface: pulse_display_list.Color
+    pub on_inverse_surface: pulse_display_list.Color
+    pub inverse_primary: pulse_display_list.Color
 }
 
 pub fn ColorScheme.light() -> ColorScheme {
@@ -63,7 +70,14 @@ pub fn ColorScheme.light() -> ColorScheme {
         primary_container: pulse_display_list.Color.new(0xFFEADDFF),
         on_primary_container: pulse_display_list.Color.new(0xFF4F378B),
         surface_container_low: pulse_display_list.Color.new(0xFFF7F2FA),
+        surface_container_high: pulse_display_list.Color.new(0xFFECE6F0),
         surface_container_highest: pulse_display_list.Color.new(0xFFE6E0E9),
+        secondary_container: pulse_display_list.Color.new(0xFFE8DEF8),
+        on_secondary_container: pulse_display_list.Color.new(0xFF4A4458),
+        on_surface_variant: pulse_display_list.Color.new(0xFF49454F),
+        inverse_surface: pulse_display_list.Color.new(0xFF322F35),
+        on_inverse_surface: pulse_display_list.Color.new(0xFFF5EFF7),
+        inverse_primary: pulse_display_list.Color.new(0xFFD0BCFF),
     }
 }
 
@@ -83,12 +97,20 @@ pub fn ColorScheme.dark() -> ColorScheme {
         primary_container: pulse_display_list.Color.new(0xFF4F378B),
         on_primary_container: pulse_display_list.Color.new(0xFFEADDFF),
         surface_container_low: pulse_display_list.Color.new(0xFF1D1B20),
+        surface_container_high: pulse_display_list.Color.new(0xFF2B2930),
         surface_container_highest: pulse_display_list.Color.new(0xFF36343B),
+        secondary_container: pulse_display_list.Color.new(0xFF4A4458),
+        on_secondary_container: pulse_display_list.Color.new(0xFFE8DEF8),
+        on_surface_variant: pulse_display_list.Color.new(0xFFCAC4D0),
+        inverse_surface: pulse_display_list.Color.new(0xFFE6E0E9),
+        on_inverse_surface: pulse_display_list.Color.new(0xFF322F35),
+        inverse_primary: pulse_display_list.Color.new(0xFF6750A4),
     }
 }
 
 pub struct TextTheme {
     pub headline_medium: pulse_display_list.TextStyle
+    pub headline_small: pulse_display_list.TextStyle
     pub title_large: pulse_display_list.TextStyle
     pub body_large: pulse_display_list.TextStyle
     pub body_medium: pulse_display_list.TextStyle
@@ -102,10 +124,11 @@ pub struct ThemeData {
     pub use_material3: bool
 }
 
-priv fn make_theme(brightness: Brightness, color_scheme: ColorScheme) -> ThemeData {
+priv fn make_theme(brightness: Brightness, move color_scheme: ColorScheme) -> ThemeData {
     let color = color_scheme.on_surface
     let text_theme = TextTheme {
         headline_medium: pulse_display_list.TextStyle { color, font_size: 28.0, height: 1.29 },
+        headline_small: pulse_display_list.TextStyle { color, font_size: 24.0, height: 1.33 },
         title_large: pulse_display_list.TextStyle { color, font_size: 22.0, height: 1.27 },
         body_large: pulse_display_list.TextStyle { color, font_size: 16.0, height: 1.5, letter_spacing: 0.5 },
         body_medium: pulse_display_list.TextStyle { color, height: 1.43, letter_spacing: 0.25 },

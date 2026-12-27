@@ -1,0 +1,70 @@
+namespace pulse_cupertino
+
+// CupertinoTextField subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/text_field.dart
+//     default padding EdgeInsets.all(7.0)
+//     _kDefaultRoundedBorderDecoration radius 5, fill white/black
+//     placeholderText light Color.fromARGB(76, 60, 60, 67) = 0x4C3C3C43
+//
+// Empty fields paint the placeholder so the tap target has a non-zero width.
+// Pulse WidgetKind.Semantics cannot carry is_text_field; the spoken label is
+// the placeholder and the value is the controller text.
+
+/// Default content padding.
+pub const K_CUPERTINO_TEXT_FIELD_PADDING: f64 = 7.0
+/// Default rounded border radius.
+pub const K_CUPERTINO_TEXT_FIELD_RADIUS: f64 = 5.0
+
+priv fn placeholder_color(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0x4CEBEBF5 }
+    } else {
+        pulse_display_list.Color { value: 0x4C3C3C43 }
+    }
+}
+
+/// `CupertinoTextField` wrapping a `TextEditingController`.
+pub fn cupertino_text_field(controller: pulse_text_input.TextEditingController, focused: bool, placeholder: str, action_id: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let _focused = focused
+    let fill = if theme.brightness_dark {
+        pulse_display_list.COLOR_BLACK
+    } else {
+        pulse_display_list.COLOR_WHITE
+    }
+    let empty = controller.text().is_empty()
+    let display = if empty { placeholder.clone() } else { controller.text() }
+    let color = if empty { placeholder_color(theme) } else { theme.text_color }
+    let text_style = pulse_display_list.TextStyle {
+        color, font_size: 17.0, font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let leaf = pulse_widgets.text_styled(display, text_style, pulse_display_list.TextAlign.Start)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(K_CUPERTINO_TEXT_FIELD_PADDING), move leaf)
+    let decorated = pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration {
+            color: .Some(fill),
+            border_color: .Some(pulse_display_list.Color { value: 0x33000000 }),
+            border_width: 1.0,
+            border_radius: .Some(pulse_geometry.Radius.circular(K_CUPERTINO_TEXT_FIELD_RADIUS)),
+        },
+        move padded,
+    )
+    let detector = pulse_widgets.gesture_detector_with_behavior(
+        action_id,
+        pulse_rendering.HitTestBehavior.Opaque,
+        move decorated,
+    )
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: placeholder.clone(),
+        value: controller.text(),
+        hint: "",
+        is_button: false,
+        is_enabled: true,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: true,
+        container: true,
+        child: .Some(move detector),
+    })
+}

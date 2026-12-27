@@ -1,0 +1,116 @@
+namespace pulse_cupertino
+
+// CupertinoSlider subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/slider.dart
+//     _kPadding 8, _kSliderWidth 176, _kSliderHeight 2*(thumb radius 14 + padding) = 44
+//     track height 2, activeColor defaults to theme primaryColor
+//     trackColor CupertinoColors.systemFill light 0x33787880 / dark 0x5B787880
+//   packages/flutter/lib/src/cupertino/thumb_painter.dart  radius 14 → 28px thumb
+//   test/cupertino/slider_test.dart  tapping does not move the slider
+//
+// Deviation: no drag and no Stack. The 176x44 box paints the inactive track,
+// the active primary segment and a 28px white thumb. The widget is tap-inert,
+// matching Flutter's tap behavior. The caller owns `value`.
+
+/// Default slider width (`_kSliderWidth`).
+pub const K_CUPERTINO_SLIDER_WIDTH: f64 = 176.0
+/// Default slider height (`_kSliderHeight`).
+pub const K_CUPERTINO_SLIDER_HEIGHT: f64 = 44.0
+/// Thumb diameter (`CupertinoThumbPainter.radius * 2`).
+pub const K_CUPERTINO_SLIDER_THUMB: f64 = 28.0
+/// Horizontal padding (`_kPadding`).
+pub const K_CUPERTINO_SLIDER_PADDING: f64 = 8.0
+
+priv fn clamp01_cupertino(value: f64) -> f64 {
+    if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+}
+
+priv fn percent_label_cupertino(value: f64) -> str {
+    let pct = (clamp01_cupertino(value) * 100.0).to_i64()
+    "$pct%"
+}
+
+priv fn cupertino_track_color(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0x5B787880 }
+    } else {
+        pulse_display_list.Color { value: 0x33787880 }
+    }
+}
+
+/// `CupertinoSlider` for a normalized `value` in 0..1.
+pub fn cupertino_slider(value: f64, label: str, action_id: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let _action_id = action_id
+    let v = clamp01_cupertino(value)
+    let thumb_radius = K_CUPERTINO_SLIDER_THUMB / 2.0
+    let travel = K_CUPERTINO_SLIDER_WIDTH - 2.0 * (K_CUPERTINO_SLIDER_PADDING + thumb_radius)
+    let left = K_CUPERTINO_SLIDER_PADDING + v * travel
+    let active_w = v * travel + thumb_radius
+    let track_color = cupertino_track_color(theme)
+
+    let active = pulse_widgets.sized_box(.Some(active_w), .Some(2.0),
+        pulse_widgets.decorated_box(
+            pulse_rendering.BoxDecoration {
+                color: .Some(theme.primary_color),
+                border_radius: .Some(pulse_geometry.Radius.circular(1.0)),
+            },
+            pulse_widgets.text(""),
+        ))
+    let inactive_w = travel + thumb_radius - active_w
+    let inactive = pulse_widgets.sized_box(.Some(inactive_w), .Some(2.0),
+        pulse_widgets.decorated_box(
+            pulse_rendering.BoxDecoration {
+                color: .Some(track_color),
+                border_radius: .Some(pulse_geometry.Radius.circular(1.0)),
+            },
+            pulse_widgets.text(""),
+        ))
+    let track = pulse_widgets.padding(
+        pulse_geometry.EdgeInsets.symmetric(pulse_geometry.EdgeInsetsSymmetric { horizontal: K_CUPERTINO_SLIDER_PADDING }),
+        pulse_widgets.row(
+            pulse_rendering.MainAxisSize.Min,
+            pulse_rendering.MainAxisAlignment.Start,
+            pulse_rendering.CrossAxisAlignment.Center,
+            [move active, move inactive],
+        ),
+    )
+
+    let thumb_fill = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.DecoratedBox {
+        decoration: pulse_rendering.BoxDecoration {
+            color: .Some(pulse_display_list.COLOR_WHITE),
+            border_radius: .Some(pulse_geometry.Radius.circular(thumb_radius)),
+        },
+        child: .None,
+    })
+    let thumb = pulse_widgets.sized_box(.Some(K_CUPERTINO_SLIDER_THUMB), .Some(K_CUPERTINO_SLIDER_THUMB), move thumb_fill)
+    let thumb_row = pulse_widgets.row(
+        pulse_rendering.MainAxisSize.Min,
+        pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Center,
+        [
+            pulse_widgets.sized_box(.Some(left), .Some(K_CUPERTINO_SLIDER_THUMB), pulse_widgets.text("")),
+            move thumb,
+        ],
+    )
+
+    // Without Stack, the track sits above the thumb in a min column; the outer
+    // 176x44 box keeps the Flutter hit size.
+    let layers = pulse_widgets.column(
+        pulse_rendering.MainAxisSize.Min,
+        pulse_rendering.MainAxisAlignment.Center,
+        pulse_rendering.CrossAxisAlignment.Start,
+        [move track, move thumb_row],
+    )
+    let sized = pulse_widgets.sized_box(
+        .Some(K_CUPERTINO_SLIDER_WIDTH),
+        .Some(K_CUPERTINO_SLIDER_HEIGHT),
+        pulse_widgets.center(move layers),
+    )
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: label.clone(), value: percent_label_cupertino(v), hint: "Slider",
+        is_button: false, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move sized),
+    })
+}

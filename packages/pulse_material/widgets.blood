@@ -7,6 +7,15 @@ priv fn surface(color: pulse_display_list.Color, radius: f64, move child: pulse_
     }, move child)
 }
 
+priv fn clamp01(value: f64) -> f64 {
+    if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+}
+
+priv fn percent_label(value: f64) -> str {
+    let pct = (clamp01(value) * 100.0).to_i64()
+    "$pct%"
+}
+
 priv fn semantics(label: str, value: str, hint: str, button: bool, enabled: bool, header: bool, move child: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode {
     pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
         label: label.clone(), value: value.clone(), hint: hint.clone(),
@@ -53,7 +62,7 @@ priv fn button(label: str, action_id: u64, enabled: bool, move child: pulse_widg
 }
 
 priv fn labeled_button(label: str, action_id: u64, enabled: bool, elevated: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
-    let colors = theme.color_scheme
+    let colors = theme.color_scheme.clone()
     let style = theme.text_theme.label_large
     style.color = if enabled { colors.primary } else { colors.on_surface.with_opacity(0.38) }
     let inset = if elevated { 24.0 } else { 12.0 }
@@ -96,7 +105,7 @@ priv fn control(label: str, value: str, hint: str, action_id: u64, theme: ThemeD
 }
 
 pub fn material_checkbox(value: bool, label: str, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
-    let c = theme.color_scheme
+    let c = theme.color_scheme.clone()
     let style = theme.text_theme.label_large
     style.color = c.on_primary
     let mark = if value { "✓" } else { "" }
@@ -110,7 +119,7 @@ pub fn material_checkbox(value: bool, label: str, action_id: u64, theme: ThemeDa
 }
 
 pub fn material_switch(value: bool, label: str, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
-    let c = theme.color_scheme
+    let c = theme.color_scheme.clone()
     let size = if value { 24.0 } else { 16.0 }
     let thumb = pulse_widgets.sized_box(.Some(size), .Some(size),
         surface(if value { c.on_primary } else { c.outline }, size / 2.0, pulse_widgets.text("")))

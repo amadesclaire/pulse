@@ -1,0 +1,43 @@
+namespace pulse_material
+
+// Material progress indicators subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/progress_indicator.dart
+//     _CircularProgressIndicatorDefaultsM3 min 36, stroke 4, color primary
+//     _LinearProgressIndicatorDefaultsM3 linearMinHeight 4, color primary,
+//     linearTrackColor secondaryContainer
+//
+// Deviation: no indeterminate animation. `value: None` paints a half-filled
+// linear bar / full circular disc as a static stand-in. Circular indicator is
+// a 36px rounded square because Pulse has no arc painter.
+
+/// LinearProgressIndicator min height.
+pub const K_LINEAR_PROGRESS_MIN_HEIGHT: f64 = 4.0
+/// CircularProgressIndicator default size.
+pub const K_CIRCULAR_PROGRESS_SIZE: f64 = 36.0
+
+/// `LinearProgressIndicator`. `value` is 0..1; `.None` is treated as 0.5.
+pub fn linear_progress_indicator(value: Option<f64>, width: f64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let v = match value {
+        .Some(x) => clamp01(x),
+        .None => 0.5,
+    }
+    let fill_w = width * v
+    let fill = pulse_widgets.sized_box(.Some(fill_w), .Some(K_LINEAR_PROGRESS_MIN_HEIGHT),
+        surface(theme.color_scheme.primary, 2.0, pulse_widgets.text("")))
+    let track = surface(theme.color_scheme.secondary_container, 2.0,
+        pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_LEFT, move fill))
+    pulse_widgets.sized_box(.Some(width), .Some(K_LINEAR_PROGRESS_MIN_HEIGHT), move track)
+}
+
+/// `CircularProgressIndicator` as a 36×36 primary disc.
+pub fn circular_progress_indicator(theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let disc = surface(theme.color_scheme.primary, K_CIRCULAR_PROGRESS_SIZE / 2.0, pulse_widgets.text(""))
+    let box = pulse_widgets.sized_box(.Some(K_CIRCULAR_PROGRESS_SIZE), .Some(K_CIRCULAR_PROGRESS_SIZE), move disc)
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "progress", value: "", hint: "",
+        is_button: false, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move box),
+    })
+}
