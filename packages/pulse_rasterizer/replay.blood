@@ -1,0 +1,138 @@
+namespace pulse_rasterizer
+
+// DisplayListBuilder save/restore and destination clip semantics, Flutter
+// Authors (BSD-3-Clause, THIRD_PARTY_NOTICES.md). See docs/evidence/T-018.md.
+@derive(Copy)
+priv struct State {
+    origin: pulse_geometry.Offset
+    clip: pulse_geometry.Rect
+    depth: u64
+}
+
+pub fn rasterize_scene(scene: pulse_compositor.Scene, width: u32, height: u32, bg: pulse_display_list.Color) -> Surface {
+    rasterize_display_list(scene.flatten(), width, height, bg)
+}
+
+pub fn rasterize_display_list(dl: pulse_display_list.DisplayList, width: u32, height: u32, bg: pulse_display_list.Color) -> Surface {
+    let surface = Surface.new(width, height, bg)
+    let stack = Vec.new<State>()
+    let curves = Vec.new<pulse_geometry.RRect>()
+    let state = State {
+        origin: pulse_geometry.OFFSET_ZERO,
+        clip: pulse_geometry.Rect.from_ltrb(0.0, 0.0, width.to_f64(), height.to_f64()),
+        depth: 0,
+    }
+    for op in dl.ops {
+        match op {
+            .Save => stack.push(state),
+            .Restore => {
+                if !stack.is_empty() {
+                    state = stack[stack.len() - 1]
+                    stack.truncate(stack.len() - 1)
+                    curves.truncate(state.depth)
+                }
+            },
+            .Translate { dx, dy } => state.origin = state.origin.add(pulse_geometry.Offset.new(dx, dy)),
+            .ClipRect { rect } => state.clip = state.clip.intersect(rect.shift(state.origin)),
+            .ClipRRect { rrect } => {
+                let curve = rrect.shift(state.origin)
+                state.clip = state.clip.intersect(curve.outer_rect())
+                curves.push(curve)
+                state.depth = curves.len()
+            },
+            .DrawColor { color } => fill(mut surface, state, curves, state.clip, color),
+            .DrawRect { rect, paint } => {
+                // Canvas computes positive bounds but retains the original edges.
+                let positive = pulse_geometry.Rect.from_ltrb(
+                    std.f64.min(rect.left, rect.right), std.f64.min(rect.top, rect.bottom),
+                    std.f64.max(rect.left, rect.right), std.f64.max(rect.top, rect.bottom))
+                let shape = pulse_geometry.RRect.from_rect_xy(positive.shift(state.origin), 0.0, 0.0)
+                draw(mut surface, state, curves, shape, paint)
+            },
+            .DrawRRect { rrect, paint } => draw(mut surface, state, curves, rrect.shift(state.origin), paint),
+            .DrawText { text, offset, style } => draw_text(mut surface, state, curves, text, offset.add(state.origin), style),
+        }
+    }
+    move surface
+}
+
+priv fn fill(mut s: Surface, state: State, curves: Vec<pulse_geometry.RRect>, rect: pulse_geometry.Rect, color: pulse_display_list.Color) {
+    draw(mut s, state, curves, pulse_geometry.RRect.from_rect_xy(rect, 0.0, 0.0), pulse_display_list.Paint.fill(color))
+}
+
+// Convert a half-open boundary to the first pixel whose center reaches it.
+priv fn edge(v: f64) -> u64 {
+    std.f64.ceil(v - 0.5).to_u64()
+}
+
+priv fn visible(curves: Vec<pulse_geometry.RRect>, p: pulse_geometry.Offset) -> bool {
+    for curve in curves {
+        if !curve.contains(p) { return false }
+    }
+    true
+}
+
+priv fn draw(mut s: Surface, state: State, curves: Vec<pulse_geometry.RRect>, shape: pulse_geometry.RRect, paint: pulse_display_list.Paint) {
+    let outer = shape
+    let inner = shape
+    let stroke = paint.style == pulse_display_list.PaintingStyle.Stroke
+    let square = shape.is_rect()
+    if stroke {
+        let half = if paint.stroke_width == 0.0 { 0.5 } else { paint.stroke_width / 2.0 }
+        if square {
+            outer = pulse_geometry.RRect.from_rect_xy(shape.outer_rect().inflate(half), 0.0, 0.0)
+        } else {
+            outer = shape.scale_radii().inflate(half)
+        }
+        inner = shape.scale_radii().deflate(half)
+    }
+    let bounds = state.clip.intersect(outer.outer_rect())
+    if bounds.is_empty() || !bounds.is_finite() { return }
+    let left = edge(bounds.left)
+    let right = edge(bounds.right)
+    for y in edge(bounds.top)..edge(bounds.bottom) {
+        for x in left..right {
+            let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if !square && !outer.contains(p) { continue }
+            if stroke && inner.contains(p) { continue }
+            if visible(curves, p) { s.blend_pixel(x.to_u32(), y.to_u32(), paint.color) }
+        }
+    }
+}
+
+// One em square per scalar, matching FixedMetricTextMeasurer. Each row
+// occupies a byte, with the leftmost dot at bit 4.
+priv fn draw_text(mut s: Surface, state: State, curves: Vec<pulse_geometry.RRect>, text: str, origin: pulse_geometry.Offset, style: pulse_display_list.TextStyle) {
+    let unit = style.font_size / 7.0
+    let x = origin.dx
+    let y = origin.dy
+    for code in text.chars() {
+        if code == 10 {
+            x = origin.dx
+            y = y + style.font_size * style.height
+            continue
+        }
+        let bits = glyph(code)
+        for row in 0..7u64 {
+            for col in 0..5u64 {
+                if ((bits >> ((6 - row) * 8 + 4 - col)) & 1) == 0 { continue }
+                let rect = pulse_geometry.Rect.from_ltrb(
+                    x + (col + 1).to_f64() * unit, y + row.to_f64() * unit,
+                    x + (col + 2).to_f64() * unit, y + (row + 1).to_f64() * unit)
+                fill(mut s, state, curves, rect, style.color)
+            }
+        }
+        x = x + style.font_size + style.letter_spacing
+    }
+}
+
+@derive(Copy)
+pub struct SoftwareRasterizer {}
+
+pub fn SoftwareRasterizer.rasterize_display_list(dl: pulse_display_list.DisplayList, width: u32, height: u32, bg: pulse_display_list.Color) -> Surface {
+    rasterize_display_list(dl, width, height, bg)
+}
+
+pub fn SoftwareRasterizer.rasterize_scene(scene: pulse_compositor.Scene, width: u32, height: u32, bg: pulse_display_list.Color) -> Surface {
+    rasterize_scene(scene, width, height, bg)
+}
