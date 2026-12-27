@@ -401,6 +401,9 @@ priv fn draw_pipeline(mut b: WidgetsBinding) fails { pulse_foundation.Foundation
 
 /// Rebuild dirty elements in depth order (parent before child). Skips clean or
 /// unmounted elements. Returns the ids that actually rebuilt.
+/// Unique State ownership is validated at the end of the pass (finalizeTree
+/// point). A failed validation rolls back the rejected hosts, matching
+/// `attach_root`.
 pub fn WidgetsBinding.build_scope(mut b: WidgetsBinding) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
     let rebuilt = Vec.new<pulse_foundation.NodeId>()
     if b.build_owner.dirty_elements.is_empty() {
@@ -415,18 +418,37 @@ pub fn WidgetsBinding.build_scope(mut b: WidgetsBinding) -> Vec<pulse_foundation
         }
     }
     keyed.sort_by { (a: (u64, pulse_foundation.NodeId), c: (u64, pulse_foundation.NodeId)) -> Ordering => a.0.cmp(c.0) }
-    for entry in keyed {
-        let id = entry.1
-        let el = b.elements.lookup(id)
-        if el is .Some(e) {
-            if e.mounted && e.dirty {
-                rebuild_element(mut b, id)?
-                rebuilt.push(id)
+    let scope_err: Option<pulse_foundation.FoundationError> = try {
+        for entry in keyed {
+            let id = entry.1
+            let el = b.elements.lookup(id)
+            if el is .Some(e) {
+                if e.mounted && e.dirty {
+                    rebuild_element(mut b, id)?
+                    rebuilt.push(id)
+                }
             }
         }
+        check_unique_state_owners(b)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if scope_err is .Some(err) {
+        // Previous unique-state failure cleared dirty before validating.
+        // Other rebuild failures left dirty elements in place.
+        let rejected = !unique_state_owners_ok(b)
+        drop_rejected_state_after_failed_build(mut b)?
+        if rejected {
+            b.build_owner.clear_dirty()
+        }
+        compact_gestures_if_idle(mut b)
+        fail_foundation(err)?
     }
     b.build_owner.clear_dirty()
-    check_unique_state_owners(b)?
     compact_gestures_if_idle(mut b)
     rebuilt
 }
@@ -717,6 +739,17 @@ priv fn abort_first_attach(mut b: WidgetsBinding, view_id: pulse_foundation.Node
     b.root_element = .None
     b.user_root = .None
     compact_gestures_if_idle(mut b)
+}
+
+/// A dirty rebuild left two mounted hosts on one `state_id`. Unmount the
+/// rejected user root so the State alias is not left accessible or mutable.
+priv fn drop_rejected_state_after_failed_build(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    if unique_state_owners_ok(b) {
+        return
+    }
+    if b.root_element is .Some(view_id) {
+        drop_invalid_unique_state_root(mut b, view_id)?
+    }
 }
 
 /// Root replacement applied a tree whose StatefulHosts share a `state_id`.

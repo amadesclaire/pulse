@@ -1054,3 +1054,61 @@ test "review: mark_state_dirty on a removed host does not schedule a frame" {
     assert idle.frame_number == gone.frame_number
     assert has_text(idle.display_list, "gone")
 }
+
+// ---------------------------------------------------------------------------
+// Review r7 regression: unique-state rebuild rollback
+// ---------------------------------------------------------------------------
+
+priv fn dup_hosts_on_one(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("ok")
+    }
+    let kids = Vec.new<WidgetNode>()
+    kids.push(keyed_host("A", 9))
+    kids.push(keyed_host("B", 9))
+    column_min(kids)
+}
+
+test "review: failed duplicate state_id rebuild drops the rejected State and recovers" {
+    // Review r7 P1: build_scope cleared dirty elements then validated unique
+    // State ownership. Unlike attach_root, a failed validation left duplicate
+    // hosts mounted, so state(9) stayed Some(0) and set_state(9, add_one)
+    // succeeded.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(77, StatefulWidgetSpec { initial_state: 0, build: dup_hosts_on_one })
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(stateful_host(5, 77))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "ok")
+    assert b.state(5) == .Some(0)
+    b.set_state(5, add_one)?
+    assert b.has_scheduled_frame()
+    let outcome: u64 = try {
+        let _ = b.pump_frame(dt())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert b.host_element_for_state(9).is_none()
+    let mutate: u64 = try {
+        b.set_state(9, add_one)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.Disposed => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.InvalidState => 4,
+    }
+    assert mutate == 1
+    assert b.state(9).is_none()
+    assert !b.has_scheduled_frame()
+    b.attach_root(text("recovered"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "recovered")
+    assert b.state(9).is_none()
+}
