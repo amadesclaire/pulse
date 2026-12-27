@@ -58,7 +58,7 @@ Every provider CLI has non-interactive edge cases that waste early attempts if u
 |---|---|---|
 | **Claude Code** | `claude -p --model opus --output-format stream-json --verbose --permission-mode bypassPermissions` | User's `~/.claude/settings.json` may default to a paid-credit model (e.g., `fable`) that returns `credits_required` (429) on a subscription — always pin `--model` explicitly. Use `bypassPermissions` for reviews too so reviewers can run test suites. |
 | **OpenAI Codex** | `codex exec --json --approve-for-me --add-dir <repo>/.git` | `--approve-for-me` implies `workspace-write` and **conflicts** with `--sandbox` (exit 2). Do **not** use `--sandbox read-only` for reviews if the compiler/test runner writes to `/tmp` caches — use `--approve-for-me` and verify `git status` is clean after review. |
-| **Grok CLI** | `grok --prompt-file <path> --model grok-4.7 --output-format json --permission-mode bypassPermissions --always-approve` | Do **not** combine `-p`/`--single` with `--prompt-file` (exit 2). Do **not** use `--permission-mode plan` for reviews if reviewers must run shell tests. Output may be pretty-printed multi-line JSON — parse full JSON, not line-by-line JSONL. |
+| **Grok CLI** | `grok --prompt-file <path> --model grok-4.7 --max-turns 100 --output-format json --permission-mode bypassPermissions --always-approve` | Do **not** combine `-p`/`--single` with `--prompt-file` (exit 2). Do **not** use `--permission-mode plan` for reviews if reviewers must run shell tests. Without `--max-turns`, large packages hit `Error: max turns reached` (exit 1) mid-task — raise `--max-turns` and/or auto-resume via `--resume <session_id>` when that message appears. Output may be pretty-printed multi-line JSON — parse full JSON, not line-by-line JSONL. Poll `grok usage` to track weekly quota percentage and avoid burning through a weekly cap unexpectedly. |
 | **DeepSeek (`opencode`)** | `opencode run --model deepseek/deepseek-v4-pro --format json` | Only resume sessions whose ID starts with `ses`; clear `provider_session_id` whenever switching providers or retrying after `REQUEST_CHANGES`. |
 
 ### Mandatory 10-Second Pre-Flight Self-Test
@@ -94,6 +94,10 @@ Different models have sharply different speed, cost, rate-limit, and review prof
 
 ### Pay-as-You-Go & Native Quota Protection
 
+- **Weekly-quota subscriptions (e.g., Grok Premium):**
+  - Keep `max_concurrency: 1` for long overnight runs unless `grok usage` confirms plenty of weekly headroom.
+  - Poll `grok usage` in the supervisor and pause or throttle dispatches once weekly usage crosses a configured ceiling (e.g., `85%`).
+  - Pass `--max-turns 100` (and auto-resume via `--resume <session_id>` on `Error: max turns reached`) so large tasks don't waste weekly quota restarting from scratch.
 - **Metered APIs (e.g., DeepSeek with a $20 balance):** enforce hard supervisor caps in `config.json`:
   - `max_concurrency: 1`
   - `max_runs_per_session: 20` (reset only on deliberate coordinator resume)
