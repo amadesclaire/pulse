@@ -326,6 +326,7 @@ priv fn invalidation_for(old: RenderObjectKind, new: RenderObjectKind) -> Invali
                 _ => Invalidation { layout: true, paint: true, semantics: true },
             }
         },
+        .Opacity { .. } => Invalidation { paint: true, semantics: true },
         .DecoratedBox { .. } => Invalidation { paint: true },
         .PointerListener { .. } => Invalidation {},
         .SemanticsAnnotations { .. } => Invalidation { semantics: true },
@@ -576,14 +577,25 @@ priv fn perform_layout(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pul
             }
         },
         .Flex { direction, main_axis_size, main_axis_alignment, cross_axis_alignment, children_flex } => {
-            layout_flex(mut o, id, c, direction, main_axis_size, main_axis_alignment, cross_axis_alignment, children_flex, m)
+            layout_flex(mut o, id, c, direction, main_axis_size, main_axis_alignment, cross_axis_alignment, children_flex, Vec.new<bool>(), m)
+        },
+        .FittedFlex { direction, main_axis_size, main_axis_alignment, cross_axis_alignment, factors, loose } => {
+            layout_flex(mut o, id, c, direction, main_axis_size, main_axis_alignment, cross_axis_alignment, factors, loose, m)
+        },
+        .Stack { positions, alignment, fit, .. } => layout_stack(mut o, id, c, positions, alignment, fit, m),
+        .Translate { offset, .. } => {
+            if child is .Some(ch) {
+                let cs = layout_child(mut o, ch, c, true, m)
+                set_child_offset(mut o, ch, offset)
+                cs
+            } else { c.smallest() }
         },
         .Paragraph { text, style, text_align: _, max_lines } => {
             let (size, pl) = layout_paragraph(text, style, max_lines, c, m)
             o.tree.nodes[i].paragraph = .Some(pl)
             size
         },
-        .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
+        .Opacity { .. } | .ClipRect | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
             // RenderProxyBox.performLayout
             match child {
                 .Some(ch) => {
@@ -688,9 +700,9 @@ priv fn cross_axis_offset(a: CrossAxisAlignment, free_space: f64) -> f64 {
 
 /// `RenderFlex.performLayout` / `_computeSizes`: lay out non-flex children with
 /// `_constraintsForNonFlexChild`, then share the remaining main-axis space among flex
-/// children (`_constraintsForFlexChild`, FlexFit.tight), then position children with
+/// children (`_constraintsForFlexChild`, tight or loose fit), then position children with
 /// MainAxisAlignment / CrossAxisAlignment.
-priv fn layout_flex(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_geometry.BoxConstraints, direction: Axis, main_axis_size: MainAxisSize, main_axis_alignment: MainAxisAlignment, cross_axis_alignment: CrossAxisAlignment, children_flex: Vec<u64>, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+priv fn layout_flex(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_geometry.BoxConstraints, direction: Axis, main_axis_size: MainAxisSize, main_axis_alignment: MainAxisAlignment, cross_axis_alignment: CrossAxisAlignment, children_flex: Vec<u64>, loose: Vec<bool>, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
     let children = o.tree.nodes[ix(id)].children.clone()
     let count = children.len()
     let max_main = match direction {
@@ -729,10 +741,10 @@ priv fn layout_flex(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_
             let f = flex_of[k]
             if f > 0 {
                 let max_child_extent = space_per_flex * f.to_f64()
-                // FlexFit.tight: minChildExtent = maxChildExtent.
+                let minimum = if k < loose.len() && loose[k] { 0.0 } else { max_child_extent }
                 let fc = match direction {
-                    .Horizontal => pulse_geometry.BoxConstraints.new(max_child_extent, max_child_extent, if fill_cross { c.max_height } else { 0.0 }, c.max_height),
-                    .Vertical => pulse_geometry.BoxConstraints.new(if fill_cross { c.max_width } else { 0.0 }, c.max_width, max_child_extent, max_child_extent),
+                    .Horizontal => pulse_geometry.BoxConstraints.new(minimum, max_child_extent, if fill_cross { c.max_height } else { 0.0 }, c.max_height),
+                    .Vertical => pulse_geometry.BoxConstraints.new(if fill_cross { c.max_width } else { 0.0 }, c.max_width, minimum, max_child_extent),
                 }
                 let cs = layout_child(mut o, children[k], fc, true, m)
                 acc_main = acc_main + main_extent(cs, direction)

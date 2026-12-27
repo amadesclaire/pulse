@@ -70,6 +70,9 @@ pub struct WidgetsBinding {
     priv build_owner: BuildOwner
     priv ids: pulse_foundation.IdGen
     priv elements: Map<pulse_foundation.NodeId, Element>
+    priv inherited_reads: Map<pulse_foundation.NodeId, i64> = Map.new<pulse_foundation.NodeId, i64>()
+    priv inherited_builders: Map<u64, fn(i64) -> WidgetNode> = Map.new<u64, fn(i64) -> WidgetNode>()
+    priv fades: Map<pulse_foundation.NodeId, Fade> = Map.new<pulse_foundation.NodeId, Fade>()
     priv widgets: Map<pulse_foundation.NodeId, WidgetNode>
     priv root_element: Option<pulse_foundation.NodeId>
     priv user_root: Option<pulse_foundation.NodeId>
@@ -266,6 +269,7 @@ priv fn find_tag_from(b: WidgetsBinding, id: pulse_foundation.NodeId, tag: u64) 
 /// Mount or update the root widget under an implicit RenderView.
 /// First build runs immediately (ComponentElement.mount); layout/paint wait for a frame.
 pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    check_parent_data(widget)?
     if b.root_element is .None {
         let view_id = b.ids.alloc()
         b.elements.insert(view_id, Element {
@@ -391,6 +395,7 @@ pub fn WidgetsBinding.handle_draw_frame(mut b: WidgetsBinding) fails { pulse_fou
 }
 
 priv fn draw_pipeline(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    tick_fades(mut b)?
     b.build_scope()?
     b.pipeline.flush_layout(b.measurer)
     let display_list = b.pipeline.flush_paint()
@@ -820,7 +825,7 @@ priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails 
     b.elements.insert(id, Element { mounted: true, ..el })
 
     match widget.kind {
-        .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Column { .. } | .Row { .. } | .Semantics { .. } => {
+        .AnimatedOpacity { .. } | .Opacity { .. } | .Translate { .. } | .ClipRect { .. } | .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Stack { .. } | .Column { .. } | .Row { .. } | .Semantics { .. } => {
             create_and_attach_render(mut b, id, widget)?
             mount_widget_children(mut b, id, widget)?
         },
@@ -828,6 +833,17 @@ priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails 
             create_and_attach_render(mut b, id, widget)?
             mount_gesture(mut b, id, action_id)
             mount_widget_children(mut b, id, widget)?
+        },
+        .InheritedBuilder { token, tag, fallback } => {
+            let built = build_inherited(mut b, id, token, tag, fallback)?
+            check_parent_data(built)?
+            let child_id = inflate(mut b, .Some(id), move built, 0)?
+            set_children_ids(mut b, id, move one_id(child_id))
+            attach_render_to_ancestor(mut b, id)?
+        },
+        .InheritedData { .. } => {
+            mount_widget_children(mut b, id, widget)?
+            attach_render_to_ancestor(mut b, id)?
         },
         .Container { .. } => {
             let built = expand_container(move widget)
@@ -893,7 +909,9 @@ priv fn host_build(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, s
     b.host_of_state.insert(state_id, element_id)
     let state = b.states.lookup(element_id).unwrap_or(spec.initial_state)
     let build = spec.build
-    build(state)
+    let built = build(state)
+    check_parent_data(built)?
+    built
 }
 
 /// `State.dispose` for the State owned by `element_id`. If another mounted host
@@ -966,20 +984,20 @@ priv fn render_kind_for(b: WidgetsBinding, id: pulse_foundation.NodeId, widget: 
             additional_constraints: constraints,
         },
         .DecoratedBox { decoration, .. } => pulse_rendering.RenderObjectKind.DecoratedBox { decoration },
-        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
-            direction: pulse_rendering.Axis.Vertical,
-            main_axis_size,
-            main_axis_alignment,
-            cross_axis_alignment,
-            children_flex: Vec.new<u64>(),
+        .AnimatedOpacity { target, .. } => {
+            let value = if b.fades.lookup(id) is .Some(fade) { fade.tween.value() } else { target }
+            fade_kind(value)
         },
-        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
-            direction: pulse_rendering.Axis.Horizontal,
-            main_axis_size,
-            main_axis_alignment,
-            cross_axis_alignment,
-            children_flex: Vec.new<u64>(),
+        .Opacity { alpha, always_include_semantics, .. } => pulse_rendering.RenderObjectKind.Opacity { alpha, always_include_semantics },
+        .ClipRect { .. } => pulse_rendering.RenderObjectKind.ClipRect,
+        .Translate { offset, transform_hits, .. } => pulse_rendering.RenderObjectKind.Translate { offset, transform_hits },
+        .Stack { alignment, fit, clip, children } => {
+            let positions = Vec.new<pulse_rendering.Position>()
+            for child in children { positions.push(child.position) }
+            pulse_rendering.RenderObjectKind.Stack { positions, alignment, fit, clip }
         },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => flex_kind(.Vertical, main_axis_size, main_axis_alignment, cross_axis_alignment, children),
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => flex_kind(.Horizontal, main_axis_size, main_axis_alignment, cross_axis_alignment, children),
         .GestureDetector { behavior, .. } => {
             let target = b.recognizer_of_element.lookup(id)
             pulse_rendering.RenderObjectKind.PointerListener { behavior, tap_target_id: target }
@@ -1071,7 +1089,7 @@ priv fn sync_render_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId)
     let kind = b.pipeline.kind(rid)
     if kind is .Some(k) {
         match k {
-            .Flex { .. } => {
+            .Flex { .. } | .Stack { .. } | .FittedFlex { .. } => {
                 b.pipeline.set_children(rid, move ros)?
             },
             .Paragraph { .. } => {},
@@ -1117,7 +1135,7 @@ priv fn update_child(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, 
             if child is .Some(cid) {
                 let old_widget = b.widgets.lookup(cid)
                 if old_widget is .Some(old) {
-                    if old == widget {
+                    if old == widget && !b.element(cid).unwrap_or(Element {}).update_pending {
                         update_slot(mut b, cid, slot)
                         return .Some(cid)
                     }
@@ -1147,16 +1165,19 @@ priv fn update_slot(mut b: WidgetsBinding, id: pulse_foundation.NodeId, slot: u6
 }
 
 priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    if widget.kind is .AnimatedOpacity { target, duration_us, .. } {
+        retarget_fade(mut b, id, target, duration_us)
+    }
     b.widgets.insert(id, widget.clone())
     let el = b.elements.lookup(id).unwrap_or(Element {})
-    b.elements.insert(id, Element { widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
+    b.elements.insert(id, Element { update_pending: true, widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
 
     match widget.kind {
-        .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Semantics { .. } => {
+        .AnimatedOpacity { .. } | .Opacity { .. } | .Translate { .. } | .ClipRect { .. } | .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Semantics { .. } => {
             update_render_props(mut b, id, widget)?
             update_single_child(mut b, id, widget)?
         },
-        .Column { .. } | .Row { .. } => {
+        .Stack { .. } | .Column { .. } | .Row { .. } => {
             update_render_props(mut b, id, widget)?
             update_multi_children(mut b, id, widget)?
         },
@@ -1164,6 +1185,16 @@ priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move 
             update_gesture_action(mut b, id, action_id)
             update_render_props(mut b, id, widget)?
             update_single_child(mut b, id, widget)?
+        },
+        .InheritedBuilder { token, tag, fallback } => {
+            let built = build_inherited(mut b, id, token, tag, fallback)?
+            check_parent_data(built)?
+            update_component_child(mut b, id, move built)?
+        },
+        .InheritedData { .. } => {
+            update_single_child(mut b, id, widget)?
+            refresh_inherited(mut b, id)?
+            attach_render_to_ancestor(mut b, id)?
         },
         .Container { .. } => {
             let built = expand_container(move widget)
@@ -1175,7 +1206,7 @@ priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move 
         },
     }
     let after = b.elements.lookup(id).unwrap_or(Element {})
-    b.elements.insert(id, Element { dirty: false, ..after })
+    b.elements.insert(id, Element { dirty: false, update_pending: false, ..after })
 }
 
 /// ComponentElement.performRebuild -> updateChild for Container / StatefulHost.
@@ -1451,6 +1482,8 @@ priv fn unmount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fail
             b.pipeline.remove_node(rid)?
         }
     }
+    let _ = b.inherited_reads.remove(id)
+    let _ = b.fades.remove(id)
     let _ = b.widgets.remove(id)
     let _ = b.elements.remove(id)
     b.build_owner.dirty_elements.retain { d => d != id }

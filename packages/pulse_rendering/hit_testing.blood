@@ -33,7 +33,7 @@ priv fn hit_test_children(o: PipelineOwner, mut r: pulse_gestures.HitTestResult,
     let n = o.tree.nodes[ix(id)]
     match n.kind {
         .Paragraph { .. } => false,
-        .Flex { .. } => {
+        .Stack { .. } | .FittedFlex { .. } | .Flex { .. } => {
             // defaultHitTestChildren: reverse paint order, first hit wins.
             let k = n.children.len()
             while k > 0 {
@@ -48,7 +48,7 @@ priv fn hit_test_children(o: PipelineOwner, mut r: pulse_gestures.HitTestResult,
             if n.children.is_empty() { false } else { hit_with_paint_offset(o, mut r, n.children[0], position) }
         },
         // RenderProxyBox: the child shares the parent's origin; no offset is pushed.
-        .ConstrainedBox { .. } | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
+        .ClipRect | .Opacity { .. } | .Translate { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
             if n.children.is_empty() { false } else { hit_test_node(o, mut r, n.children[0], position) }
         },
     }
@@ -72,6 +72,10 @@ priv fn hit_test_self(o: PipelineOwner, id: pulse_foundation.NodeId, position: p
 priv fn hit_test_node(o: PipelineOwner, mut r: pulse_gestures.HitTestResult, id: pulse_foundation.NodeId, position: pulse_geometry.Offset) -> bool {
     let n = o.tree.nodes[ix(id)]
     match n.kind {
+        .Translate { transform_hits: false, .. } => hit_test_children(o, mut r, id, position),
+        .Translate { transform_hits: true, .. } => {
+            !n.children.is_empty() && hit_with_paint_offset(o, mut r, n.children[0], position)
+        },
         .View { .. } => {
             if !n.children.is_empty() {
                 let _hit = hit_test_node(o, mut r, n.children[0], position)

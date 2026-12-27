@@ -1,0 +1,352 @@
+namespace pulse_widgets
+
+test "expanded fills its share while flexible consumes only its desired width" {
+    let b = WidgetsBinding.new()
+    let children = Vec.new<WidgetNode>()
+    children.push(flexible(1, sized_box(.Some(20.0), .Some(10.0), text("a"))))
+    children.push(expanded(3, text("b")))
+    b.attach_root(row(.Max, .Start, .Center, move children))?
+    let _frame = b.pump_frame(dt())?
+    let first = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let rid = b.element(first).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.pipeline.global_rect(rid).width() == 20.0
+    let box_id = b.pipeline.parent(rid).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let row_id = b.pipeline.parent(box_id).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let second = b.pipeline.children(row_id)[1]
+    assert b.pipeline.global_rect(second).left == 20.0
+    assert b.pipeline.global_rect(second).width() == 600.0
+}
+
+test "implicit tween retargets from current value and snaps for zero duration" {
+    let t = ImplicitDouble.new(0.0)
+    t.retarget(1.0, 100)
+    assert t.advance(40) == 0.4
+    t.retarget(0.0, 100)
+    assert t.advance(50) == 0.2
+    t.retarget(1.0, 0)
+    assert t.value() == 1.0
+}
+
+test "overlay rejects duplicate ids and reveals covered entries on removal" {
+    let overlay = Overlay.new()
+    assert overlay.insert(1, false, text("back"))
+    assert overlay.insert(2, true, text("front"))
+    assert !overlay.insert(2, false, text("duplicate"))
+    assert widget_children(overlay.build()).len() == 1
+    assert overlay.remove(2)
+    assert !overlay.remove(2)
+    assert widget_children(widget_children(overlay.build())[0])[0].kind == text("back").kind
+}
+
+priv fn required_field(value: str) -> Option<str> {
+    if value.is_empty() { .Some("required") } else { .None }
+}
+
+test "form validates every field, saves edits and resets errors" {
+    let form = Form.new()
+    form.register("", required_field)
+    form.register("", required_field)
+    assert !form.validate()
+    assert form.error(1) == .Some("required")
+    assert form.change(0, "A")
+    assert form.change(1, "B")
+    assert form.validate()
+    assert form.save()[1] == "B"
+    form.reset()
+    assert form.error(1) == .None
+    assert !form.validate()
+}
+
+test "inherited data resolves nearest scope after updates" {
+    let b = WidgetsBinding.new()
+    b.attach_root(inherited_data(1, 5, inherited_data(1, 7, text("child"))))?
+    let id = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.inherited_value(id, 1) == .Some(7)
+    b.attach_root(inherited_data(1, 9, inherited_data(2, 7, text("child"))))?
+    assert b.inherited_value(id, 1) == .Some(9)
+    assert b.inherited_value(id, 3) == .None
+}
+
+priv fn text_alpha(dl: pulse_display_list.DisplayList) -> u8 {
+    for op in dl.ops {
+        if op is .DrawText { style, .. } { return style.color.alpha() }
+    }
+    0
+}
+
+// Ticker._tick sets `_startTime ??= timeStamp` (scheduler/ticker.dart L277), so a
+// fade retargeted outside a frame shows its begin value on the first frame.
+test "animated opacity starts at elapsed zero, reverses from its current value and disposes" {
+    let b = WidgetsBinding.new()
+    b.attach_root(animated_opacity(0.0, 32000, text("fade")))?
+    let hidden = b.pump_frame(dt())?
+    assert !has_text(hidden.display_list, "fade")
+    assert hidden.semantics_update.nodes.len() == 1
+    b.attach_root(animated_opacity(1.0, 32000, text("fade")))?
+    let start = b.pump_frame(dt())?
+    assert !has_text(start.display_list, "fade")
+    assert b.has_scheduled_frame()
+    let half = b.pump_frame(dt())?
+    assert text_alpha(half.display_list) == 128
+    assert b.has_scheduled_frame()
+    b.attach_root(animated_opacity(0.0, 32000, text("fade")))?
+    let restart = b.pump_frame(dt())?
+    assert text_alpha(restart.display_list) == 128
+    let quarter = b.pump_frame(dt())?
+    assert text_alpha(quarter.display_list) == 64
+    let end = b.pump_frame(dt())?
+    assert !has_text(end.display_list, "fade")
+    assert !b.has_scheduled_frame()
+    b.attach_root(animated_opacity(1.0, 32000, text("fade")))?
+    b.attach_root(text("done"))?
+    let last = b.pump_frame(dt())?
+    assert has_text(last.display_list, "done")
+    assert !b.has_scheduled_frame()
+}
+
+priv fn fade_build(state: i64) -> WidgetNode {
+    animated_opacity(if state == 0 { 0.0 } else { 1.0 }, 1000000, text("fade"))
+}
+
+priv fn flip(state: i64) -> i64 { 1 - state }
+
+// Mirrors implicit_animations_test.dart “AnimatedOpacity transition test”
+// (L409-420): setState rebuilds inside the frame, Ticker.start takes the
+// current frame timestamp, and opacity reads 0.0, 0.5 after 500 ms, 0.75 after 250 ms.
+test "animated opacity retargeted by setState inside a frame follows the Flutter transition test" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(77, StatefulWidgetSpec { initial_state: 0, build: fade_build })
+    b.attach_root(stateful_host(4, 77))?
+    assert !has_text(b.pump_frame(dt())?.display_list, "fade")
+    b.set_state(4, flip)?
+    let first = b.pump_frame(dt())?
+    assert !has_text(first.display_list, "fade")
+    assert b.has_scheduled_frame()
+    let half = b.pump_frame(pulse_foundation.Duration.from_milliseconds(500))?
+    assert text_alpha(half.display_list) == 128
+    let three_quarters = b.pump_frame(pulse_foundation.Duration.from_milliseconds(250))?
+    assert text_alpha(three_quarters.display_list) == 191
+}
+
+test "clip rect bounds translated stack paint and preserves sibling opacity" {
+    let b = WidgetsBinding.new()
+    let children = Vec.new<WidgetNode>()
+    children.push(clip_rect(transform_translate(pulse_geometry.Offset.new(800.0, 0.0), text("outside"))))
+    children.push(opacity(0.5, text("inside")))
+    b.attach_root(stack(move children))?
+    let frame = b.pump_frame(dt())?
+    assert !has_text(frame.display_list, "outside")
+    assert has_text(frame.display_list, "inside")
+    assert text_alpha(frame.display_list) == 128
+}
+
+priv fn inherited_label(value: i64) -> WidgetNode { text("value=$value") }
+
+test "inherited builder follows provider updates and falls back outside scope" {
+    let b = WidgetsBinding.new()
+    b.register_inherited_builder(42, inherited_label)
+    b.attach_root(inherited_data(3, 11, inherited_builder(3, 42, 0)))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=11")
+    b.attach_root(inherited_data(3, 12, inherited_builder(3, 42, 0)))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=12")
+    b.attach_root(inherited_builder(3, 42, 0))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=0")
+}
+
+priv fn field_label(index: u64, value: str, error: Option<str>) -> WidgetNode {
+    let message = error.clone().unwrap_or(value.clone())
+    text("$index $message")
+}
+
+test "form errors and saved values paint through overlay insertion and removal" {
+    let form = Form.new()
+    form.register("", required_field)
+    assert !form.change(2, "missing")
+    assert !form.validate()
+    let overlay = Overlay.new()
+    assert overlay.insert(8, false, form.build(field_label))
+    let b = WidgetsBinding.new()
+    b.attach_root(overlay.build())?
+    assert has_text(b.pump_frame(dt())?.display_list, "0 required")
+    assert overlay.insert(9, true, text("modal"))
+    b.attach_root(overlay.build())?
+    let modal = b.pump_frame(dt())?
+    assert !has_text(modal.display_list, "0 required")
+    assert has_text(modal.display_list, "modal")
+    assert overlay.remove(9)
+    b.attach_root(overlay.build())?
+    assert has_text(b.pump_frame(dt())?.display_list, "0 required")
+    assert form.change(0, "valid")
+    assert form.validate()
+    b.attach_root(form.build(field_label))?
+    assert has_text(b.pump_frame(dt())?.display_list, "0 valid")
+}
+
+test "keyed child keeps its render box across fit and position updates" {
+    let b = WidgetsBinding.new()
+    let child = with_key(sized_box(.Some(20.0), .Some(10.0), text("child")), key_str("stable"))
+    let first = Vec.new<WidgetNode>()
+    first.push(expanded(1, child.clone()))
+    b.attach_root(row(.Max, .Start, .Center, move first))?
+    let _initial = b.pump_frame(dt())?
+    let id = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let rid = b.element(id).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.pipeline.global_rect(rid).width() == 800.0
+    let next = Vec.new<WidgetNode>()
+    next.push(flexible(1, child.clone()))
+    b.attach_root(row(.Max, .Start, .Center, move next))?
+    let _loose = b.pump_frame(dt())?
+    assert b.pipeline.global_rect(rid).width() == 20.0
+    let before = Vec.new<WidgetNode>()
+    before.push(positioned(pulse_rendering.Position { right: .Some(4.0) }, child.clone()))
+    b.attach_root(stack(move before))?
+    let _right = b.pump_frame(dt())?
+    let label = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let box = b.element(label).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.pipeline.global_rect(box).left == 776.0
+    let after = Vec.new<WidgetNode>()
+    after.push(child)
+    b.attach_root(stack(move after))?
+    let _left = b.pump_frame(dt())?
+    assert b.pipeline.global_rect(box).left == 0.0
+}
+
+priv fn text_width(b: WidgetsBinding, label: str) -> f64 {
+    for id in b.elements.keys_view() {
+        if b.widgets.lookup(id) is .Some(w) {
+            if w.kind is .Text { data, .. } {
+                if data == label {
+                    let rid = b.element(id).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+                    return b.pipeline.global_rect(rid).width()
+                }
+            }
+        }
+    }
+    -1.0
+}
+
+// _RenderTheater uses BoxConstraints.tight(size) for non-positioned entries
+// (overlay.dart L1396, L1479); positioned entries resolve against the theater.
+test "overlay gives non-positioned entries the full theater size" {
+    let overlay = Overlay.new()
+    assert overlay.insert(1, false, sized_box(.None, .None, text("entry")))
+    assert overlay.insert(2, false, positioned(pulse_rendering.Position { left: .Some(10.0), right: .Some(30.0) }, text("bar")))
+    let b = WidgetsBinding.new()
+    b.attach_root(overlay.build())?
+    let _frame = b.pump_frame(dt())?
+    assert text_width(b, "entry") == 800.0
+    assert text_width(b, "bar") == 760.0
+}
+
+// positionedChildConstraints clamps explicit width/height with math.max(0.0, ...)
+// (rendering/stack.dart L267-270).
+test "negative explicit positioned extents lay out at zero" {
+    let b = WidgetsBinding.new()
+    let children = Vec.new<WidgetNode>()
+    children.push(positioned(pulse_rendering.Position { left: .Some(0.0), width: .Some(-5.0), height: .Some(-1.0) }, text("neg")))
+    children.push(text("ok"))
+    b.attach_root(stack(move children))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert text_width(b, "neg") == 0.0
+}
+
+priv fn misplaced_build(state: i64) -> WidgetNode {
+    if state == 0 { text("fine") } else { center(expanded(1, text("bad"))) }
+}
+
+priv fn parent_data_outcome(widget: WidgetNode) -> u64 {
+    try {
+        check_parent_data(widget)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => 9,
+    }
+}
+
+// ParentDataWidget errors instead of silently ignored parent data.
+test "parent data outside its matching parent is rejected" {
+    assert parent_data_outcome(center(positioned(pulse_rendering.Position { left: .Some(1.0) }, text("p")))) == 2
+    assert parent_data_outcome(stack(vec_of(expanded(1, text("e"))))) == 2
+    assert parent_data_outcome(row(.Max, .Start, .Center, vec_of(positioned(pulse_rendering.Position { top: .Some(1.0) }, text("p"))))) == 2
+    assert parent_data_outcome(expanded(1, text("root"))) == 2
+    assert parent_data_outcome(row(.Max, .Start, .Center, vec_of(flexible(1, text("ok"))))) == 0
+    assert parent_data_outcome(stack(vec_of(positioned(pulse_rendering.Position { top: .Some(1.0) }, text("ok"))))) == 0
+    let b = WidgetsBinding.new()
+    let rejected: u64 = try {
+        b.attach_root(center(flexible(1, text("bad"))))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => 9,
+    }
+    assert rejected == 2
+    assert b.root_element_id().is_none()
+    b.register_stateful_widget(78, StatefulWidgetSpec { initial_state: 0, build: misplaced_build })
+    b.attach_root(stateful_host(6, 78))?
+    assert has_text(b.pump_frame(dt())?.display_list, "fine")
+    b.set_state(6, flip)?
+    let built: u64 = try {
+        let _ = b.pump_frame(dt())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => 9,
+    }
+    assert built == 2
+}
+
+priv fn vec_of(move child: WidgetNode) -> Vec<WidgetNode> {
+    let out = Vec.new<WidgetNode>()
+    out.push(child)
+    out
+}
+
+test "identical inherited update retries after missing builder registration" {
+    let b = WidgetsBinding.new()
+    b.register_inherited_builder(42, inherited_label)
+    b.attach_root(inherited_data(3, 11, center(inherited_builder(3, 42, 0))))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=11")
+    let missing: bool = try {
+        b.attach_root(inherited_data(3, 22, center(inherited_builder(3, 43, 0))))?
+        false
+    } catch {
+        pulse_foundation.FoundationError.NotFound => true,
+        pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert missing
+    b.register_inherited_builder(43, inherited_label)
+    b.attach_root(inherited_data(3, 22, center(inherited_builder(3, 43, 0))))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "value=22")
+    assert !has_text(frame.display_list, "value=11")
+}
+
+test "zero expanded still requires a flex parent" {
+    assert parent_data_outcome(row(.Max, .Start, .Center, vec_of(expanded(0, text("ok"))))) == 0
+    assert parent_data_outcome(center(expanded(0, text("bad")))) == 2
+}
+
+test "empty positioned still requires a stack parent" {
+    assert parent_data_outcome(stack(vec_of(positioned(pulse_rendering.Position {}, text("ok"))))) == 0
+    assert parent_data_outcome(center(positioned(pulse_rendering.Position {}, text("bad")))) == 2
+}
+
+test "failed inherited refresh retries even after recording the new value" {
+    let b = WidgetsBinding.new()
+    b.register_inherited_builder(42, misplaced_build)
+    b.attach_root(inherited_data(3, 0, center(inherited_builder(3, 42, 0))))?
+    assert has_text(b.pump_frame(dt())?.display_list, "fine")
+    let invalid: bool = try {
+        b.attach_root(inherited_data(3, 1, center(inherited_builder(3, 42, 0))))?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert invalid
+    b.register_inherited_builder(42, inherited_label)
+    b.attach_root(inherited_data(3, 1, center(inherited_builder(3, 42, 0))))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=1")
+}

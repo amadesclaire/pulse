@@ -95,13 +95,34 @@ priv fn paint_paragraph(mut canvas: pulse_display_list.Canvas, size: pulse_geome
     }
 }
 
-priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: pulse_foundation.NodeId) {
+priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: pulse_foundation.NodeId, inherited: f64) {
     let n = o.tree.nodes[ix(id)]
+    let factor = inherited
+    let clip = false
     match n.kind {
-        .DecoratedBox { decoration } => paint_decoration(mut canvas, n.size, decoration),
+        .ClipRect => clip = true,
+        .Stack { clip: enabled, .. } => clip = enabled && n.overflow,
+        .Opacity { alpha, .. } => {
+            if alpha == 0 { return }
+            factor = inherited * alpha.to_f64() / 255.0
+        },
+        _ => {},
+    }
+    if clip {
+        canvas.save()
+        canvas.clip_rect(pulse_geometry.OFFSET_ZERO.and_size(n.size))
+    }
+    match n.kind {
+        .DecoratedBox { decoration } => {
+            let d = decoration
+            if d.color is .Some(c) { d.color = .Some(c.with_opacity(c.opacity() * factor)) }
+            if d.border_color is .Some(c) { d.border_color = .Some(c.with_opacity(c.opacity() * factor)) }
+            paint_decoration(mut canvas, n.size, d)
+        },
         .Paragraph { text, style, text_align, .. } => {
             if n.paragraph is .Some(pl) {
-                paint_paragraph(mut canvas, n.size, text, style, text_align, pl)
+                let faded = pulse_display_list.TextStyle { color: style.color.with_opacity(style.color.opacity() * factor), ..style }
+                paint_paragraph(mut canvas, n.size, text, faded, text_align, pl)
             }
         },
         _ => {},
@@ -110,9 +131,10 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
         let off = o.tree.nodes[ix(child)].parent_data.offset
         let _count = canvas.save()
         canvas.translate(off.dx, off.dy)
-        paint_node(o, mut canvas, child)
+        paint_node(o, mut canvas, child, factor)
         canvas.restore()
     }
+    if clip { canvas.restore() }
 }
 
 /// `PipelineOwner.flushPaint`: paints the attached tree in pre-order and returns the
@@ -120,7 +142,7 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
 pub fn PipelineOwner.flush_paint(mut o: PipelineOwner) -> pulse_display_list.DisplayList {
     let canvas = pulse_display_list.Canvas.new()
     if o.tree.root is .Some(r) {
-        paint_node(o, mut canvas, r)
+        paint_node(o, mut canvas, r, 1.0)
     }
     for n in mut o.tree.nodes {
         n.needs_paint = false
