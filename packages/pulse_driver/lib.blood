@@ -1,4 +1,20 @@
-// Pulse Driver automation protocol scaffold (T-039).
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+//
+// pulse_driver: Flutter Driver command/finder protocol and an in-process
+// driver extension that executes those commands against PulseEngine.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d):
+//   packages/flutter_driver/lib/src/common/message.dart
+//   packages/flutter_driver/lib/src/common/find.dart
+//   packages/flutter_driver/lib/src/driver/driver.dart
+//   packages/flutter_driver/lib/src/extension/extension.dart
+//
+// Pinned commit: 6655482ec06e547f90abf8ae7590466f4415978d.
+
+namespace pulse_driver
+
+/// Retained from the T-039 scaffold so existing smoke checks keep working.
 pub fn driver_scaffold_ready() -> bool {
     true
 }

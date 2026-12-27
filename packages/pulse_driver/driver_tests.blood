@@ -1,0 +1,294 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Behavioral tests for the Pulse Driver protocol (T-039).
+//
+// Serialize fixtures were captured from flutter_driver @
+// 6655482ec06e547f90abf8ae7590466f4415978d via /tmp/t039_ref (flutter test).
+// Upstream tests consulted:
+//   packages/flutter_driver/test/src/real_tests/find_test.dart
+//   packages/flutter_driver/test/src/real_tests/flutter_driver_test.dart
+//   packages/flutter_driver/lib/src/common/{message,find,health,gesture,text,geometry,wait}.dart
+
+namespace pulse_driver
+
+priv const PANEL_TAG: u64 = 7
+priv const PANEL_STATE: u64 = 1
+priv const PANEL_ACTION: u64 = 1
+
+priv fn increment(v: i64) -> i64 {
+    v + 1
+}
+
+priv fn panel(count: i64) -> pulse_widgets.WidgetNode {
+    pulse_widgets.with_key(
+        pulse_widgets.semantics_button(
+            "Increment",
+            "$count",
+            pulse_widgets.gesture_detector(
+                PANEL_ACTION,
+                pulse_widgets.sized_box(.Some(120.0), .Some(48.0), pulse_widgets.center(pulse_widgets.with_key(pulse_widgets.text("$count"), pulse_foundation.Key.ValueStr("count")))),
+            ),
+        ),
+        pulse_foundation.Key.ValueStr("button"),
+    )
+}
+
+priv fn root_centered(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.center(pulse_widgets.stateful_host(PANEL_STATE, PANEL_TAG))
+}
+
+priv fn mounted_session() -> DriverSession fails { DriverError, pulse_foundation.FoundationError } {
+    let s = DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    s.register_stateful_widget(PANEL_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: panel })
+    s.register_tap_handler(PANEL_ACTION, pulse_widgets.TapHandler { state_id: PANEL_STATE, on_tap: increment })
+    s.attach_app(root_centered)?
+    s.pump()?
+    s
+}
+
+priv fn params_eq(got: Map<str, str>, want_json: str) -> bool {
+    encode_params(got) == want_json
+}
+
+// -----------------------------------------------------------------------------
+// Serialize / deserialize (Flutter fixtures)
+// -----------------------------------------------------------------------------
+
+test "ByText serialize matches flutter fixture" {
+    assert params_eq(serialize_finder(find_text("Save")), "{\"finderType\":\"ByText\",\"text\":\"Save\"}")
+}
+
+test "ByValueKey String and int serialize matches flutter fixture" {
+    assert params_eq(serialize_finder(find_by_value_key_str("hello")), "{\"finderType\":\"ByValueKey\",\"keyValueString\":\"hello\",\"keyValueType\":\"String\"}")
+    assert params_eq(serialize_finder(find_by_value_key_int(42)), "{\"finderType\":\"ByValueKey\",\"keyValueString\":\"42\",\"keyValueType\":\"int\"}")
+}
+
+test "ByType BySemanticsLabel ByTooltip PageBack serialize matches flutter" {
+    assert params_eq(serialize_finder(find_by_type("Text")), "{\"finderType\":\"ByType\",\"type\":\"Text\"}")
+    assert params_eq(serialize_finder(find_by_semantics_label("Increment")), "{\"finderType\":\"BySemanticsLabel\",\"label\":\"Increment\"}")
+    assert params_eq(serialize_finder(find_by_tooltip("tip")), "{\"finderType\":\"ByTooltipMessage\",\"text\":\"tip\"}")
+    assert params_eq(serialize_finder(find_page_back()), "{\"finderType\":\"PageBack\"}")
+}
+
+test "Descendant and Ancestor serialize matches flutter fixture" {
+    let d = find_descendant(find_by_type("Column"), find_text("Save"), true, true)
+    assert params_eq(serialize_finder(d), "{\"finderType\":\"Descendant\",\"of\":\"{\\\"finderType\\\":\\\"ByType\\\",\\\"type\\\":\\\"Column\\\"}\",\"matching\":\"{\\\"finderType\\\":\\\"ByText\\\",\\\"text\\\":\\\"Save\\\"}\",\"matchRoot\":\"true\",\"firstMatchOnly\":\"true\"}")
+    let a = find_ancestor(find_by_type("Text"), find_by_value_key_str("hello"), true, true)
+    assert params_eq(serialize_finder(a), "{\"finderType\":\"Ancestor\",\"of\":\"{\\\"finderType\\\":\\\"ByType\\\",\\\"type\\\":\\\"Text\\\"}\",\"matching\":\"{\\\"finderType\\\":\\\"ByValueKey\\\",\\\"keyValueString\\\":\\\"hello\\\",\\\"keyValueType\\\":\\\"String\\\"}\",\"matchRoot\":\"true\",\"firstMatchOnly\":\"true\"}")
+}
+
+test "command serialize matches flutter fixtures" {
+    assert params_eq(serialize_command(Command.GetHealth { timeout_ms: .None }), "{\"command\":\"get_health\"}")
+    assert params_eq(serialize_command(Command.GetHealth { timeout_ms: .Some(1500) }), "{\"command\":\"get_health\",\"timeout\":\"1500\"}")
+    assert params_eq(serialize_command(Command.Tap { finder: find_text("Save"), timeout_ms: .None }), "{\"command\":\"tap\",\"finderType\":\"ByText\",\"text\":\"Save\"}")
+    assert params_eq(serialize_command(Command.WaitFor { finder: find_text("Ready"), timeout_ms: .None }), "{\"command\":\"waitFor\",\"finderType\":\"ByText\",\"text\":\"Ready\"}")
+    assert params_eq(serialize_command(Command.GetText { finder: find_text("Count"), timeout_ms: .None }), "{\"command\":\"get_text\",\"finderType\":\"ByText\",\"text\":\"Count\"}")
+    assert params_eq(serialize_command(Command.GetOffset { finder: find_text("Save"), offset_type: .Center, timeout_ms: .None }), "{\"command\":\"get_offset\",\"finderType\":\"ByText\",\"text\":\"Save\",\"offsetType\":\"center\"}")
+    assert params_eq(serialize_command(Command.EnterText { text: "hello", timeout_ms: .None }), "{\"command\":\"enter_text\",\"text\":\"hello\"}")
+    assert params_eq(serialize_command(Command.WaitForCondition { condition: .NoPendingFrame, timeout_ms: .None }), "{\"command\":\"waitForCondition\",\"conditionName\":\"NoPendingFrameCondition\"}")
+}
+
+test "Scroll serialize matches flutter fixture including dx dy duration frequency" {
+    let c = Command.Scroll {
+        finder: find_by_value_key_str("list"),
+        dx: 0.0,
+        dy: -300.0,
+        duration_us: 300000,
+        frequency: 60,
+        timeout_ms: .None,
+    }
+    assert params_eq(serialize_command(c), "{\"command\":\"scroll\",\"finderType\":\"ByValueKey\",\"keyValueString\":\"list\",\"keyValueType\":\"String\",\"dx\":\"0.0\",\"dy\":\"-300.0\",\"duration\":\"300000\",\"frequency\":\"60\"}")
+}
+
+test "finder deserialize roundtrip and missing fields fail" {
+    let f = deserialize_finder(decode_params("{\"finderType\":\"ByText\",\"text\":\"Save\"}")?)?
+    assert f is .ByText { text: "Save" }
+    let missing = try {
+        deserialize_finder(decode_params("{\"finderType\":\"ByText\"}")?)?
+        false
+    } catch {
+        DriverError.Message { message } => message.contains("text"),
+        _ => ?,
+    }
+    assert missing
+    let unsupported = try {
+        deserialize_finder(decode_params("{\"finderType\":\"ByMagic\"}")?)?
+        false
+    } catch {
+        DriverError.Message { message } => message.contains("ByMagic"),
+        _ => ?,
+    }
+    assert unsupported
+}
+
+test "command deserialize reads timeout milliseconds like flutter" {
+    let c = deserialize_command(decode_params("{\"command\":\"get_health\",\"timeout\":\"1500\"}")?)?
+    assert c is .GetHealth { timeout_ms: .Some(1500) }
+    let tap = deserialize_command(decode_params("{\"command\":\"tap\",\"finderType\":\"ByText\",\"text\":\"Save\"}")?)?
+    match tap {
+        .Tap { finder, timeout_ms } => {
+            assert timeout_ms is .None
+            assert finder is .ByText { text: "Save" }
+        },
+        _ => assert false,
+    }
+}
+
+test "GetHealth does not require a root widget" {
+    assert !command_requires_root(Command.GetHealth { timeout_ms: .None })
+    assert command_requires_root(Command.Tap { finder: find_text("Save"), timeout_ms: .None })
+}
+
+test "Health and GetTextResult JSON matches flutter fixtures" {
+    assert health_to_json(.Ok) == "{\"status\":\"ok\"}"
+    assert health_to_json(.Bad) == "{\"status\":\"bad\"}"
+    assert get_text_result_json("Count 1") == "{\"text\":\"Count 1\"}"
+    assert get_offset_result_json(12.5, 40.0) == "{\"dx\":12.5,\"dy\":40.0}"
+}
+
+// -----------------------------------------------------------------------------
+// In-process driver against a live PulseEngine counter
+// -----------------------------------------------------------------------------
+
+test "checkHealth is ok once the driver extension is enabled" {
+    let s = DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    // Flutter GetHealth.requiresRootWidgetAttached is false.
+    let health = s.check_health()
+    assert health is .Ok
+}
+
+test "tap get_text waitFor drive a counter through the engine" {
+    let s = mounted_session()?
+    s.wait_for(find_text("0"), 8)?
+    assert s.get_text(find_by_value_key_str("count"))? == "0"
+    s.tap(find_by_semantics_label("Increment"))?
+    s.wait_for(find_text("1"), 8)?
+    assert s.get_text(find_by_value_key_str("count"))? == "1"
+    assert s.engine_state(PANEL_STATE) == .Some(1)
+}
+
+test "get_offset center of the centered 120x48 button is the viewport center" {
+    let s = mounted_session()?
+    let c = s.get_offset(find_by_value_key_str("button"), .Center)?
+    assert c.dx == 400.0
+    assert c.dy == 300.0
+    let tl = s.get_offset(find_by_value_key_str("button"), .TopLeft)?
+    assert tl.dx == 340.0
+    assert tl.dy == 276.0
+}
+
+test "waitForAbsent succeeds after the matching text is gone" {
+    let s = mounted_session()?
+    s.tap(find_text("0"))?
+    s.wait_for_absent(find_text("0"), 8)?
+    s.wait_for(find_text("1"), 8)?
+}
+
+test "tap of a missing finder fails and does not change state" {
+    let s = mounted_session()?
+    let failed = try {
+        s.tap(find_text("missing"))?
+        false
+    } catch {
+        DriverError.NotFound { message } => message.contains("missing"),
+        _ => ?,
+    }
+    assert failed
+    assert s.engine_state(PANEL_STATE) == .Some(0)
+}
+
+test "commands that require a root widget fail before attach" {
+    let s = DriverSession.new(pulse_geometry.Size.new(400.0, 300.0), 1.0)
+    let failed = try {
+        s.tap(find_text("0"))?
+        false
+    } catch {
+        DriverError.InvalidState { message } => message.contains("runApp") || message.contains("root"),
+        _ => ?,
+    }
+    assert failed
+}
+
+test "driver extension envelope reports isError and response like flutter" {
+    let s = mounted_session()?
+    let ok = s.handle_params(serialize_command(Command.GetText { finder: find_by_value_key_str("count"), timeout_ms: .None }))
+    assert !ok.is_error
+    assert ok.response_json.contains("\"text\":\"0\"")
+    let bad = s.handle_params(decode_params("{\"command\":\"tap\",\"finderType\":\"ByText\",\"text\":\"nope\"}")?)
+    assert bad.is_error
+    assert bad.response_json.contains("nope")
+}
+
+test "ByType finds Text widgets and Descendant scopes the match" {
+    let s = mounted_session()?
+    s.wait_for(find_by_type("Text"), 4)?
+    assert s.get_text(find_descendant(find_by_value_key_str("button"), find_by_type("Text"), false, true))? == "0"
+}
+
+test "driver_scaffold_ready remains true" {
+    assert driver_scaffold_ready()
+}
+
+test "zero sized text exists but cannot be tapped" {
+    let s = DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    s.mount_widget(pulse_widgets.center(pulse_widgets.sized_box(.Some(0.0), .Some(0.0), pulse_widgets.text("hidden"))))?
+    s.pump()?
+    s.wait_for(find_text("hidden"), 1)?
+    let cmd = Command.WaitForTappable { finder: find_text("hidden"), timeout_ms: .Some(16) }
+    assert s.handle_params(serialize_command(cmd)).is_error
+}
+
+test "enter text without focused input fails" {
+    let s = mounted_session()?
+    assert s.handle_params(serialize_command(Command.EnterText { text: "hello", timeout_ms: .None })).is_error
+}
+
+priv fn edited(move text: str) -> pulse_widgets.WidgetNode {
+    pulse_widgets.center(pulse_widgets.text(text))
+}
+
+test "focused editor receives driver text" {
+    let s = mounted_session()?
+    s.focus_editor(edited)
+    s.enter_text("updated")?
+    assert s.get_text(find_by_type("Text"))? == "updated"
+}
+
+priv fn text_field(value: str) -> pulse_widgets.WidgetNode {
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "Search",
+        value: value.clone(),
+        hint: "",
+        is_button: false,
+        is_enabled: true,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: true,
+        container: true,
+        child: .Some(pulse_widgets.gesture_detector(10, pulse_widgets.text(value))),
+    })
+}
+
+test "enter_text delivers to a mounted text field without an app callback" {
+    let s = DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    s.mount_widget(pulse_widgets.center(text_field("initial")))?
+    s.pump()?
+    assert s.get_text(find_text("initial"))? == "initial"
+    s.enter_text("edited")?
+    assert s.get_text(find_text("edited"))? == "edited"
+    let missing = try {
+        s.get_text(find_text("initial"))?
+        false
+    } catch {
+        DriverError.NotFound { .. } => true,
+        _ => ?,
+    }
+    assert missing
+}
+
+test "scroll schedules duration times frequency moves" {
+    let s = mounted_session()?
+    let before = s.frames_pumped
+    s.scroll(find_text("0"), 0.0, -300.0, 300000, 60)?
+    assert s.frames_pumped == before + 19
+}

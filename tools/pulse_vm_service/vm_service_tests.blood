@@ -1,0 +1,161 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Behavioral tests for the Pulse VM service / inspector protocol (T-039).
+//
+// Upstream:
+//   Dart VM Service Protocol JSON-RPC 2.0 (getVM, getIsolate, getVersion, reloadSources)
+//   packages/flutter/lib/src/foundation/binding.dart ext.flutter.reassemble (L705)
+//   packages/flutter/lib/src/widgets/widget_inspector.dart ext.flutter.inspector.*
+//   packages/flutter_driver/lib/src/extension/extension.dart ext.flutter.driver
+//   packages/flutter_tools/lib/src/run_hot.dart HotRunner._reloadSources
+
+namespace pulse_vm_service
+
+priv const PANEL_TAG: u64 = 7
+priv const PANEL_STATE: u64 = 1
+priv const PANEL_ACTION: u64 = 1
+
+priv fn increment(v: i64) -> i64 {
+    v + 1
+}
+
+priv fn panel(count: i64) -> pulse_widgets.WidgetNode {
+    pulse_widgets.semantics_button(
+        "Increment",
+        "$count",
+        pulse_widgets.gesture_detector(
+            PANEL_ACTION,
+            pulse_widgets.sized_box(.Some(120.0), .Some(48.0), pulse_widgets.center(pulse_widgets.text("$count"))),
+        ),
+    )
+}
+
+priv fn root_centered(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.center(pulse_widgets.stateful_host(PANEL_STATE, PANEL_TAG))
+}
+
+priv fn live_service() -> VmService fails { pulse_driver.DriverError, pulse_foundation.FoundationError } {
+    let vm = VmService.new()
+    vm.session.register_stateful_widget(PANEL_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: panel })
+    vm.session.register_tap_handler(PANEL_ACTION, pulse_widgets.TapHandler { state_id: PANEL_STATE, on_tap: increment })
+    vm.session.attach_app(root_centered)?
+    vm.session.pump()?
+    vm
+}
+
+test "JSON-RPC request encode matches VM service envelope" {
+    let req = encode_rpc_request("1", "getVM", Map.new<str, str>())
+    assert req.contains("\"jsonrpc\":\"2.0\"")
+    assert req.contains("\"method\":\"getVM\"")
+    assert req.contains("\"id\":\"1\"")
+}
+
+test "getVersion getVM and getIsolate succeed" {
+    let vm = VmService.new()
+    let ver = vm.handle_rpc(encode_rpc_request("1", "getVersion", Map.new<str, str>()))
+    assert !ver.is_error
+    assert ver.body.contains("\"type\":\"Version\"")
+    let info = vm.handle_rpc(encode_rpc_request("2", "getVM", Map.new<str, str>()))
+    assert !info.is_error
+    assert info.body.contains("\"type\":\"VM\"")
+    assert info.body.contains("isolates")
+    let iso = vm.handle_rpc(encode_rpc_request("3", "getIsolate", decode_params_iso()))
+    assert !iso.is_error
+    assert iso.body.contains("PulseIsolate") || iso.body.contains("isolate")
+}
+
+priv fn decode_params_iso() -> Map<str, str> {
+    let m = Map.new<str, str>()
+    m.insert("isolateId", "isolates/1")
+    m
+}
+
+test "unknown method returns JSON-RPC method-not-found" {
+    let vm = VmService.new()
+    let r = vm.handle_rpc(encode_rpc_request("9", "noSuchMethod", Map.new<str, str>()))
+    assert r.is_error
+    assert r.body.contains("-32601") || r.body.contains("method")
+}
+
+test "malformed JSON-RPC is a parse error" {
+    let vm = VmService.new()
+    let r = vm.handle_rpc("{not json")
+    assert r.is_error
+    assert r.body.contains("-32700") || r.body.contains("parse")
+}
+
+test "inspector isWidgetTreeReady is false before attach and true after" {
+    let vm = VmService.new()
+    let before = vm.call_extension("ext.flutter.inspector.isWidgetTreeReady", Map.new<str, str>())
+    assert !before.is_error
+    assert before.body.contains("false")
+    let live = live_service()?
+    let after = live.call_extension("ext.flutter.inspector.isWidgetTreeReady", Map.new<str, str>())
+    assert after.body.contains("true")
+}
+
+test "inspector getRootWidget describes the mounted tree" {
+    let vm = live_service()?
+    let args = Map.new<str, str>()
+    args.insert("objectGroup", "g1")
+    let root = vm.call_extension("ext.flutter.inspector.getRootWidget", args)
+    assert !root.is_error
+    assert root.body.contains("Center") || root.body.contains("description")
+    assert root.body.contains("children") || root.body.contains("Increment") || root.body.contains("Text")
+}
+
+test "ext.flutter.driver tap updates the counter" {
+    let vm = live_service()?
+    let params = pulse_driver.serialize_command(pulse_driver.Command.Tap {
+        finder: pulse_driver.find_by_semantics_label("Increment"),
+        timeout_ms: .None,
+    })
+    let tap = vm.call_extension("ext.flutter.driver", params)
+    assert !tap.is_error
+    assert vm.session.engine_state(PANEL_STATE) == .Some(1)
+}
+
+test "ext.flutter.reassemble keeps state and reports success" {
+    let vm = live_service()?
+    let params = pulse_driver.serialize_command(pulse_driver.Command.Tap {
+        finder: pulse_driver.find_by_semantics_label("Increment"),
+        timeout_ms: .None,
+    })
+    let _tap = vm.call_extension("ext.flutter.driver", params)
+    assert vm.session.engine_state(PANEL_STATE) == .Some(1)
+    let r = vm.call_extension("ext.flutter.reassemble", Map.new<str, str>())
+    assert !r.is_error
+    assert vm.session.engine_state(PANEL_STATE) == .Some(1)
+    assert vm.reassemble_count() == 1
+}
+
+test "reloadSources then reassemble is the hot-reload sequence" {
+    let vm = live_service()?
+    let reload = vm.handle_rpc(encode_rpc_request("4", "reloadSources", decode_params_iso()))
+    assert reload.is_error
+    assert reload.body.contains("resident launcher")
+    let seq = hot_reload_rpc_sequence("isolates/1")
+    assert seq.len() == 2
+    assert seq[0].contains("reloadSources")
+    assert seq[1].contains("ext.flutter.reassemble")
+}
+
+test "vm_service_scaffold_ready remains true" {
+    assert vm_service_scaffold_ready()
+}
+
+test "driver RPC preserves successful and failed extension envelopes" {
+    let vm = VmService.new()
+    let p = Map.new<str, str>()
+    p.insert("command", "get_health")
+    let ok = vm.handle_rpc(encode_rpc_request("a", "ext.flutter.driver", p))
+    assert ok.body.contains(r#""result":{"isError":false,"response":{"status":"ok"}"#)
+    let bad = vm.handle_rpc(encode_rpc_request("b", "ext.flutter.driver", Map.new<str, str>()))
+    assert !bad.is_error
+    assert bad.body.contains(r#""isError":true,"response":""#)
+}
+
+test "reload rejects missing isolate" {
+    let vm = live_service()?
+    assert vm.handle_rpc(hot_reload_rpc_sequence("absent")[0]).is_error
+}

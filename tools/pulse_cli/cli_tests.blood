@@ -51,16 +51,16 @@ test "parse_args: test forwards all args" {
 }
 
 test "parse_args: build forwards mode, output, entry" {
-    assert parse_args(["build"]) is .Build { release: false, out: .None, entry: .None }
-    assert parse_args(["build", "--release"]) is .Build { release: true, out: .None, entry: .None }
-    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
-    assert parse_args(["build", "app.main"]) is .Build { release: false, out: .None, entry: .Some("app.main") }
-    assert parse_args(["build", "--release", "-o", "out.bin", "app.main"]) is .Build { release: true, out: .Some("out.bin"), entry: .Some("app.main") }
+    assert parse_args(["build"]) is .Build { release: false, out: .None, entry: .None, target: .None }
+    assert parse_args(["build", "--release"]) is .Build { release: true, out: .None, entry: .None, target: .None }
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None, target: .None }
+    assert parse_args(["build", "app.main"]) is .Build { release: false, out: .None, entry: .Some("app.main"), target: .None }
+    assert parse_args(["build", "--release", "-o", "out.bin", "app.main"]) is .Build { release: true, out: .Some("out.bin"), entry: .Some("app.main"), target: .None }
 }
 
 test "parse_args: run forwards entry" {
-    assert parse_args(["run"]) is .Run { entry: .None }
-    assert parse_args(["run", "app.main"]) is .Run { entry: .Some("app.main") }
+    assert parse_args(["run"]) is .Run { entry: .None, hot: true }
+    assert parse_args(["run", "app.main"]) is .Run { entry: .Some("app.main"), hot: true }
 }
 
 test "parse_args: unknown command is an error" {
@@ -101,7 +101,7 @@ test "parse_args: unknown short flags are rejected" {
         _ => assert false
     }
     // Supported short flags still parse: -o takes a value for build.
-    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None, target: .None }
 }
 
 test "parse_args: missing create directory is an error" {
@@ -494,5 +494,127 @@ test "create_project writes a scaffold in a real temp directory" {
         assert lib.contains("namespace my_app")
         let t = std.sys.Fs.read_text(std.path.join(dir, "app_tests.blood"))?
         assert t.contains("starter smoke test")
+    }
+}
+
+// -----------------------------------------------------------------------------
+// T-039: hot reload, packaging, inspect
+// -----------------------------------------------------------------------------
+
+test "parse_args: run --hot and --no-hot" {
+    assert parse_args(["run", "--hot"]) is .Run { entry: .None, hot: true }
+    assert parse_args(["run", "--no-hot", "app.main"]) is .Run { entry: .Some("app.main"), hot: false }
+    assert parse_args(["run", "app.main", "--hot"]) is .Run { entry: .Some("app.main"), hot: true }
+}
+
+test "parse_args: reload attach inspect packaging targets" {
+    assert parse_args(["reload"]) is .Reload { entry: .None }
+    assert parse_args(["reload", "app.main"]) is .Reload { entry: .Some("app.main") }
+    assert parse_args(["attach"]) is .Attach
+    assert parse_args(["inspect"]) is .Inspect { rpc: .None }
+    assert parse_args(["inspect", "--rpc", "{\"jsonrpc\":\"2.0\",\"method\":\"getVM\",\"id\":\"1\"}"]) is .Inspect { rpc: .Some("{\"jsonrpc\":\"2.0\",\"method\":\"getVM\",\"id\":\"1\"}") }
+    assert parse_args(["build", "macos"]) is .Build { release: false, out: .None, entry: .None, target: .Some("macos") }
+    assert parse_args(["build", "--release", "apk"]) is .Build { release: true, out: .None, entry: .None, target: .Some("apk") }
+    assert parse_args(["build", "web", "-o", "dist"]) is .Build { release: false, out: .Some("dist"), entry: .None, target: .Some("web") }
+}
+
+test "parse_args: unknown packaging target is an error" {
+    let c = parse_args(["build", "fuchsia"])
+    match c {
+        .Error { message } => assert message.contains("fuchsia"),
+        _ => assert false,
+    }
+}
+
+test "help_text lists reload attach inspect" {
+    let h = help_text()
+    assert h.contains("reload")
+    assert h.contains("attach")
+    assert h.contains("inspect")
+    assert help_text_for("reload").contains("hot reload")
+    assert help_text_for("build").contains("macos")
+}
+
+test "hot_reload_argv stages a worker without overwriting the running image" {
+    assert hot_reload_argv(.None) == ["blood", "build", "-o", "build/pulse-next", "--dev"]
+    assert hot_reload_argv(.Some("app.main")) == ["blood", "build", "-o", "build/pulse-next", "app.main", "--dev"]
+}
+
+test "package_argv and artifact layout for macos apk web" {
+    assert package_build_argv("macos", true, .None, .Some("app.main")) == ["blood", "build", "--release", "-o", "build/macos/app", "app.main"]
+    assert artifact_dir("macos", .None) == "build/macos"
+    assert artifact_dir("apk", .Some("dist")) == "dist"
+    assert artifact_binary_name("macos") == "app"
+    assert artifact_binary_name("windows") == "app.exe"
+    assert artifact_binary_name("web") == "app.wasm"
+}
+
+test "hot_reload_messages are reloadSources then ext.flutter.reassemble" {
+    let seq = hot_reload_messages("isolates/1")
+    assert seq.len() == 2
+    assert seq[0].contains("reloadSources")
+    assert seq[1].contains("ext.flutter.reassemble")
+}
+
+fn workspace_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("workspace.blood")? {
+        return "."
+    }
+    if std.sys.Fs.exists("../../workspace.blood")? {
+        return "../.."
+    }
+    fail std.sys.io(.Invalid, "workspace.blood")
+}
+
+test "packaging writes real artifacts and resident reload replaces live code" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pulse_cli_pkg")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let entry = "pulse_cli.main"
+        let target = host_target_name(std.os.target())
+        let code = run_package(target, false, .Some(dir.clone()), .Some(entry.clone()))?
+        assert code == 0
+        let binary = std.path.join(dir, artifact_binary_name(target))
+        let info = std.sys.Fs.stat(binary)?
+        assert info.kind is .File
+        assert info.len > 0
+        let manifest = std.sys.Fs.read_text(std.path.join(dir, "pulse_package.json"))?
+        assert manifest.contains("\"binary\":")
+        let help = std.sys.command(binary)
+        std.sys.arg(mut help, "--help")
+        let out = std.sys.Process.run_status(help)?
+        assert exit_zero(out.status)
+        assert out.stdout.contains("Usage: pulse")
+
+        let apk = std.path.join(dir, "apk")
+        std.sys.Fs.make_dir_all(apk)?
+        assert run_package("apk", false, .Some(apk.clone()), .Some(entry.clone()))? != 0
+        assert !std.sys.Fs.exists(std.path.join(apk, "pulse_package.json"))?
+        assert !std.sys.Fs.exists(std.path.join(apk, "app.apk"))?
+
+        let web = std.path.join(dir, "web")
+        std.sys.Fs.make_dir_all(web)?
+        let web_code = run_package("web", false, .Some(web.clone()), .Some(entry.clone()))?
+        if web_code == 0 {
+            let wasm = std.sys.Fs.stat(std.path.join(web, "app.wasm"))?
+            assert wasm.kind is .File
+            assert wasm.len > 0
+            assert std.sys.Fs.exists(std.path.join(web, "pulse_package.json"))?
+        } else {
+            assert !std.sys.Fs.exists(std.path.join(web, "pulse_package.json"))?
+        }
+
+        let root = workspace_root()?
+        let cli = std.path.join(dir, "pulse")
+        assert run_command(build_argv(false, .Some(cli.clone()), .Some(entry)))? == 0
+        let script = std.path.join(root, "tools/pulse_cli/resident_test.sh")
+        let cmd = std.sys.command("sh")
+        std.sys.arg(mut cmd, script)
+        std.sys.arg(mut cmd, cli)
+        std.sys.in_dir(mut cmd, root)
+        cmd.stdout = std.sys.Stream.Inherit
+        cmd.stderr = std.sys.Stream.Inherit
+        assert exit_zero(std.sys.Process.run_status(cmd)?.status)
     }
 }

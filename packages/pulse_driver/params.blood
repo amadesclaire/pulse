@@ -1,0 +1,74 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Flutter Driver serializes commands and finders as Map<String, String>
+// (message.dart Command.serialize). Nested finders are JSON-encoded strings.
+
+namespace pulse_driver
+
+/// Driver protocol failure. Flutter throws DriverError / ArgumentError.
+@derive(Eq, Show)
+pub enum DriverError {
+    Message { message: str },
+    NotFound { message: str },
+    Timeout { message: str },
+    InvalidState { message: str },
+}
+
+pub fn driver_error(message: str) -> DriverError {
+    DriverError.Message { message: message.clone() }
+}
+
+/// Encode a string map with the same insertion order Flutter's jsonEncode uses
+/// for LinkedHashMap command payloads.
+pub fn encode_params(params: Map<str, str>) -> str {
+    std.json.encode(params)
+}
+
+/// Decode a Flutter Driver parameter map. Non-string JSON values are rejected.
+pub fn decode_params(text: str) -> Map<str, str> fails { DriverError } {
+    let parsed = try { std.json.decode<Map<str, str>>(text)? } catch {
+        std.json.Bad { .. } => fail DriverError.Message { message: "invalid driver JSON" },
+    }
+    parsed
+}
+
+pub fn param(params: Map<str, str>, key: str) -> str fails { DriverError } {
+    match params.lookup(key) {
+        .Some(v) => v.clone(),
+        .None => {
+            let m = "Must not be null: "
+            m.push(key)
+            fail DriverError.Message { message: m }
+        },
+    }
+}
+
+pub fn param_or(params: Map<str, str>, key: str, fallback: str) -> str {
+    match params.lookup(key) {
+        .Some(v) => v.clone(),
+        .None => fallback,
+    }
+}
+
+pub fn param_flag(params: Map<str, str>, key: str) -> bool {
+    param_or(params, key, "false") == "true"
+}
+
+pub fn parse_timeout_ms(params: Map<str, str>) -> Option<i64> fails { DriverError } {
+    match params.lookup("timeout") {
+        .None => .None,
+        .Some(raw) => {
+            let n = try { std.num.parse_i64(raw)? } catch {
+                _ => fail DriverError.Message { message: "invalid timeout" },
+            }
+            .Some(n)
+        },
+    }
+}
+
+pub fn insert_timeout(mut params: Map<str, str>, timeout_ms: Option<i64>) {
+    match timeout_ms {
+        .Some(ms) => params.insert("timeout", "${ms}"),
+        .None => {},
+    }
+}

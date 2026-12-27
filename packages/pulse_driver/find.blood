@@ -1,0 +1,172 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Upstream: packages/flutter_driver/lib/src/common/find.dart
+// SerializableFinder, ByText, ByValueKey, ByType, BySemanticsLabel,
+// ByTooltipMessage, PageBack, Descendant, Ancestor.
+
+namespace pulse_driver
+
+/// Flutter Driver `SerializableFinder`. Nested finders are stored already
+/// serialized so Descendant/Ancestor stay non-recursive Blood values.
+@derive(Eq, Show)
+pub enum Finder {
+    ByText { text: str },
+    ByValueKeyStr { value: str },
+    ByValueKeyInt { value: i64 },
+    ByType { type_name: str },
+    BySemanticsLabel { label: str },
+    ByTooltip { text: str },
+    PageBack,
+    Descendant { of_json: str, matching_json: str, match_root: bool, first_match_only: bool },
+    Ancestor { of_json: str, matching_json: str, match_root: bool, first_match_only: bool },
+}
+
+pub fn find_text(text: str) -> Finder {
+    Finder.ByText { text: text.clone() }
+}
+
+pub fn find_by_value_key_str(value: str) -> Finder {
+    Finder.ByValueKeyStr { value: value.clone() }
+}
+
+pub fn find_by_value_key_int(value: i64) -> Finder {
+    Finder.ByValueKeyInt { value }
+}
+
+pub fn find_by_type(type_name: str) -> Finder {
+    Finder.ByType { type_name: type_name.clone() }
+}
+
+pub fn find_by_semantics_label(label: str) -> Finder {
+    Finder.BySemanticsLabel { label: label.clone() }
+}
+
+pub fn find_by_tooltip(text: str) -> Finder {
+    Finder.ByTooltip { text: text.clone() }
+}
+
+pub fn find_page_back() -> Finder {
+    Finder.PageBack
+}
+
+pub fn find_descendant(of: Finder, matching: Finder, match_root: bool, first_match_only: bool) -> Finder {
+    Finder.Descendant {
+        of_json: encode_params(serialize_finder(of)),
+        matching_json: encode_params(serialize_finder(matching)),
+        match_root,
+        first_match_only,
+    }
+}
+
+pub fn find_ancestor(of: Finder, matching: Finder, match_root: bool, first_match_only: bool) -> Finder {
+    Finder.Ancestor {
+        of_json: encode_params(serialize_finder(of)),
+        matching_json: encode_params(serialize_finder(matching)),
+        match_root,
+        first_match_only,
+    }
+}
+
+pub fn finder_type_name(f: Finder) -> str {
+    match f {
+        .ByText { .. } => "ByText",
+        .ByValueKeyStr { .. } => "ByValueKey",
+        .ByValueKeyInt { .. } => "ByValueKey",
+        .ByType { .. } => "ByType",
+        .BySemanticsLabel { .. } => "BySemanticsLabel",
+        .ByTooltip { .. } => "ByTooltipMessage",
+        .PageBack => "PageBack",
+        .Descendant { .. } => "Descendant",
+        .Ancestor { .. } => "Ancestor",
+    }
+}
+
+/// `SerializableFinder.serialize`.
+pub fn serialize_finder(f: Finder) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    m.insert("finderType", finder_type_name(f))
+    match f {
+        .ByText { text } => m.insert("text", text.clone()),
+        .ByValueKeyStr { value } => {
+            m.insert("keyValueString", value.clone())
+            m.insert("keyValueType", "String")
+        },
+        .ByValueKeyInt { value } => {
+            m.insert("keyValueString", "${value}")
+            m.insert("keyValueType", "int")
+        },
+        .ByType { type_name } => m.insert("type", type_name.clone()),
+        .BySemanticsLabel { label } => m.insert("label", label.clone()),
+        .ByTooltip { text } => m.insert("text", text.clone()),
+        .PageBack => {},
+        .Descendant { of_json, matching_json, match_root, first_match_only } => {
+            m.insert("of", of_json.clone())
+            m.insert("matching", matching_json.clone())
+            m.insert("matchRoot", bool_str(match_root))
+            m.insert("firstMatchOnly", bool_str(first_match_only))
+        },
+        .Ancestor { of_json, matching_json, match_root, first_match_only } => {
+            m.insert("of", of_json.clone())
+            m.insert("matching", matching_json.clone())
+            m.insert("matchRoot", bool_str(match_root))
+            m.insert("firstMatchOnly", bool_str(first_match_only))
+        },
+    }
+    m
+}
+
+fn bool_str(v: bool) -> str {
+    if v { "true" } else { "false" }
+}
+
+/// `DeserializeFinderFactory.deserializeFinder`.
+pub fn deserialize_finder(params: Map<str, str>) -> Finder fails { DriverError } {
+    let kind = param(params, "finderType")?
+    match kind {
+        "ByText" => Finder.ByText { text: param(params, "text")? },
+        "ByValueKey" => deserialize_value_key(params)?,
+        "ByType" => Finder.ByType { type_name: param(params, "type")? },
+        "BySemanticsLabel" => Finder.BySemanticsLabel { label: param(params, "label")? },
+        "ByTooltipMessage" => Finder.ByTooltip { text: param(params, "text")? },
+        "PageBack" => Finder.PageBack,
+        "Descendant" => Finder.Descendant {
+            of_json: param(params, "of")?,
+            matching_json: param(params, "matching")?,
+            match_root: param_flag(params, "matchRoot"),
+            first_match_only: param_flag(params, "firstMatchOnly"),
+        },
+        "Ancestor" => Finder.Ancestor {
+            of_json: param(params, "of")?,
+            matching_json: param(params, "matching")?,
+            match_root: param_flag(params, "matchRoot"),
+            first_match_only: param_flag(params, "firstMatchOnly"),
+        },
+        other => {
+            let m = "Unsupported search specification type "
+            m.push(other)
+            fail DriverError.Message { message: m }
+        },
+    }
+}
+
+fn deserialize_value_key(params: Map<str, str>) -> Finder fails { DriverError } {
+    let raw = param(params, "keyValueString")?
+    let ty = param(params, "keyValueType")?
+    if ty == "String" {
+        return Finder.ByValueKeyStr { value: raw }
+    }
+    if ty == "int" {
+        let n = try { std.num.parse_i64(raw)? } catch {
+            _ => fail DriverError.Message { message: "invalid int key" },
+        }
+        return Finder.ByValueKeyInt { value: n }
+    }
+    let m = "Unsupported key value type "
+    m.push(ty)
+    m.push(". Flutter Driver only supports String, int")
+    fail DriverError.Message { message: m }
+}
+
+pub fn nested_finder(json: str) -> Finder fails { DriverError } {
+    deserialize_finder(decode_params(json)?)?
+}

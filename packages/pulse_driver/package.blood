@@ -6,5 +6,9 @@ Package {
         Dep { name: "pulse_geometry" }
         Dep { name: "pulse_semantics" }
         Dep { name: "pulse_engine" }
+        Dep { name: "pulse_widgets" }
+        Dep { name: "pulse_rendering" }
+        Dep { name: "pulse_display_list" }
+        Dep { name: "pulse_gestures" }
     ]
 }

@@ -22,8 +22,11 @@ pub enum CliCommand {
     Create { dir: str, name: Option<str>, overwrite: bool },
     Analyze,
     Test { args: Vec<str> },
-    Build { release: bool, out: Option<str>, entry: Option<str> },
-    Run { entry: Option<str> },
+    Build { release: bool, out: Option<str>, entry: Option<str>, target: Option<str> },
+    Run { entry: Option<str>, hot: bool },
+    Reload { entry: Option<str> },
+    Attach,
+    Inspect { rpc: Option<str> },
     Error { message: str },
 }
 
@@ -50,6 +53,9 @@ pub fn parse_args(args: Vec<str>) -> CliCommand {
         "test" => CliCommand.Test { args: args.slice(1, args.len()) },
         "build" => parse_build(args),
         "run" => parse_run(args),
+        "reload" => parse_reload(args),
+        "attach" => fixed_arity(args, CliCommand.Attach),
+        "inspect" => parse_inspect(args),
         other => CliCommand.Error { message: unknown_command(other) },
     }
 }
@@ -117,6 +123,7 @@ fn parse_build(args: Vec<str>) -> CliCommand {
     let release = false
     let out: Option<str> = .None
     let entry: Option<str> = .None
+    let target: Option<str> = .None
     let i: u64 = 1
     while i < args.len() {
         let flag = args[i].clone()
@@ -131,6 +138,14 @@ fn parse_build(args: Vec<str>) -> CliCommand {
             i = i + 2
         } else if flag.starts_with("-") {
             return CliCommand.Error { message: unknown_flag(flag) }
+        } else if is_build_target(flag) {
+            if target.is_some() {
+                return CliCommand.Error { message: "unexpected extra argument '${flag}'" }
+            }
+            target = .Some(flag)
+            i = i + 1
+        } else if looks_like_target(flag) {
+            return CliCommand.Error { message: unknown_target_message(flag) }
         } else {
             if entry.is_some() {
                 return CliCommand.Error { message: "unexpected extra argument '${flag}'" }
@@ -139,24 +154,68 @@ fn parse_build(args: Vec<str>) -> CliCommand {
             i = i + 1
         }
     }
-    CliCommand.Build { release, out, entry }
+    CliCommand.Build { release, out, entry, target }
+}
+
+/// A bare word that is not an entry (`foo.main`) and is not a known target is
+/// treated as an unknown packaging target when it has no `.`.
+fn looks_like_target(name: str) -> bool {
+    !name.contains(".") && name != "pulse_cli.main"
 }
 
 fn parse_run(args: Vec<str>) -> CliCommand {
     let entry: Option<str> = .None
+    let hot = true
     let i: u64 = 1
     while i < args.len() {
         let flag = args[i].clone()
-        if flag.starts_with("-") {
+        if flag == "--hot" {
+            hot = true
+            i = i + 1
+        } else if flag == "--no-hot" {
+            hot = false
+            i = i + 1
+        } else if flag.starts_with("-") {
             return CliCommand.Error { message: unknown_flag(flag) }
+        } else {
+            if entry.is_some() {
+                return CliCommand.Error { message: "unexpected extra argument '${flag}'" }
+            }
+            entry = .Some(flag)
+            i = i + 1
         }
-        if entry.is_some() {
-            return CliCommand.Error { message: "unexpected extra argument '${flag}'" }
-        }
-        entry = .Some(flag)
-        i = i + 1
     }
-    CliCommand.Run { entry }
+    CliCommand.Run { entry, hot }
+}
+
+fn parse_reload(args: Vec<str>) -> CliCommand {
+    if args.len() > 2 {
+        return CliCommand.Error { message: unexpected_argument(args[2].clone()) }
+    }
+    if args.len() == 2 {
+        if args[1].starts_with("-") {
+            return CliCommand.Error { message: unknown_flag(args[1].clone()) }
+        }
+        CliCommand.Reload { entry: .Some(args[1].clone()) }
+    } else {
+        CliCommand.Reload { entry: .None }
+    }
+}
+
+fn parse_inspect(args: Vec<str>) -> CliCommand {
+    if args.len() == 1 {
+        return CliCommand.Inspect { rpc: .None }
+    }
+    if args.len() == 3 && args[1] == "--rpc" {
+        return CliCommand.Inspect { rpc: .Some(args[2].clone()) }
+    }
+    if args.len() == 2 && args[1] == "--rpc" {
+        return CliCommand.Error { message: "missing value for `--rpc`" }
+    }
+    if args[1].starts_with("-") {
+        return CliCommand.Error { message: unknown_flag(args[1].clone()) }
+    }
+    CliCommand.Error { message: unexpected_argument(args[1].clone()) }
 }
 
 fn unknown_command(name: str) -> str {
@@ -193,7 +252,10 @@ Commands:
   analyze    Run `blood check` and `blood lint`
   test       Run the test suite (forwards to `blood test`)
   build      Compile a binary (forwards to `blood build`)
-  run        Build and run an app (forwards to `blood run`)
+  run        Build and run an app (hot reload enabled by default)
+  reload     Hot reload a running Pulse app (replace worker + reassemble)
+  attach     Attach to a running app's VM service
+  inspect    Send a VM service / inspector JSON-RPC request
   version    Print the Pulse version and Blood toolchain
   help       Show this help, or help for a command
 
@@ -212,8 +274,11 @@ pub fn help_text_for(topic: str) -> str {
         "create" => "Usage: pulse create <dir> [--name <pkg>] [--overwrite]\n\nScaffolds a buildable Pulse Blood app: package.blood, lib.blood, and app_tests.blood. Refuses to overwrite existing files unless --overwrite is given.\n",
         "analyze" => "Usage: pulse analyze\n\nRuns `blood check` then `blood lint`.\n",
         "test" => "Usage: pulse test [args...]\n\nRuns `blood test`, forwarding all arguments (filters, tags, seeds, ...).\n",
-        "build" => "Usage: pulse build [--release] [-o <out>] [entry]\n\nRuns `blood build`, forwarding mode and output.\n",
-        "run" => "Usage: pulse run [entry]\n\nRuns `blood run`.\n",
+        "build" => "Usage: pulse build [--release] [-o <out>] [macos|linux|windows|web|apk|bundle|ios] [entry]\n\nHost desktop targets emit native executables. Web emits WASI when supported. With a target, -o names the output directory (default build/<target>). Mobile and cross-desktop packaging are unavailable.\n",
+        "run" => "Usage: pulse run [--hot|--no-hot] [entry]\n\nRuns the app. --hot (default) requires a VmService.serve app. Use --no-hot for ordinary programs.\n",
+        "reload" => "Usage: pulse reload [entry]\n\nPerforms a hot reload: reloadSources rebuilds the worker, then ext.flutter.reassemble runs.\n",
+        "attach" => "Usage: pulse attach\n\nQueries the running service at build/pulse.sock with getVM.\n",
+        "inspect" => "Usage: pulse inspect [--rpc <json-rpc>]\n\nSends a VM service JSON-RPC request (getVM, inspector, driver).\n",
         "version" => "Usage: pulse version\n\nPrints the Pulse version and Blood toolchain info.\n",
         "help" => "Usage: pulse help [command]\n\nPrints this help or command-specific help.\n",
         _ => help_text(),
@@ -279,7 +344,7 @@ fn write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 /// Dispatches a parsed command, returning the process exit code. Effectful:
 /// touches the file system (create), runs child processes, and writes output.
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     match parse_args(args) {
         .Version => {
             write_line(format_version(cli_version(), blood_toolchain_info()))?
@@ -315,8 +380,18 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.St
         }
         .Analyze => run_analyze()?,
         .Test { args: forwarded } => run_test(forwarded)?,
-        .Build { release, out, entry } => run_build(release, out, entry)?,
-        .Run { entry } => run_app(entry)?,
+        .Build { release, out, entry, target } => {
+            match target {
+                .Some(t) => run_package(t, release, out, entry)?,
+                .None => run_build(release, out, entry)?,
+            }
+        }
+        .Run { entry, hot } => {
+            if hot { run_hot(entry)? } else { run_app(entry)? }
+        }
+        .Reload { entry } => run_reload(entry)?,
+        .Attach => run_inspect(.Some(pulse_vm_service.encode_rpc_request("attach", "getVM", Map.new<str, str>())))?,
+        .Inspect { rpc } => run_inspect(rpc)?,
         .Error { message } => {
             std.sys.Stdio.eprintln("pulse: ${message}")
             std.sys.Stdio.eprintln("Run `pulse --help` for usage.")

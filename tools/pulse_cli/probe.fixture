@@ -1,0 +1,32 @@
+namespace probe
+
+priv fn probe_increment(n: i64) -> i64 { n + 1 }
+priv fn probe_panel(n: i64) -> pulse_widgets.WidgetNode {
+    pulse_widgets.gesture_detector(9, pulse_widgets.text("before $n"))
+}
+
+priv fn editor(move text: str) -> pulse_widgets.WidgetNode {
+    let controller = pulse_text_input.TextEditingController.new("")
+    controller.set_text(text)
+    let field = pulse_text_input.build_text_field_widget(controller, true, "Search", false, 10, pulse_display_list.TextStyle.new())
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.stateful_host(1, 7))
+    children.push(move field)
+    pulse_widgets.center(pulse_widgets.column(.Min, .Start, .Center, move children))
+}
+
+pub fn main() fails { std.sys.IoError, pulse_driver.DriverError, pulse_foundation.FoundationError } {
+    provide { std.sys.Host } {
+        let vm = pulse_vm_service.VmService.new()
+        let snap = pulse_vm_service.restored_snapshot()?
+        vm.session.register_stateful_widget(7, pulse_widgets.StatefulWidgetSpec {
+            initial_state: snap.states.lookup("1") ?? 0,
+            build: probe_panel,
+        })
+        vm.session.register_tap_handler(9, pulse_widgets.TapHandler { state_id: 1, on_tap: probe_increment })
+        let initial = if snap.editor.len() == 0 { "initial" } else { snap.editor.clone() }
+        vm.session.mount_widget(editor(initial))?
+        vm.session.pump()?
+        vm.serve()?
+    }
+}
