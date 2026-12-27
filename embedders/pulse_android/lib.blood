@@ -1,0 +1,11 @@
+namespace pulse_android
+
+/// Placeholder marker replaced by T-031 (Android JNI/SurfaceView embedder bridge + Kotlin/JNI host over pulse_embedder_abi).
+pub fn embedder_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_android baseline smoke" {
+    assert embedder_ready()
+}

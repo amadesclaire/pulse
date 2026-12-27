@@ -1,0 +1,11 @@
+namespace pulse_linux
+
+/// Placeholder marker replaced by T-029 (Linux desktop embedder bridge + X11/GTK3 C host over pulse_embedder_abi).
+pub fn embedder_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_linux baseline smoke" {
+    assert embedder_ready()
+}

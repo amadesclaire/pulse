@@ -1,0 +1,11 @@
+namespace pulse_windows
+
+/// Placeholder marker replaced by T-030 (Windows Win32 embedder bridge + Win32 C host over pulse_embedder_abi).
+pub fn embedder_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_windows baseline smoke" {
+    assert embedder_ready()
+}
