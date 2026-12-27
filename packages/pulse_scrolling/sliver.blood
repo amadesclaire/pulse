@@ -1,0 +1,82 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_scrolling
+
+@derive(Copy, Eq, Show)
+pub struct SliverConstraints {
+    pub scroll_offset: f64
+    pub overlap: f64
+    pub remaining_paint_extent: f64
+    pub cross_axis_extent: f64
+    pub viewport_main_axis_extent: f64
+    pub cache_origin: f64
+    pub remaining_cache_extent: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct SliverGeometry {
+    pub scroll_extent: f64
+    pub paint_extent: f64
+    pub max_paint_extent: f64
+    pub layout_extent: f64
+    pub cache_extent: f64
+    pub visible: bool
+}
+
+@derive(Eq, Show)
+pub struct VisibleRange {
+    pub first_index: u64
+    pub last_index_exclusive: u64
+    pub leading_garbage: u64
+    pub trailing_garbage: u64
+    pub geometry: SliverGeometry
+}
+
+// Avoid a spurious row when a fractional extent lands on an exact boundary.
+fn row_boundary(offset: f64, extent: f64) -> f64 {
+    let index = offset / extent
+    let nearest = std.f64.round(index)
+    if std.f64.abs(offset - nearest * extent) < 1e-10 { return nearest }
+    index
+}
+
+pub fn compute_visible_range(item_count: u64, item_extent: f64, constraints: SliverConstraints) -> VisibleRange {
+    assert item_extent > 0.0 && std.f64.is_finite(item_extent)
+    let c = constraints
+    let total = item_count.to_f64() * item_extent
+    let origin = c.scroll_offset + c.cache_origin
+    let start = std.f64.clamp(origin, 0.0, total)
+    let end = std.f64.clamp(origin + c.remaining_cache_extent, start, total)
+    let paint_start = std.f64.clamp(c.scroll_offset, 0.0, total)
+    let paint = std.f64.clamp(c.scroll_offset + c.remaining_paint_extent, paint_start, total) - paint_start
+    let first_index = if start == total { item_count } else { std.f64.floor(row_boundary(start, item_extent)).to_u64() }
+    let last_index_exclusive = if end == start { first_index } else if end == total { item_count } else {
+        std.f64.ceil(row_boundary(end, item_extent)).to_u64()
+    }
+    let geometry = SliverGeometry {
+        scroll_extent: total, paint_extent: paint, max_paint_extent: total,
+        layout_extent: paint, cache_extent: end - start, visible: paint > 0.0
+    }
+    VisibleRange {
+        first_index, last_index_exclusive, leading_garbage: first_index,
+        trailing_garbage: item_count - last_index_exclusive, geometry
+    }
+}
+
+pub fn build_list_view_widget(items_total: u64, item_extent: f64, scroll_offset: f64, viewport_height: f64, cache_extent: f64) -> pulse_widgets.WidgetNode {
+    assert cache_extent >= 0.0 && viewport_height >= 0.0
+    let range = compute_visible_range(items_total, item_extent, SliverConstraints {
+        scroll_offset, overlap: 0.0, remaining_paint_extent: viewport_height,
+        cross_axis_extent: 0.0, viewport_main_axis_extent: viewport_height,
+        cache_origin: -cache_extent, remaining_cache_extent: viewport_height + 2.0 * cache_extent
+    })
+    let rows = Vec.new<pulse_widgets.WidgetNode>()
+    for i in range.first_index..range.last_index_exclusive {
+        let row = pulse_widgets.sized_box(.None, .Some(item_extent), pulse_widgets.text("Item $i"))
+        rows.push(pulse_widgets.with_key(move row, .ValueInt(i.to_i64())))
+    }
+    let column = pulse_widgets.column(.Min, .Start, .Start, move rows)
+    // Pulse Padding forwards the signed top inset to the child's layout offset.
+    let y = range.first_index.to_f64() * item_extent - scroll_offset
+    pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(0.0, y, 0.0, 0.0), move column)
+}

@@ -1,0 +1,197 @@
+namespace pulse_scrolling
+
+priv fn ms(n: i64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(n)
+}
+
+test "clamp partial drag before reporting remainder" {
+    let p = ScrollPosition.new(5.0, ScrollPhysics.new(.Clamping), 100.0, 200.0)
+    let start = p.metrics
+    let events = p.apply_user_drag(12.0)
+    assert p.metrics.pixels == 0.0
+    assert events.len() == 3
+    assert events[0] == ScrollNotification.ScrollStart { metrics: start }
+    assert events[1] == ScrollNotification.ScrollUpdate { metrics: p.metrics, delta: -5.0 }
+    assert events[2] == ScrollNotification.Overscroll { metrics: p.metrics, overscroll: -7.0 }
+}
+
+test "bounce resistance depends on easing and viewport" {
+    let b = ScrollPhysics.new(.Bouncing)
+    let m = ScrollPosition.new(-50.0, b, 100.0, 200.0).metrics
+    assert m.extent_inside() == 50.0 && m.extent_before() == 0.0 && m.extent_after() == 250.0
+    assert !m.at_edge() && m.out_of_range()
+    assert b.apply_boundary_conditions(m, -80.0) == 0.0
+    assert std.f64.abs(b.apply_physics_to_user_offset(m, 10.0) - 1.3) < 0.000001
+    assert std.f64.abs(b.apply_physics_to_user_offset(m, -10.0) + 1.872) < 0.000001
+}
+
+test "ten thousand rows only build intersecting cache" {
+    let c = SliverConstraints { scroll_offset: 50005.0, overlap: 0.0, remaining_paint_extent: 100.0, cross_axis_extent: 200.0, viewport_main_axis_extent: 100.0, cache_origin: -20.0, remaining_cache_extent: 140.0 }
+    let r = compute_visible_range(10000, 10.0, c)
+    assert r.first_index == 4998 && r.last_index_exclusive == 5013
+    assert r.leading_garbage == 4998 && r.trailing_garbage == 4987
+    assert r.geometry.paint_extent == 100.0 && r.geometry.cache_extent == 140.0
+    let view = build_list_view_widget(10000, 10.0, 50005.0, 100.0, 20.0)
+    if view.kind is .Padding { padding, .. } {
+        assert padding.top == -25.0
+    } else { assert false }
+    let column = pulse_widgets.widget_children(view)
+    let rows = pulse_widgets.widget_children(column[0])
+    assert rows.len() == 15
+    assert rows[0].key == pulse_foundation.Key.ValueInt(4998)
+    assert rows[14].key == pulse_foundation.Key.ValueInt(5012)
+}
+
+priv fn pump(mut h: pulse_scheduler.TestScheduler, mut c: ScrollController, delta: i64) -> Vec<ScrollNotification> {
+    assert h.binding.has_scheduled_frame()
+    h.pump_frame(ms(delta))
+    let now = h.clock.now()
+    c.tick(mut h.binding, now)
+}
+
+test "never scrollable rejects gestures but accepts programmatic movement" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(0.0, ScrollPhysics.new(.NeverScrollable), 50.0, 200.0)
+    assert c.apply_user_drag(-25.0).is_empty()
+    assert !c.start_fling(mut h.binding, 800.0)
+    assert !h.binding.has_scheduled_frame()
+    assert c.jump_to(50.0).len() == 3
+    assert c.position.metrics.pixels == 50.0
+}
+
+test "driven curve uses elapsed frame time and stops scheduling" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(0.0, ScrollPhysics.new(.Clamping), 100.0, 200.0)
+    c.animate_to(mut h.binding, 100.0, ms(1000), pulse_animation.CURVE_EASE_IN)
+    assert c.is_scrolling()
+    assert pump(mut h, mut c, 50).len() == 1
+    assert c.position.metrics.pixels == 0.0
+    pump(mut h, mut c, 500)
+    assert std.f64.abs(c.position.metrics.pixels - 31.54) < 0.2
+    let events = pump(mut h, mut c, 500)
+    assert c.position.metrics.pixels == 100.0
+    assert events.len() == 2
+    assert events[1] == ScrollNotification.ScrollEnd { metrics: c.position.metrics }
+    assert !c.is_scrolling() && !h.binding.has_scheduled_frame()
+}
+
+test "clamped fling leaves minimum and decelerates" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(0.0, ScrollPhysics.new(.Clamping), 100.0, 1000.0)
+    assert !c.start_fling(mut h.binding, -500.0)
+    assert !c.start_fling(mut h.binding, 19.0)
+    assert c.start_fling(mut h.binding, 500.0)
+    pump(mut h, mut c, 0)
+    pump(mut h, mut c, 100)
+    let a = c.position.metrics.pixels
+    pump(mut h, mut c, 100)
+    let b = c.position.metrics.pixels
+    assert a > 0.0 && b > a && b - a < a
+    pump(mut h, mut c, 3000)
+    assert !c.is_scrolling() && !h.binding.has_scheduled_frame()
+}
+
+test "bounce drag releases into spring without duplicate start" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(0.0, ScrollPhysics.new(.Bouncing), 100.0, 200.0)
+    assert c.apply_user_drag(40.0).len() == 2
+    assert c.position.direction == .Forward && c.position.metrics.pixels == -40.0
+    assert c.start_fling(mut h.binding, 0.0)
+    assert pump(mut h, mut c, 0).is_empty()
+    pump(mut h, mut c, 100)
+    assert c.position.metrics.pixels > -40.0 && c.position.metrics.pixels < 0.0
+    pump(mut h, mut c, 2000)
+    assert c.position.metrics.pixels == 0.0 && !c.is_scrolling()
+}
+
+test "ballistic edge crossing transfers velocity to spring" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(190.0, ScrollPhysics.new(.Bouncing), 100.0, 200.0)
+    assert c.start_fling(mut h.binding, 500.0)
+    pump(mut h, mut c, 0)
+    pump(mut h, mut c, 100)
+    assert c.position.metrics.pixels > 200.0
+    pump(mut h, mut c, 2000)
+    assert c.position.metrics.pixels == 200.0 && !c.is_scrolling()
+}
+
+test "sliver handles empty partial and fractional boundaries" {
+    let c = SliverConstraints { scroll_offset: 0.3, overlap: 0.0, remaining_paint_extent: 0.2, cross_axis_extent: 200.0, viewport_main_axis_extent: 0.2, cache_origin: 0.0, remaining_cache_extent: 0.2 }
+    let r = compute_visible_range(6, 0.1, c)
+    assert r.first_index == 3 && r.last_index_exclusive == 5
+    let empty = compute_visible_range(0, 10.0, c)
+    assert !empty.geometry.visible && empty.last_index_exclusive == 0
+    c.scroll_offset = 29.875
+    let tail = compute_visible_range(3, 10.0, c)
+    assert tail.first_index == 2 && tail.last_index_exclusive == 3
+    assert tail.geometry.layout_extent == 0.125 && tail.geometry.max_paint_extent == 30.0
+    c.remaining_cache_extent = 0.0
+    let zero = compute_visible_range(3, 10.0, c)
+    assert zero.first_index == zero.last_index_exclusive
+    c.scroll_offset = 31.0
+    assert !compute_visible_range(3, 10.0, c).geometry.visible
+}
+
+test "trailing overscroll eases through the boundary" {
+    let b = ScrollPhysics.new(.Bouncing)
+    let m = ScrollPosition.new(250.0, b, 100.0, 200.0).metrics
+    assert std.f64.abs(b.apply_physics_to_user_offset(m, -10.0) + 1.3) < 0.000001
+    m.pixels = 202.0
+    assert std.f64.abs(b.apply_physics_to_user_offset(m, 10.0) - 8.702542998839295) < 0.000001
+    let clamp = ScrollPhysics.new(.Clamping)
+    assert clamp.apply_boundary_conditions(m, 201.0) == 0.0
+    assert clamp.apply_boundary_conditions(m, 205.0) == 3.0
+}
+
+test "drag release at maximum queues one end" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(190.0, ScrollPhysics.new(.Clamping), 100.0, 200.0)
+    let events = c.apply_user_drag(-30.0)
+    assert c.position.direction == .Reverse && c.position.metrics.at_edge()
+    assert events[2] == ScrollNotification.Overscroll { metrics: c.position.metrics, overscroll: 20.0 }
+    assert !c.start_fling(mut h.binding, 100.0)
+    let end = c.position.take_notifications()
+    assert end.len() == 1 && end[0] == ScrollNotification.ScrollEnd { metrics: c.position.metrics }
+    assert !c.is_scrolling() && c.position.take_notifications().is_empty()
+}
+
+test "jump cancels animation and stale frame cannot advance it" {
+    let h = pulse_scheduler.TestScheduler.new()
+    let c = ScrollController.new(0.0, ScrollPhysics.new(.Clamping), 100.0, 200.0)
+    c.animate_to(mut h.binding, 200.0, ms(1000), pulse_animation.CURVE_LINEAR)
+    pump(mut h, mut c, 0)
+    pump(mut h, mut c, 250)
+    assert c.position.metrics.pixels == 50.0
+    assert c.jump_to(80.0).len() == 4
+    assert pump(mut h, mut c, 750).is_empty()
+    assert !h.binding.has_scheduled_frame() && c.position.metrics.pixels == 80.0
+}
+
+test "exact cache edges exclude neighbors" {
+    let c = SliverConstraints { scroll_offset: 20.0, overlap: 0.0, remaining_paint_extent: 10.0, cross_axis_extent: 80.0, viewport_main_axis_extent: 10.0, cache_origin: -10.0, remaining_cache_extent: 30.0 }
+    let r = compute_visible_range(10, 10.0, c)
+    assert r.first_index == 1 && r.last_index_exclusive == 4
+    assert r.geometry.scroll_extent == 100.0 && r.geometry.visible
+}
+
+test "painted rows preserve fractional viewport translation" {
+    let binding = pulse_widgets.WidgetsBinding.new()
+    binding.viewport_size = pulse_geometry.Size.new(200.0, 100.0)
+    binding.attach_root(build_list_view_widget(10000, 30.0, 150005.5, 100.0, 30.0))?
+    let frame = binding.pump_frame(ms(16))?
+    let seen: u64 = 0
+    let stack = Vec.new<f64>()
+    let y = 0.0
+    for op in frame.display_list.ops {
+        if op is .Save { stack.push(y) }
+        if op is .Restore { y = stack.pop()? }
+        if op is .Translate { dy, .. } { y = y + dy }
+        if op is .DrawText { text, offset, .. } {
+            let index = 4999 + seen
+            assert text == "Item $index"
+            assert y + offset.dy == index.to_f64() * 30.0 - 150005.5
+            seen = seen + 1
+        }
+    }
+    assert seen == 6
+}
