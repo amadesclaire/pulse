@@ -2,8 +2,9 @@ namespace pulse_macos
 
 test "translated clipped fill restores state and changes pixels" {
     provide { Host } {
-        assert open(64, 64, false)
-        defer close()
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
         let c = pulse_display_list.Canvas.new()
         c.draw_color(pulse_display_list.COLOR_WHITE)
         c.save()
@@ -16,71 +17,74 @@ test "translated clipped fill restores state and changes pixels" {
         c.restore()
         c.draw_rrect(pulse_geometry.RRect.from_rect_xy(pulse_geometry.Rect.from_ltwh(48.0, 48.0, 12.0, 12.0), 3.0, 3.0), pulse_display_list.Paint.new())
         let list = c.build()
-        let hash = raster(list)?
-        assert pixel(8, 8) == 0xffffffff
-        assert pixel(24, 24) == 0x000000ff
-        assert pixel(54, 54) == 0x000000ff
-        assert pixel(41, 24) == 0xffffffff
-        assert raster(list)? == hash
+        let hash = raster(h, list)?
+        assert pixel(h, 8, 8) == 0xffffffff
+        assert pixel(h, 24, 24) == 0x000000ff
+        assert pixel(h, 54, 54) == 0x000000ff
+        assert pixel(h, 41, 24) == 0xffffffff
+        assert raster(h, list)? == hash
     }
 }
 
 test "AX snapshot updates existing elements once and removes stale children" {
     provide { Host } {
-        assert !open(0, 64, false)
-        assert open(64, 64, false)
-        defer close()
+        assert open(0, 64, false) == 0
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
         let owner = pulse_semantics.SemanticsOwner.new()
         let rect = pulse_geometry.Rect.from_ltwh(1.0, 2.0, 30.0, 20.0)
         let config = pulse_semantics.SemanticsConfiguration { label: "État", value: "idle" }
         let id = owner.create_node(rect, config.clone())
-        sync(owner.send_semantics_update())?
-        assert matches(id.raw, false, "État", "idle")?
-        assert !matches(id.raw, true, "État", "idle")?
-        assert frame_matches(id.raw, rect)
+        sync(h, owner.send_semantics_update())?
+        assert matches(h, id.raw, false, "État", "idle")?
+        assert !matches(h, id.raw, true, "État", "idle")?
+        assert frame_matches(h, id.raw, rect)
         let moved = pulse_geometry.Rect.from_ltwh(2.0, 2.0, 30.0, 20.0)
-        assert !frame_matches(id.raw, moved)
+        assert !frame_matches(h, id.raw, moved)
         config.value = "ready"
         owner.update_node(id, moved, move config)?
-        sync(owner.send_semantics_update())?
-        sync(owner.send_semantics_update())?
-        assert matches(id.raw, false, "État", "ready")?
-        assert frame_matches(id.raw, moved)
-        assert notes() == 1
+        sync(h, owner.send_semantics_update())?
+        sync(h, owner.send_semantics_update())?
+        assert matches(h, id.raw, false, "État", "ready")?
+        assert frame_matches(h, id.raw, moved)
+        assert notes(h) == 1
         owner.remove_node(id)
-        sync(owner.send_semantics_update())?
-        assert !matches(id.raw, false, "État", "ready")?
+        sync(h, owner.send_semantics_update())?
+        assert !matches(h, id.raw, false, "État", "ready")?
     }
 }
 
 test "CoreText shapes Unicode and replacing a list clears the surface" {
     provide { Host } {
-        assert open(140, 50, false)
-        defer close()
+        let h = open(140, 50, false)
+        assert h != 0
+        defer close(h)
         let style = pulse_display_list.TextStyle { font_size: 22.0 }
         let m = measure_text("Café", style)?
         assert m.height > 0.0 && m.width > measure_text("C", style)?.width
         let blank = pulse_display_list.Canvas.new().build()
-        let empty = raster(blank)?
+        let empty = raster(h, blank)?
         let canvas = pulse_display_list.Canvas.new()
         canvas.draw_text("Café", pulse_geometry.Offset.new(2.0, 2.0), style)
-        assert raster(canvas.build())? != empty
-        assert raster(blank)? == empty
+        assert raster(h, canvas.build())? != empty
+        assert raster(h, blank)? == empty
     }
 }
 
 test "flipped mouse drag crosses tap slop and cannot increment" {
     provide { Host } {
-        assert open(800, 600, false)
-        defer close()
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
         let app = pulse_widgets.CounterApp.new()
         app.attach()?
         let _first = app.pump_frame(pulse_foundation.Duration.from_microseconds(0))?
         let last = pulse_geometry.OFFSET_ZERO
-        send(400.0, 307.0, 1)
-        send(700.0, 550.0, 2)
-        send(700.0, 550.0, 3)
-        let events = dispatch(mut app.binding, mut last)
+        send(h, 400.0, 307.0, 1)
+        send(h, 700.0, 550.0, 2)
+        send(h, 700.0, 550.0, 3)
+        let events = dispatch(h, mut app.binding, mut last)
         assert last == pulse_geometry.Offset.new(700.0, 550.0)
         for event in events { assert event.kind != .Tap }
         assert app.count() == 0 && !app.has_scheduled_frame()
@@ -89,35 +93,37 @@ test "flipped mouse drag crosses tap slop and cannot increment" {
 
 test "stroke leaves interior transparent and preserves sRGB channel order" {
     provide { Host } {
-        assert open(32, 32, false)
-        defer close()
+        let h = open(32, 32, false)
+        assert h != 0
+        defer close(h)
         let c = pulse_display_list.Canvas.new()
         let ink = pulse_display_list.Color { value: 0xff123456 }
         c.draw_rect(pulse_geometry.Rect.from_ltwh(5.0, 5.0, 20.0, 20.0), pulse_display_list.Paint.stroke(ink, 4.0))
-        assert raster(c.build())? != 0
-        assert pixel(5, 12) == 0x123456ff
-        assert pixel(12, 12) == 0
-        assert pixel(1, 1) == 0
+        assert raster(h, c.build())? != 0
+        assert pixel(h, 5, 12) == 0x123456ff
+        assert pixel(h, 12, 12) == 0
+        assert pixel(h, 1, 1) == 0
     }
 }
 
 test "ring overflow cancels a pressed pointer and accepts the next tap" {
     provide { Host } {
-        assert open(800, 600, false)
-        defer close()
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
         let app = pulse_widgets.CounterApp.new()
         app.attach()?
         let _first = app.pump_frame(pulse_foundation.Duration.from_microseconds(0))?
         let last = pulse_geometry.OFFSET_ZERO
-        send(400.0, 307.0, 1)
-        let _down = dispatch(mut app.binding, mut last)
-        for _i in 0..257 { send(400.0, 307.0, 2) }
-        send(400.0, 307.0, 3)
-        for action in dispatch(mut app.binding, mut last) { assert action.kind != .Tap }
+        send(h, 400.0, 307.0, 1)
+        let _down = dispatch(h, mut app.binding, mut last)
+        for _i in 0..257 { send(h, 400.0, 307.0, 2) }
+        send(h, 400.0, 307.0, 3)
+        for action in dispatch(h, mut app.binding, mut last) { assert action.kind != .Tap }
         assert app.count() == 0 && !app.has_scheduled_frame()
-        send(400.0, 307.0, 1)
-        send(400.0, 307.0, 3)
-        let taps = dispatch(mut app.binding, mut last)
+        send(h, 400.0, 307.0, 1)
+        send(h, 400.0, 307.0, 3)
+        let taps = dispatch(h, mut app.binding, mut last)
         assert taps.len() == 3 && taps[2].kind == .Tap
         assert app.count() == 1 && app.has_scheduled_frame()
     }
@@ -146,5 +152,120 @@ test "single line constraints follow proportional CoreText advances at equal gly
             }
             assert found
         }
+    }
+}
+
+test "macOS keyCode maps to Flutter logical key and character" {
+    // Special keys come from keyCodeToLogicalKey.
+    assert key_code_to_logical_key(0x24, 0) == pulse_services.LOGICAL_KEY_ENTER
+    assert key_code_to_logical_key(0x30, 0) == pulse_services.LOGICAL_KEY_TAB
+    assert key_code_to_logical_key(0x33, 0) == pulse_services.LOGICAL_KEY_BACKSPACE
+    assert key_code_to_logical_key(0x35, 0) == pulse_services.LOGICAL_KEY_ESCAPE
+    assert key_code_to_logical_key(0x75, 0) == pulse_services.LOGICAL_KEY_DELETE
+    assert key_code_to_logical_key(0x7b, 0) == pulse_services.LOGICAL_KEY_ARROW_LEFT
+    assert key_code_to_logical_key(0x7e, 0) == pulse_services.LOGICAL_KEY_ARROW_UP
+    assert key_code_to_logical_key(0x38, 0) == pulse_services.LOGICAL_KEY_SHIFT_LEFT
+    assert key_code_to_logical_key(0x3a, 0) == pulse_services.LOGICAL_KEY_ALT_LEFT
+    assert key_code_to_logical_key(0x37, 0) == pulse_services.LOGICAL_KEY_META_LEFT
+    // Letters/digits/symbols derive from the layout character (lowercased).
+    assert key_code_to_logical_key(0x00, 0x61) == 0x61
+    assert key_code_to_logical_key(0x00, 0x41) == 0x61
+    assert key_code_to_logical_key(0x12, 0x31) == 0x31
+    assert key_code_to_logical_key(0x31, 0x20) == 0x20 // space
+    // Unknown/empty layout chars mint onto the macOS plane.
+    assert key_code_to_logical_key(0x20, 0) == 0x01400000020
+    // Character filtering.
+    assert key_character(0x61) == .Some("a")
+    assert key_character(0x41) == .Some("A")
+    assert key_character(0) == .None
+    assert key_character(0xf700) == .None
+}
+
+test "key queue round-trips and tracks pressed logical keys" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        let tracker = KeyTracker.new()
+        send_key(h, 0x00, .Down, 0x61, 0x61)
+        send_key(h, 0x00, .Up, 0, 0)
+        send_key(h, 0x24, .Down, 0, 0)
+        let keys = dispatch_key(h, mut tracker)
+        assert keys.len() == 3
+        assert keys[0].kind == .Down && keys[0].logical_key == 0x61 && keys[0].character == .Some("a")
+        assert keys[1].kind == .Up && keys[1].logical_key == 0x61 && keys[1].character == .None
+        assert keys[2].kind == .Down && keys[2].logical_key == pulse_services.LOGICAL_KEY_ENTER
+        assert KeyTracker.pressed_count(tracker) == 1
+        // A second poll with an empty queue yields nothing.
+        assert dispatch_key(h, mut tracker).is_empty()
+    }
+}
+
+test "IME composing and commit round-trip their text" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        send_ime_composing(h, "héllo")?
+        send_ime_commit(h, "héllo")?
+        let events = dispatch_ime(h)
+        assert events.len() == 2
+        assert events[0].kind == .Composing && events[0].text == "héllo"
+        assert events[1].kind == .Commit && events[1].text == "héllo"
+        assert dispatch_ime(h).is_empty()
+    }
+}
+
+test "scroll deltas round-trip in order and zero deltas are dropped" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        send_scroll(h, 0.0, 0.0)
+        send_scroll(h, 0.0, -12.0)
+        send_scroll(h, 4.0, 2.0)
+        let events = dispatch_scroll(h)
+        assert events.len() == 2
+        assert events[0].dx == 0.0 && events[0].dy == -12.0
+        assert events[1].dx == 4.0 && events[1].dy == 2.0
+        assert dispatch_scroll(h).is_empty()
+    }
+}
+
+test "resize updates the surface and rejects invalid sizes" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        assert surface_size(h) == pulse_geometry.Size.new(800.0, 600.0)
+        assert resize(h, 1024, 768)
+        assert surface_size(h) == pulse_geometry.Size.new(1024.0, 768.0)
+        assert !resize(h, 0, 100)
+        assert !resize(h, -5, 100)
+        assert surface_size(h) == pulse_geometry.Size.new(1024.0, 768.0)
+    }
+}
+
+test "multiple app handles own independent surfaces and AX state" {
+    provide { Host } {
+        let a = open(64, 64, false)
+        assert a != 0
+        defer close(a)
+        let b = open(32, 32, false)
+        assert b != 0
+        defer close(b)
+        assert surface_size(a) == pulse_geometry.Size.new(64.0, 64.0)
+        assert surface_size(b) == pulse_geometry.Size.new(32.0, 32.0)
+        // Independent AX trees.
+        let owner = pulse_semantics.SemanticsOwner.new()
+        let id = owner.create_node(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), pulse_semantics.SemanticsConfiguration { label: "only-a", value: "" })
+        sync(a, owner.send_semantics_update())?
+        assert matches(a, id.raw, false, "only-a", "")?
+        assert !matches(b, id.raw, false, "only-a", "")?
+        assert notes(a) == 0 && notes(b) == 0
+        // Resizing b leaves a untouched.
+        assert resize(b, 96, 96)
+        assert surface_size(a) == pulse_geometry.Size.new(64.0, 64.0)
+        assert surface_size(b) == pulse_geometry.Size.new(96.0, 96.0)
     }
 }

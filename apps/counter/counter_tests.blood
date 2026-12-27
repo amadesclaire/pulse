@@ -27,18 +27,19 @@ test "count label and just below Flutter button do not schedule frames" {
         let viewport = j.get("viewport")?
         let w = jnum(viewport, "width")?.to_i64().to_i32()
         let h = jnum(viewport, "height")?.to_i64().to_i32()
-        assert pulse_macos.open(w, h, false)
-        defer pulse_macos.close()
+        let handle = pulse_macos.open(w, h, false)
+        assert handle != 0
+        defer pulse_macos.close(handle)
         let b = attach()?
-        let initial = present(mut b, 0)?
+        let initial = present(handle, mut b, 0)?
         let last = pulse_geometry.OFFSET_ZERO
         let tap_x = jnum(j.get("taps")?.at(0)?.get("location")?, "dx")?
         for y in [count_rect.center().dy, button_rect.bottom + 1.0] {
-            pulse_macos.send(tap_x, y, 1)
-            pulse_macos.send(tap_x, y, 3)
-            assert pulse_macos.dispatch(mut b, mut last).is_empty()
+            pulse_macos.send(handle, tap_x, y, 1)
+            pulse_macos.send(handle, tap_x, y, 3)
+            assert pulse_macos.dispatch(handle, mut b, mut last).is_empty()
             assert !b.has_scheduled_frame()
-            assert pulse_macos.raster(b.last_display_list())? == initial
+            assert pulse_macos.raster(handle, b.last_display_list())? == initial
         }
     }
 }
@@ -53,10 +54,11 @@ test "default attach lays out the Flutter fixture counter tree" {
         let button_rect = fixture_rect(layout.get("incrementButton")?.get("rect")?)?
         let w = jnum(viewport, "width")?.to_i64().to_i32()
         let h = jnum(viewport, "height")?.to_i64().to_i32()
-        assert pulse_macos.open(w, h, false)
-        defer pulse_macos.close()
+        let handle = pulse_macos.open(w, h, false)
+        assert handle != 0
+        defer pulse_macos.close(handle)
         let b = attach()?
-        let _hash = present(mut b, 0)?
+        let _hash = present(handle, mut b, 0)?
         let count_label = jstr(initial, "countText")?
         let button_label = jstr(initial.get("semantics")?.at(1)?, "label")?
         let button_value = jstr(initial.get("semantics")?.at(1)?, "value")?
@@ -65,12 +67,12 @@ test "default attach lays out the Flutter fixture counter tree" {
         for n in b.last_semantics().nodes {
             if n.flags.is_button {
                 assert n.rect == button_rect
-                assert pulse_macos.frame_matches(n.id.raw, button_rect)
-                assert pulse_macos.matches(n.id.raw, true, button_label, button_value)?
+                assert pulse_macos.frame_matches(handle, n.id.raw, button_rect)
+                assert pulse_macos.matches(handle, n.id.raw, true, button_label, button_value)?
                 found_button = true
             } else if n.label == count_label {
                 assert n.rect == count_rect
-                assert pulse_macos.frame_matches(n.id.raw, count_rect)
+                assert pulse_macos.frame_matches(handle, n.id.raw, count_rect)
                 found_count = true
             }
         }
@@ -85,23 +87,23 @@ test "tap rebuilds the pulse_widgets counter tree through State.build" {
     provide { std.sys.Host, pulse_macos.Host } {
         let j = fixture()?
         let taps = j.get("taps")?
-        assert pulse_macos.open(800, 600, false)
-        defer pulse_macos.close()
+        let handle = pulse_macos.open(800, 600, false)
+        assert handle != 0
+        defer pulse_macos.close(handle)
         let b = attach()?
         let host = b.host_element_for_state(pulse_widgets.COUNTER_STATE_ID)
-        let first = present(mut b, 0)?
+        let first = present(handle, mut b, 0)?
         let last = pulse_geometry.OFFSET_ZERO
         let hash = first
         for i in 0..taps.len() {
             let tap = taps.at(i)?
             let loc = tap.get("location")?
-            pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
-            pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
-            let events = pulse_macos.dispatch(mut b, mut last)
+            pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
+            pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
+            let events = pulse_macos.dispatch(handle, mut b, mut last)
             assert events.len() == tap.get("gestureSequence")?.len() && events[2].kind == .Tap
             assert b.has_scheduled_frame()
-            // Flutter setState rebuilds on the next frame. Do not reattach the root.
-            let next = present(mut b, 16667)?
+            let next = present(handle, mut b, 16667)?
             assert b.host_element_for_state(pulse_widgets.COUNTER_STATE_ID) == host
             let after = jstr(tap, "countText")?
             assert texts(b.last_display_list()).contains(after)
@@ -123,11 +125,11 @@ test "tap rebuilds the pulse_widgets counter tree through State.build" {
         }
         let outside = j.get("adversarialTapOutside")?
         let loc = outside.get("location")?
-        pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
-        pulse_macos.send(jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
-        assert pulse_macos.dispatch(mut b, mut last).is_empty()
+        pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 1)
+        pulse_macos.send(handle, jnum(loc, "dx")?, jnum(loc, "dy")?, 3)
+        assert pulse_macos.dispatch(handle, mut b, mut last).is_empty()
         assert !b.has_scheduled_frame()
-        assert pulse_macos.raster(b.last_display_list())? == hash
+        assert pulse_macos.raster(handle, b.last_display_list())? == hash
         assert b.state(pulse_widgets.COUNTER_STATE_ID) == .Some(outside.get("countAfter")?.as_i64() ?? -1)
     }
 }
@@ -138,16 +140,18 @@ test "headless check and default window attach share one CounterApp frame" {
         let viewport = j.get("viewport")?
         let w = jnum(viewport, "width")?.to_i64().to_i32()
         let h = jnum(viewport, "height")?.to_i64().to_i32()
-        assert pulse_macos.open(w, h, false)
-        defer pulse_macos.close()
-        let headless = attach()?
-        let headless_hash = present(mut headless, 0)?
-        pulse_macos.close()
-        assert pulse_macos.open(w, h, false)
-        let window = attach()?
-        let window_hash = present(mut window, 0)?
+        let headless = pulse_macos.open(w, h, false)
+        assert headless != 0
+        let headless_b = attach()?
+        let headless_hash = present(headless, mut headless_b, 0)?
+        pulse_macos.close(headless)
+        let window = pulse_macos.open(w, h, false)
+        assert window != 0
+        defer pulse_macos.close(window)
+        let window_b = attach()?
+        let window_hash = present(window, mut window_b, 0)?
         assert headless_hash == window_hash
-        assert check_frame(window, j.get("initial")?.get("count")?.as_i64() ?? -1, window_hash, j)?
+        assert check_frame(window, window_b, j.get("initial")?.get("count")?.as_i64() ?? -1, window_hash, j)?
     }
 }
 
@@ -157,21 +161,22 @@ test "State.build keeps Increment through the transition to two digits" {
         let loc = j.get("taps")?.at(0)?.get("location")?
         let dx = jnum(loc, "dx")?
         let dy = jnum(loc, "dy")?
-        assert pulse_macos.open(800, 600, false)
-        defer pulse_macos.close()
+        let handle = pulse_macos.open(800, 600, false)
+        assert handle != 0
+        defer pulse_macos.close(handle)
         let b = attach()?
         let host = b.host_element_for_state(pulse_widgets.COUNTER_STATE_ID)
         let last = pulse_geometry.OFFSET_ZERO
         for count in 0..11 {
-            let hash = present(mut b, 16667)?
-            assert check_frame(b, count.to_i64(), hash, j)?
+            let hash = present(handle, mut b, 16667)?
+            assert check_frame(handle, b, count.to_i64(), hash, j)?
             assert b.host_element_for_state(pulse_widgets.COUNTER_STATE_ID) == host
             assert texts(b.last_display_list()).contains("$count")
             assert texts(b.last_display_list()).contains("Increment")
             if count < 10 {
-                pulse_macos.send(dx, dy, 1)
-                pulse_macos.send(dx, dy, 3)
-                let taps = pulse_macos.dispatch(mut b, mut last)
+                pulse_macos.send(handle, dx, dy, 1)
+                pulse_macos.send(handle, dx, dy, 3)
+                let taps = pulse_macos.dispatch(handle, mut b, mut last)
                 assert taps.len() == 3 && taps[2].kind == .Tap
                 assert b.has_scheduled_frame()
             }
