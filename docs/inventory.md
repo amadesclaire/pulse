@@ -33,7 +33,7 @@
 | `flutter_driver` | 42 / 13 | `packages/pulse_driver` | T-039 | verified (`SerializableFinder`, `DriverCommand`/`DriverResponse`, `DriverSession` automation: tap, scroll, enter_text, get_text, get_semantics, wait_for, reassemble, health) | [T-039.md](evidence/T-039.md) |
 | `integration_test` | 12 / 7 | `apps/gallery`, `packages/pulse_integration_test` | T-028 | implemented (end-to-end multi-package gallery walkthrough across Material, Cupertino, Scrolling, Text Input/IME, Navigation, Localizations, Hot Reload, and `GoldenDiff`) | [T-028.md](evidence/T-028.md) |
 | `flutter_goldens` | 2 / 2 | `packages/pulse_rasterizer`, `apps/gallery` | T-018, T-028 | implemented (`GoldenDiff` RGBA8888 surface comparison & PPM export verified across gallery screens) | [T-018.md](evidence/T-018.md), [T-028.md](evidence/T-028.md) |
-| `flutter_web_plugins` | 8 / 5 | `packages/pulse_web_plugins`, `embedders/pulse_web` | T-045 | scaffolded | — |
+| `flutter_web_plugins` | 8 / 5 | `packages/pulse_web_plugins`, `embedders/pulse_web` | T-045 | verified (`HashUrlStrategy`, `PathUrlStrategy`, `PlatformLocation`/`InMemoryPlatformLocation`, `WebPluginRegistry` + `flutter/navigation` channel wiring + Node.js `host_verify.js` Canvas2D/DOM ARIA verification) | [T-045.md](evidence/T-045.md) |
 | `fuchsia_remote_debug_protocol` | 7 / 4 | `tools/pulse_vm_service` | T-039 | verified (JSON-RPC 2.0 service dispatcher: `ext.flutter.reassemble`, `ext.flutter.inspector.getRootWidgetSummaryTree`, `ext.flutter.inspector.getSemanticsTree`, `ext.flutter.driver`, `getVM`, frame stats) | [T-039.md](evidence/T-039.md) |
 
 ## 3. Engine & `dart:ui` (`engine/src/flutter/*`)
