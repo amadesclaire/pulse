@@ -56,6 +56,15 @@ pub struct ScrollDelta {
     pub dy: f64
 }
 
+/// Host poll result: `kind < 0` means the scroll queue is empty. A real
+/// `(0, 0)` delta is a valid event (`kind == 0`), matching `poll_key`.
+@repr(C) @derive(Copy)
+priv struct HostScroll {
+    dx: f64
+    dy: f64
+    kind: i32
+}
+
 /// Key event kind, mirroring the host KEY_DOWN / KEY_REPEAT / KEY_UP values.
 @derive(Copy, Eq, Show)
 pub enum KeyKind {
@@ -110,12 +119,20 @@ pub extern service Host {
     fn send_key(handle: i32, code: i32, kind: i32, ignoring: u32, character: u32) = "pulse_embedder_send_key"
     fn poll_key(handle: i32) -> Key = "pulse_embedder_poll_key"
     fn send_scroll(handle: i32, dx: f64, dy: f64) = "pulse_embedder_send_scroll"
-    fn poll_scroll(handle: i32) -> ScrollDelta = "pulse_embedder_poll_scroll"
+    fn poll_scroll(handle: i32) -> HostScroll = "pulse_embedder_poll_scroll"
     fn send_ime(handle: i32, kind: i32, text: std.ffi.CStr) = "pulse_embedder_send_ime"
+    fn ime_text_len(handle: i32) -> i32 = "pulse_embedder_ime_text_len"
     fn poll_ime(handle: i32, mut out: [u8]) -> i32 = "pulse_embedder_poll_ime"
     fn resize(handle: i32, w: i32, h: i32) -> i32 = "pulse_embedder_resize"
     fn surface_width(handle: i32) -> i32 = "pulse_embedder_surface_width"
     fn surface_height(handle: i32) -> i32 = "pulse_embedder_surface_height"
+    fn live_key(handle: i32, code: i32, kind: i32, chars: std.ffi.CStr, ignoring: std.ffi.CStr, modifiers: u64) = "pulse_embedder_live_key"
+    fn live_flags(handle: i32, code: i32, modifiers: u64) = "pulse_embedder_live_flags"
+    fn live_scroll(handle: i32, dx: f64, dy: f64) = "pulse_embedder_live_scroll"
+    fn ime_insert(handle: i32, text: std.ffi.CStr) = "pulse_embedder_ime_insert"
+    fn ime_mark(handle: i32, text: std.ffi.CStr) = "pulse_embedder_ime_mark"
+    fn ime_unmark(handle: i32) = "pulse_embedder_ime_unmark"
+    fn ime_has_marked(handle: i32) -> i32 = "pulse_embedder_ime_has_marked"
 }
 
 fn bit(b: bool) -> i32 { if b { 1 } else { 0 } }
@@ -315,8 +332,8 @@ pub fn send_scroll(handle: i32, dx: f64, dy: f64) needs { Host } {
 /// Dequeue one scroll delta, or `.None` when the queue is empty.
 pub fn poll_scroll(handle: i32) -> Option<ScrollDelta> needs { Host } {
     let s = Host.poll_scroll(handle)
-    if s.dx == 0.0 && s.dy == 0.0 { return .None }
-    .Some(s)
+    if s.kind < 0 { return .None }
+    .Some(ScrollDelta { dx: s.dx, dy: s.dy })
 }
 
 /// Drain the scroll queue.
@@ -355,9 +372,13 @@ fn cstr_from_bytes(bytes: [u8]) -> str {
 }
 
 /// Dequeue one IME event, or `.None` when the queue is empty.
+/// The native side reports the UTF-8 length first so the buffer has no
+/// fixed cap; a too-small buffer leaves the event queued (`kind == -2`).
 pub fn poll_ime(handle: i32) -> Option<ImeEvent> needs { Host } {
-    let buf = Vec.with_capacity<u8>(64)
-    for _ in 0..64 { buf.push(0) }
+    let n = Host.ime_text_len(handle)
+    if n < 0 { return .None }
+    let cap = n.to_u64() + 1
+    let buf = Vec.filled<u8>(cap, 0)
     let kind = Host.poll_ime(handle, mut buf.view_of_mut())
     if kind < 0 { return .None }
     let text = cstr_from_bytes(buf.view_of())
@@ -388,6 +409,52 @@ pub fn resize(handle: i32, w: i32, h: i32) -> bool needs { Host } {
 /// The surface size in logical points.
 pub fn surface_size(handle: i32) -> pulse_geometry.Size needs { Host } {
     pulse_geometry.Size.new(Host.surface_width(handle).to_f64(), Host.surface_height(handle).to_f64())
+}
+
+/// Drive the live `keyDown:` / `keyUp:` responder with a synthesized NSEvent.
+pub fn live_key(handle: i32, code: i32, kind: KeyKind, chars: str, ignoring: str, modifiers: u64) needs { Host } fails { std.Malformed } {
+    let k = match kind {
+        .Down => 0,
+        .Repeat => 1,
+        .Up => 2,
+    }
+    provide { std.mem.Arena } {
+        Host.live_key(handle, code, k, std.ffi.CStr.from_str(chars)?, std.ffi.CStr.from_str(ignoring)?, modifiers)
+    }
+}
+
+/// Drive the live `flagsChanged:` responder with a synthesized NSEvent.
+pub fn live_flags(handle: i32, code: i32, modifiers: u64) needs { Host } {
+    Host.live_flags(handle, code, modifiers)
+}
+
+/// Drive the live `scrollWheel:` responder with a synthesized NSEvent.
+pub fn live_scroll(handle: i32, dx: f64, dy: f64) needs { Host } {
+    Host.live_scroll(handle, dx, dy)
+}
+
+/// Call `NSTextInputClient.insertText:replacementRange:` on the surface.
+pub fn ime_insert(handle: i32, text: str) needs { Host } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Host.ime_insert(handle, std.ffi.CStr.from_str(text)?)
+    }
+}
+
+/// Call `NSTextInputClient.setMarkedText:selectedRange:replacementRange:`.
+pub fn ime_mark(handle: i32, text: str) needs { Host } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Host.ime_mark(handle, std.ffi.CStr.from_str(text)?)
+    }
+}
+
+/// Call `NSTextInputClient.unmarkText` on the surface.
+pub fn ime_unmark(handle: i32) needs { Host } {
+    Host.ime_unmark(handle)
+}
+
+/// `NSTextInputClient.hasMarkedText` on the surface.
+pub fn ime_has_marked(handle: i32) -> bool needs { Host } {
+    Host.ime_has_marked(handle) == 1
 }
 
 /// Supply CoreText intrinsic dimensions to flex and alignment layout.

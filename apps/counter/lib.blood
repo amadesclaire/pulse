@@ -134,18 +134,32 @@ fn verify_inputs() -> bool needs { pulse_macos.Host } fails { std.Malformed } {
     let arrow = pulse_macos.dispatch_key(h, mut tracker)
     if arrow.len() != 1 || arrow[0].logical_key != pulse_services.LOGICAL_KEY_ARROW_LEFT { return false }
 
-    // IME composing then commit round-trip their text.
+    // IME composing then commit round-trip their text, including a payload
+    // longer than the previous 63-byte native cap.
     pulse_macos.send_ime_composing(h, "abc")?
     pulse_macos.send_ime_commit(h, "def")?
+    let long_ime = ""
+    for _ in 0..32 { long_ime.push("é") }
+    pulse_macos.send_ime_commit(h, long_ime)?
     let imes = pulse_macos.dispatch_ime(h)
-    if imes.len() != 2 || imes[0].kind != .Composing || imes[0].text != "abc" ||
-        imes[1].kind != .Commit || imes[1].text != "def" { return false }
+    if imes.len() != 3 || imes[0].kind != .Composing || imes[0].text != "abc" ||
+        imes[1].kind != .Commit || imes[1].text != "def" ||
+        imes[2].kind != .Commit || imes[2].text != long_ime { return false }
 
-    // Scroll deltas round-trip in order.
+    // Live keyDown must reach NSTextInputContext so insertText commits.
+    pulse_macos.live_key(h, 0x00, .Down, "a", "a", 0)?
+    let live_imes = pulse_macos.dispatch_ime(h)
+    if live_imes.len() != 1 || live_imes[0].kind != .Commit || live_imes[0].text != "a" { return false }
+    let _live_keys = pulse_macos.dispatch_key(h, mut tracker)
+
+    // Scroll deltas round-trip in order. A live (0,0) must not stall the queue.
     pulse_macos.send_scroll(h, 0.0, -10.0)
     pulse_macos.send_scroll(h, 5.0, 3.0)
+    pulse_macos.live_scroll(h, 0.0, 0.0)
+    pulse_macos.live_scroll(h, 0.0, -12.0)
     let scrolls = pulse_macos.dispatch_scroll(h)
-    if scrolls.len() != 2 || scrolls[0].dy != -10.0 || scrolls[1].dx != 5.0 || scrolls[1].dy != 3.0 { return false }
+    if scrolls.len() != 4 || scrolls[0].dy != -10.0 || scrolls[1].dx != 5.0 || scrolls[1].dy != 3.0 ||
+        scrolls[2].dx != 0.0 || scrolls[2].dy != 0.0 || scrolls[3].dy != -12.0 { return false }
 
     // Resize updates the surface size; invalid sizes are rejected.
     if !pulse_macos.resize(h, 1024, 768) { return false }

@@ -216,12 +216,33 @@ test "IME composing and commit round-trip their text" {
     }
 }
 
-test "scroll deltas round-trip in order and zero deltas are dropped" {
+test "IME commits keep the full UTF-8 payload past 63 bytes" {
     provide { Host } {
         let h = open(800, 600, false)
         assert h != 0
         defer close(h)
-        send_scroll(h, 0.0, 0.0)
+        // 32 × U+00E9 is 64 UTF-8 bytes. A 63-byte cap that splits the last
+        // character made poll_ime decode the whole event as "".
+        let accents = ""
+        for _ in 0..32 { accents.push("é") }
+        assert accents.len() == 64
+        send_ime_commit(h, accents)?
+        let ascii = ""
+        for _ in 0..70 { ascii.push("a") }
+        assert ascii.len() == 70
+        send_ime_commit(h, ascii)?
+        let events = dispatch_ime(h)
+        assert events.len() == 2
+        assert events[0].kind == .Commit && events[0].text == accents
+        assert events[1].kind == .Commit && events[1].text == ascii
+    }
+}
+
+test "scroll deltas round-trip in order including a leading zero delta" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
         send_scroll(h, 0.0, -12.0)
         send_scroll(h, 4.0, 2.0)
         let events = dispatch_scroll(h)
@@ -229,6 +250,84 @@ test "scroll deltas round-trip in order and zero deltas are dropped" {
         assert events[0].dx == 0.0 && events[0].dy == -12.0
         assert events[1].dx == 4.0 && events[1].dy == 2.0
         assert dispatch_scroll(h).is_empty()
+    }
+}
+
+test "live scrollWheel zero delta does not stall later deltas" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        // AppKit emits (0,0) at gesture/momentum phase boundaries. Treating
+        // that pair as "queue empty" left the real delta behind it unread.
+        live_scroll(h, 0.0, 0.0)
+        live_scroll(h, 0.0, -12.0)
+        live_scroll(h, 4.0, 2.0)
+        let events = dispatch_scroll(h)
+        assert events.len() == 3
+        assert events[0].dx == 0.0 && events[0].dy == 0.0
+        assert events[1].dx == 0.0 && events[1].dy == -12.0
+        assert events[2].dx == 4.0 && events[2].dy == 2.0
+        assert dispatch_scroll(h).is_empty()
+    }
+}
+
+test "live keyDown feeds NSTextInputContext so insertText commits" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        live_key(h, 0x00, .Down, "a", "a", 0)?
+        live_key(h, 0x00, .Up, "a", "a", 0)?
+        let tracker = KeyTracker.new()
+        let keys = dispatch_key(h, mut tracker)
+        assert keys.len() == 2
+        assert keys[0].kind == .Down && keys[0].logical_key == 0x61 && keys[0].character == .Some("a")
+        assert keys[1].kind == .Up && keys[1].logical_key == 0x61
+        let imes = dispatch_ime(h)
+        assert imes.len() == 1
+        assert imes[0].kind == .Commit && imes[0].text == "a"
+    }
+}
+
+test "NSTextInputClient tracks marked text and unmark commits it" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        assert !ime_has_marked(h)
+        ime_mark(h, "に")?
+        assert ime_has_marked(h)
+        ime_unmark(h)
+        assert !ime_has_marked(h)
+        let events = dispatch_ime(h)
+        assert events.len() == 2
+        assert events[0].kind == .Composing && events[0].text == "に"
+        assert events[1].kind == .Commit && events[1].text == "に"
+        ime_insert(h, "日本語")?
+        let committed = dispatch_ime(h)
+        assert committed.len() == 1 && committed[0].kind == .Commit && committed[0].text == "日本語"
+    }
+}
+
+test "releasing one Shift while the other is held reports key-up" {
+    provide { Host } {
+        let h = open(800, 600, false)
+        assert h != 0
+        defer close(h)
+        // Device-dependent masks: left Shift 0x2, right Shift 0x4, combined Shift 0x20000.
+        live_flags(h, 0x38, 0x20002)
+        live_flags(h, 0x3c, 0x20006)
+        live_flags(h, 0x38, 0x20004)
+        live_flags(h, 0x3c, 0x0)
+        let tracker = KeyTracker.new()
+        let keys = dispatch_key(h, mut tracker)
+        assert keys.len() == 4
+        assert keys[0].kind == .Down && keys[0].logical_key == pulse_services.LOGICAL_KEY_SHIFT_LEFT
+        assert keys[1].kind == .Down && keys[1].logical_key == pulse_services.LOGICAL_KEY_SHIFT_RIGHT
+        assert keys[2].kind == .Up && keys[2].logical_key == pulse_services.LOGICAL_KEY_SHIFT_LEFT
+        assert keys[3].kind == .Up && keys[3].logical_key == pulse_services.LOGICAL_KEY_SHIFT_RIGHT
+        assert KeyTracker.pressed_count(tracker) == 0
     }
 }
 

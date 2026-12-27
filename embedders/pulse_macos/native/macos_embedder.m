@@ -1,6 +1,22 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
+#import <limits.h>
+#import <stdint.h>
+
+// Device-dependent modifier bits from IOKit/hidsystem/IOLLEvent.h. Combined
+// NSEventModifierFlag* masks stay set while the other side of the same
+// modifier is still held, so flagsChanged: uses these bits for sided keys.
+enum {
+    kPulseLeftControlMask = 0x00000001,
+    kPulseLeftShiftMask = 0x00000002,
+    kPulseRightShiftMask = 0x00000004,
+    kPulseLeftCommandMask = 0x00000008,
+    kPulseRightCommandMask = 0x00000010,
+    kPulseLeftOptionMask = 0x00000020,
+    kPulseRightOptionMask = 0x00000040,
+    kPulseRightControlMask = 0x00002000,
+};
 
 // macOS AppKit embedder host.
 //
@@ -20,13 +36,13 @@
 typedef struct { double x,y; int phase; } Pointer;
 typedef struct { double width,height; } Metrics;
 typedef struct { int code; int kind; unsigned int ignoring; unsigned int character; } Key;
-typedef struct { double dx; double dy; } Scroll;
+typedef struct { double dx; double dy; int kind; } Scroll;
 
 enum { KEY_DOWN = 0, KEY_REPEAT = 1, KEY_UP = 2 };
 enum { IME_COMPOSING = 0, IME_COMMIT = 1 };
+enum { SCROLL_EMPTY = -1, SCROLL_DELTA = 0 };
 
 #define QUEUE_CAP 256
-#define IME_TEXT_CAP 64
 
 @class PulseInstance;
 
@@ -44,6 +60,7 @@ enum { IME_COMPOSING = 0, IME_COMMIT = 1 };
 
 @interface PulseSurface : NSView <NSTextInputClient>
 @property(nonatomic, assign) PulseInstance *owner;
+@property(nonatomic, copy) NSString *markedText;
 @end
 
 // One open app: its surface, window, bitmap context, accessibility tree, and
@@ -59,7 +76,7 @@ enum { IME_COMPOSING = 0, IME_COMMIT = 1 };
     Pointer pqueue[QUEUE_CAP]; unsigned phead, pcount;
     Key kqueue[QUEUE_CAP]; unsigned khead, kcount;
     Scroll squeue[QUEUE_CAP]; unsigned shead, scount;
-    int ime_kind[QUEUE_CAP]; char ime_text[QUEUE_CAP][IME_TEXT_CAP]; unsigned ihead, icount;
+    NSMutableArray<NSDictionary*> *imeEvents;
     int width, height;
 }
 @end
@@ -70,9 +87,9 @@ enum { IME_COMPOSING = 0, IME_COMMIT = 1 };
 @end
 
 static NSMutableDictionary<NSNumber*, PulseInstance*> *g_instances;
-static int64_t g_next_handle = 0;
+static int32_t g_next_handle = 0;
 
-static PulseInstance *instance_for(int64_t handle) {
+static PulseInstance *instance_for(int32_t handle) {
     return g_instances[@(handle)];
 }
 
@@ -114,23 +131,23 @@ static void enqueue_scroll(PulseInstance *inst, Scroll s) {
         inst->shead = (inst->shead + 1) % QUEUE_CAP;
         inst->scount = QUEUE_CAP - 1;
     }
-    inst->squeue[(inst->shead + inst->scount++) % QUEUE_CAP] = s;
+    Scroll queued = s;
+    queued.kind = SCROLL_DELTA;
+    inst->squeue[(inst->shead + inst->scount++) % QUEUE_CAP] = queued;
 }
 
-static void enqueue_ime(PulseInstance *inst, int kind, const char *text) {
-    if (inst->icount == QUEUE_CAP) {
-        inst->ihead = (inst->ihead + 1) % QUEUE_CAP;
-        inst->icount = QUEUE_CAP - 1;
+static void enqueue_ime(PulseInstance *inst, int kind, NSString *text) {
+    if (!inst->imeEvents) inst->imeEvents = [NSMutableArray array];
+    if (inst->imeEvents.count == QUEUE_CAP) {
+        [inst->imeEvents removeObjectAtIndex:0];
     }
-    unsigned idx = (inst->ihead + inst->icount++) % QUEUE_CAP;
-    inst->ime_kind[idx] = kind;
-    size_t n = 0;
-    if (text) {
-        n = strlen(text);
-        if (n >= IME_TEXT_CAP) n = IME_TEXT_CAP - 1;
-        memcpy(inst->ime_text[idx], text, n);
-    }
-    inst->ime_text[idx][n] = '\0';
+    [inst->imeEvents addObject:@{ @"kind": @(kind), @"text": text ?: @"" }];
+}
+
+static NSString *ime_string(id string) {
+    if ([string isKindOfClass:[NSAttributedString class]]) return [string string];
+    if ([string isKindOfClass:[NSString class]]) return string;
+    return @"";
 }
 
 @implementation PulseSurface
@@ -150,24 +167,63 @@ static void enqueue_ime(PulseInstance *inst, int kind, const char *text) {
     int kind = e.isARepeat ? KEY_REPEAT : KEY_DOWN;
     enqueue_key(self.owner, (Key){e.keyCode, kind,
         first_codepoint(e.charactersIgnoringModifiers), first_codepoint(e.characters)});
+    // FlutterTextInputPlugin.mm:658 forwards key-down to NSTextInputContext so
+    // AppKit can call insertText: / setMarkedText: on this client.
+    NSTextInputContext *ctx = self.inputContext;
+    if (ctx) [ctx handleEvent:e];
+    else [self interpretKeyEvents:@[e]];
 }
 - (void)keyUp:(NSEvent*)e {
     enqueue_key(self.owner, (Key){e.keyCode, KEY_UP, 0, 0});
 }
 - (void)flagsChanged:(NSEvent*)e {
-    // Modifier keys arrive as flagsChanged. Map the key code to its flag bit
-    // and report a down or up; CapsLock always produces a down+up pair (the
-    // embedder never observes its release).
-    NSUInteger flag = 0;
+    // Modifier keys arrive as flagsChanged. Prefer the sided device bit so
+    // releasing one Shift while the other is held is a key-up. Fall back to
+    // the combined mask when the event carries no device bits.
+    NSUInteger combined = 0;
+    NSUInteger device = 0;
+    NSUInteger family = 0;
     switch (e.keyCode) {
-        case 0x38: flag = NSEventModifierFlagShift; break;
-        case 0x3c: flag = NSEventModifierFlagShift; break;
-        case 0x3b: flag = NSEventModifierFlagControl; break;
-        case 0x3e: flag = NSEventModifierFlagControl; break;
-        case 0x3a: flag = NSEventModifierFlagOption; break;
-        case 0x3d: flag = NSEventModifierFlagOption; break;
-        case 0x37: flag = NSEventModifierFlagCommand; break;
-        case 0x36: flag = NSEventModifierFlagCommand; break;
+        case 0x38:
+            combined = NSEventModifierFlagShift;
+            device = kPulseLeftShiftMask;
+            family = kPulseLeftShiftMask | kPulseRightShiftMask;
+            break;
+        case 0x3c:
+            combined = NSEventModifierFlagShift;
+            device = kPulseRightShiftMask;
+            family = kPulseLeftShiftMask | kPulseRightShiftMask;
+            break;
+        case 0x3b:
+            combined = NSEventModifierFlagControl;
+            device = kPulseLeftControlMask;
+            family = kPulseLeftControlMask | kPulseRightControlMask;
+            break;
+        case 0x3e:
+            combined = NSEventModifierFlagControl;
+            device = kPulseRightControlMask;
+            family = kPulseLeftControlMask | kPulseRightControlMask;
+            break;
+        case 0x3a:
+            combined = NSEventModifierFlagOption;
+            device = kPulseLeftOptionMask;
+            family = kPulseLeftOptionMask | kPulseRightOptionMask;
+            break;
+        case 0x3d:
+            combined = NSEventModifierFlagOption;
+            device = kPulseRightOptionMask;
+            family = kPulseLeftOptionMask | kPulseRightOptionMask;
+            break;
+        case 0x37:
+            combined = NSEventModifierFlagCommand;
+            device = kPulseLeftCommandMask;
+            family = kPulseLeftCommandMask | kPulseRightCommandMask;
+            break;
+        case 0x36:
+            combined = NSEventModifierFlagCommand;
+            device = kPulseRightCommandMask;
+            family = kPulseLeftCommandMask | kPulseRightCommandMask;
+            break;
         default: break;
     }
     if (e.keyCode == 0x39) { // CapsLock
@@ -175,12 +231,13 @@ static void enqueue_ime(PulseInstance *inst, int kind, const char *text) {
         enqueue_key(self.owner, (Key){e.keyCode, KEY_UP, 0, 0});
         return;
     }
-    if (flag == 0) return;
-    int kind = (e.modifierFlags & flag) ? KEY_DOWN : KEY_UP;
-    enqueue_key(self.owner, (Key){e.keyCode, kind, 0, 0});
+    if (combined == 0) return;
+    BOOL down = (e.modifierFlags & family) ? ((e.modifierFlags & device) != 0)
+                                          : ((e.modifierFlags & combined) != 0);
+    enqueue_key(self.owner, (Key){e.keyCode, down ? KEY_DOWN : KEY_UP, 0, 0});
 }
 - (void)scrollWheel:(NSEvent*)e {
-    enqueue_scroll(self.owner, (Scroll){e.scrollingDeltaX, e.scrollingDeltaY});
+    enqueue_scroll(self.owner, (Scroll){e.scrollingDeltaX, e.scrollingDeltaY, SCROLL_DELTA});
 }
 - (void)setFrameSize:(NSSize)newSize {
     [super setFrameSize:newSize];
@@ -213,18 +270,26 @@ static void enqueue_ime(PulseInstance *inst, int kind, const char *text) {
 #pragma mark NSTextInputClient (minimal IME capture)
 
 - (void)insertText:(id)string replacementRange:(NSRange)range {
-    NSString *text = [string isKindOfClass:[NSAttributedString class]] ? [string string] : string;
-    enqueue_ime(self.owner, IME_COMMIT, text ? [text UTF8String] : "");
+    NSString *text = ime_string(string);
+    self.markedText = nil;
+    enqueue_ime(self.owner, IME_COMMIT, text);
 }
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
-    NSString *text = [string isKindOfClass:[NSAttributedString class]] ? [string string] : string;
-    enqueue_ime(self.owner, IME_COMPOSING, text ? [text UTF8String] : "");
+    NSString *text = ime_string(string);
+    self.markedText = text;
+    enqueue_ime(self.owner, IME_COMPOSING, text);
 }
 - (void)unmarkText {
-    enqueue_ime(self.owner, IME_COMMIT, "");
+    // FlutterTextInputPlugin.mm:933 commits the current composing text.
+    NSString *text = self.markedText ?: @"";
+    self.markedText = nil;
+    enqueue_ime(self.owner, IME_COMMIT, text);
 }
-- (BOOL)hasMarkedText { return NO; }
-- (NSRange)markedRange { return NSMakeRange(NSNotFound, 0); }
+- (BOOL)hasMarkedText { return self.markedText.length > 0; }
+- (NSRange)markedRange {
+    return self.markedText.length > 0 ? NSMakeRange(0, self.markedText.length)
+                                      : NSMakeRange(NSNotFound, 0);
+}
 - (NSRange)selectedRange { return NSMakeRange(NSNotFound, 0); }
 - (void)doCommandBySelector:(SEL)selector {}
 - (NSArray<NSString*>*)validAttributesForMarkedText { return @[]; }
@@ -237,7 +302,7 @@ static void enqueue_ime(PulseInstance *inst, int kind, const char *text) {
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { return 0; }
 @end
 
-int64_t pulse_embedder_open(int w,int h,int visible) {
+int32_t pulse_embedder_open(int w,int h,int visible) {
     @autoreleasepool {
         if (w<=0 || h<=0 || w>8192 || h>8192 || !NSThread.isMainThread) return 0;
         if (!g_instances) g_instances = [NSMutableDictionary dictionary];
@@ -255,12 +320,13 @@ int64_t pulse_embedder_open(int w,int h,int visible) {
         inst->elements = [NSMutableDictionary dictionary];
         inst->notes = inst->painted = 0;
         inst->phead = inst->pcount = inst->khead = inst->kcount = 0;
-        inst->shead = inst->scount = inst->ihead = inst->icount = 0;
+        inst->shead = inst->scount = 0;
+        inst->imeEvents = [NSMutableArray array];
         inst->width = w;
         inst->height = h;
         if (visible) {
             NSWindow *window = [[NSWindow alloc] initWithContentRect:bounds
-                styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable
+                styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable
                 backing:NSBackingStoreBuffered defer:NO];
             window.releasedWhenClosed = NO;
             window.title = @"Pulse";
@@ -272,12 +338,12 @@ int64_t pulse_embedder_open(int w,int h,int visible) {
             inst->window = window;
         }
         if (!surface || (visible && !inst->window)) return 0;
-        int64_t handle = ++g_next_handle;
+        int32_t handle = ++g_next_handle;
         g_instances[@(handle)] = inst;
         return handle;
     }
 }
-void pulse_embedder_close(int64_t handle) {
+void pulse_embedder_close(int32_t handle) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst) return;
@@ -286,13 +352,14 @@ void pulse_embedder_close(int64_t handle) {
         inst->surface.accessibilityChildren = @[];
         inst->elements = nil;
         inst->children = nil;
+        inst->imeEvents = nil;
         inst->surface = nil;
         if (inst->ctx) CGContextRelease(inst->ctx);
         inst->ctx = NULL;
         [g_instances removeObjectForKey:@(handle)];
     }
 }
-int pulse_embedder_pump(int64_t handle) {
+int pulse_embedder_pump(int32_t handle) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst || !inst->window) return 0;
@@ -309,13 +376,13 @@ int pulse_embedder_pump(int64_t handle) {
     }
 }
 double pulse_embedder_time(void) { return CACurrentMediaTime(); }
-Pointer pulse_embedder_poll(int64_t handle) {
+Pointer pulse_embedder_poll(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->pcount) return (Pointer){0};
     inst->pcount--;
     return inst->pqueue[inst->phead++ % QUEUE_CAP];
 }
-void pulse_embedder_send(int64_t handle, double x,double y,int phase) {
+void pulse_embedder_send(int32_t handle, double x,double y,int phase) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst || !inst->surface) return;
@@ -333,7 +400,7 @@ void pulse_embedder_send(int64_t handle, double x,double y,int phase) {
     }
 }
 
-int pulse_embedder_begin(int64_t handle) {
+int pulse_embedder_begin(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->surface) return 0;
     if (inst->ctx) CGContextRelease(inst->ctx);
@@ -347,7 +414,7 @@ int pulse_embedder_begin(int64_t handle) {
     CGContextScaleCTM(inst->ctx,1,-1);
     return 1;
 }
-uint64_t pulse_embedder_present(int64_t handle) {
+uint64_t pulse_embedder_present(int32_t handle) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst || !inst->surface) return 0;
@@ -357,13 +424,13 @@ uint64_t pulse_embedder_present(int64_t handle) {
         return inst->painted;
     }
 }
-uint32_t pulse_embedder_pixel(int64_t handle, int x,int y) {
+uint32_t pulse_embedder_pixel(int32_t handle, int x,int y) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->ctx || x<0 || y<0 || x>=CGBitmapContextGetWidth(inst->ctx) || y>=CGBitmapContextGetHeight(inst->ctx)) return 0;
     uint8_t *p = CGBitmapContextGetData(inst->ctx);
     return ntohl(((uint32_t*)p)[y*CGBitmapContextGetWidth(inst->ctx)+x]);
 }
-void pulse_embedder_state(int64_t handle, int op,double x,double y) {
+void pulse_embedder_state(int32_t handle, int op,double x,double y) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->ctx) return;
     if (op==0) CGContextSaveGState(inst->ctx);
@@ -373,7 +440,7 @@ void pulse_embedder_state(int64_t handle, int op,double x,double y) {
 static CGColorRef rgba(uint32_t c) {
     return CGColorCreateSRGB(((c>>16)&255)/255.,((c>>8)&255)/255.,(c&255)/255.,(c>>24)/255.);
 }
-void pulse_embedder_flood(int64_t handle, uint32_t c) {
+void pulse_embedder_flood(int32_t handle, uint32_t c) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->ctx) return;
     CGColorRef color = rgba(c);
@@ -382,7 +449,7 @@ void pulse_embedder_flood(int64_t handle, uint32_t c) {
     CGColorRelease(color);
 }
 typedef struct { double l,t,r,b,tx,ty,ux,uy,vx,vy,wx,wy; } Box;
-void pulse_embedder_shape(int64_t handle, Box a,int mode,uint32_t c,double width,int aa) {
+void pulse_embedder_shape(int32_t handle, Box a,int mode,uint32_t c,double width,int aa) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->ctx) return;
     CGContextRef ctx = inst->ctx;
@@ -427,7 +494,7 @@ Metrics pulse_embedder_measure_text(const char *s,double size,int weight,double 
         return (Metrics){advance,ascent+descent+leading};
     }
 }
-void pulse_embedder_text(int64_t handle, const char *s,double size,int weight,double kern,uint32_t color,double x,double y) {
+void pulse_embedder_text(int32_t handle, const char *s,double size,int weight,double kern,uint32_t color,double x,double y) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst || !inst->ctx || !(size>0)) return;
@@ -454,14 +521,14 @@ void pulse_embedder_text(int64_t handle, const char *s,double size,int weight,do
     }
 }
 
-void pulse_embedder_start_ax(int64_t handle) {
+void pulse_embedder_start_ax(int32_t handle) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst) return;
         inst->children = [NSMutableArray array];
     }
 }
-void pulse_embedder_node(int64_t handle, uint64_t key,int button,const char *label,const char *value,
+void pulse_embedder_node(int32_t handle, uint64_t key,int button,const char *label,const char *value,
                          double x,double y,double w,double h) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
@@ -487,7 +554,7 @@ void pulse_embedder_node(int64_t handle, uint64_t key,int button,const char *lab
         }
     }
 }
-void pulse_embedder_end_ax(int64_t handle) {
+void pulse_embedder_end_ax(int32_t handle) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst) return;
@@ -496,11 +563,11 @@ void pulse_embedder_end_ax(int64_t handle) {
             if (![inst->children containsObject:inst->elements[key]]) [inst->elements removeObjectForKey:key];
     }
 }
-uint64_t pulse_embedder_notes(int64_t handle) {
+uint64_t pulse_embedder_notes(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     return inst ? inst->notes : 0;
 }
-int pulse_embedder_matches(int64_t handle, uint64_t key,int button,const char *label,const char *value) {
+int pulse_embedder_matches(int32_t handle, uint64_t key,int button,const char *label,const char *value) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst) return 0;
@@ -513,7 +580,7 @@ int pulse_embedder_matches(int64_t handle, uint64_t key,int button,const char *l
     }
 }
 
-int pulse_embedder_frame_matches(int64_t handle, uint64_t key,double x,double y,double w,double h) {
+int pulse_embedder_frame_matches(int32_t handle, uint64_t key,double x,double y,double w,double h) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst) return 0;
@@ -531,52 +598,71 @@ int pulse_embedder_frame_matches(int64_t handle, uint64_t key,double x,double y,
 // Key / scroll / IME / resize (headless injection + capture)
 // ---------------------------------------------------------------------------
 
-void pulse_embedder_send_key(int64_t handle, int code,int kind,unsigned int ignoring,unsigned int character) {
+void pulse_embedder_send_key(int32_t handle, int code,int kind,unsigned int ignoring,unsigned int character) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || code < 0) return;
     enqueue_key(inst, (Key){code, kind, ignoring, character});
 }
-Key pulse_embedder_poll_key(int64_t handle) {
+Key pulse_embedder_poll_key(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->kcount) return (Key){0, -1, 0, 0};
     inst->kcount--;
     return inst->kqueue[inst->khead++ % QUEUE_CAP];
 }
 
-void pulse_embedder_send_scroll(int64_t handle, double dx,double dy) {
+void pulse_embedder_send_scroll(int32_t handle, double dx,double dy) {
     PulseInstance *inst = instance_for(handle);
     if (!inst) return;
-    if (dx == 0 && dy == 0) return; // zero-delta is reserved as the empty sentinel
-    enqueue_scroll(inst, (Scroll){dx, dy});
+    enqueue_scroll(inst, (Scroll){dx, dy, SCROLL_DELTA});
 }
-Scroll pulse_embedder_poll_scroll(int64_t handle) {
+Scroll pulse_embedder_poll_scroll(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
-    if (!inst || !inst->scount) return (Scroll){0, 0};
+    if (!inst || !inst->scount) return (Scroll){0, 0, SCROLL_EMPTY};
     inst->scount--;
     return inst->squeue[inst->shead++ % QUEUE_CAP];
 }
 
-void pulse_embedder_send_ime(int64_t handle, int kind,const char *text) {
-    PulseInstance *inst = instance_for(handle);
-    if (!inst) return;
-    enqueue_ime(inst, kind, text);
-}
-int pulse_embedder_poll_ime(int64_t handle, uint8_t *out, size_t out_len) {
-    PulseInstance *inst = instance_for(handle);
-    if (!inst || !inst->icount) return -1;
-    unsigned idx = inst->ihead++ % QUEUE_CAP;
-    inst->icount--;
-    int kind = inst->ime_kind[idx];
-    if (out && out_len > 0) {
-        size_t n = strlen(inst->ime_text[idx]);
-        if (n >= out_len) n = out_len - 1;
-        memcpy(out, inst->ime_text[idx], n);
-        out[n] = '\0';
+void pulse_embedder_send_ime(int32_t handle, int kind,const char *text) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst) return;
+        NSString *s = text ? [NSString stringWithUTF8String:text] : @"";
+        enqueue_ime(inst, kind, s ?: @"");
     }
-    return kind;
+}
+int pulse_embedder_ime_text_len(int32_t handle) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || inst->imeEvents.count == 0) return -1;
+        NSString *text = inst->imeEvents[0][@"text"] ?: @"";
+        const char *utf8 = text.UTF8String ?: "";
+        size_t n = strlen(utf8);
+        return n > (size_t)INT32_MAX ? INT32_MAX : (int)n;
+    }
+}
+int pulse_embedder_poll_ime(int32_t handle, uint8_t *out, size_t out_len) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || inst->imeEvents.count == 0) return -1;
+        NSDictionary *event = inst->imeEvents[0];
+        NSString *text = event[@"text"] ?: @"";
+        const char *utf8 = text.UTF8String ?: "";
+        size_t n = strlen(utf8);
+        if (out && out_len > 0 && n >= out_len) {
+            // Keep the event queued so the caller can retry with a larger buffer.
+            return -2;
+        }
+        [inst->imeEvents removeObjectAtIndex:0];
+        int kind = [event[@"kind"] intValue];
+        if (out && out_len > 0) {
+            memcpy(out, utf8, n);
+            out[n] = '\0';
+        }
+        return kind;
+    }
 }
 
-int pulse_embedder_resize(int64_t handle, int w,int h) {
+int pulse_embedder_resize(int32_t handle, int w,int h) {
     @autoreleasepool {
         PulseInstance *inst = instance_for(handle);
         if (!inst || !inst->surface) return 0;
@@ -589,11 +675,80 @@ int pulse_embedder_resize(int64_t handle, int w,int h) {
         return 1;
     }
 }
-int pulse_embedder_surface_width(int64_t handle) {
+int pulse_embedder_surface_width(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     return inst ? inst->width : 0;
 }
-int pulse_embedder_surface_height(int64_t handle) {
+int pulse_embedder_surface_height(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     return inst ? inst->height : 0;
+}
+
+// Headless drivers for the live responder / NSTextInputClient path. These
+// synthesize AppKit events and call the same view methods a real window uses.
+void pulse_embedder_live_key(int32_t handle, int code, int kind, const char *chars,
+                             const char *ignoring, unsigned long modifiers) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || !inst->surface || code < 0) return;
+        NSEventType type = kind == KEY_UP ? NSEventTypeKeyUp : NSEventTypeKeyDown;
+        NSString *c = chars ? [NSString stringWithUTF8String:chars] : @"";
+        NSString *im = ignoring ? [NSString stringWithUTF8String:ignoring] : @"";
+        NSEvent *e = [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:modifiers
+            timestamp:CACurrentMediaTime() windowNumber:inst->window.windowNumber context:nil
+            characters:c charactersIgnoringModifiers:im isARepeat:kind == KEY_REPEAT keyCode:(unsigned short)code];
+        if (!e) return;
+        if (kind == KEY_UP) [inst->surface keyUp:e];
+        else [inst->surface keyDown:e];
+    }
+}
+void pulse_embedder_live_flags(int32_t handle, int code, unsigned long modifiers) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || !inst->surface || code < 0) return;
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeFlagsChanged location:NSZeroPoint
+            modifierFlags:modifiers timestamp:CACurrentMediaTime() windowNumber:inst->window.windowNumber
+            context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO keyCode:(unsigned short)code];
+        if (e) [inst->surface flagsChanged:e];
+    }
+}
+void pulse_embedder_live_scroll(int32_t handle, double dx, double dy) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || !inst->surface) return;
+        CGEventRef cg = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, (int32_t)dy, (int32_t)dx);
+        if (!cg) return;
+        NSEvent *e = [NSEvent eventWithCGEvent:cg];
+        CFRelease(cg);
+        if (e) [inst->surface scrollWheel:e];
+    }
+}
+void pulse_embedder_ime_insert(int32_t handle, const char *text) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || !inst->surface) return;
+        NSString *s = text ? [NSString stringWithUTF8String:text] : @"";
+        [inst->surface insertText:s replacementRange:NSMakeRange(NSNotFound, 0)];
+    }
+}
+void pulse_embedder_ime_mark(int32_t handle, const char *text) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || !inst->surface) return;
+        NSString *s = text ? [NSString stringWithUTF8String:text] : @"";
+        [inst->surface setMarkedText:s selectedRange:NSMakeRange(s.length, 0)
+            replacementRange:NSMakeRange(NSNotFound, 0)];
+    }
+}
+void pulse_embedder_ime_unmark(int32_t handle) {
+    @autoreleasepool {
+        PulseInstance *inst = instance_for(handle);
+        if (!inst || !inst->surface) return;
+        [inst->surface unmarkText];
+    }
+}
+int pulse_embedder_ime_has_marked(int32_t handle) {
+    PulseInstance *inst = instance_for(handle);
+    if (!inst || !inst->surface) return 0;
+    return inst->surface.hasMarkedText ? 1 : 0;
 }
