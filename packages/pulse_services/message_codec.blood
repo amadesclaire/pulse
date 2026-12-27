@@ -1,0 +1,579 @@
+namespace pulse_services
+
+// Port of `StandardMessageCodec` (and the value model it operates on) from
+// packages/flutter/lib/src/services/message_codecs.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// The wire format must match the Android/iOS counterparts and is frozen:
+//   * A single type-tag byte, then the serialized value.
+//   * Numbers use host (little-endian on all supported Pulse hosts) byte order.
+//   * Lengths/sizes use the expanding format: 0..253 in one byte, 254..65535 as
+//     0xFE + u16le, larger as 0xFF + u32le.
+//   * Float64 values are aligned to 8-byte boundaries in the full message;
+//     Int32List/Float32List to 4 bytes; Int64List/Float64List to 8 bytes.
+
+// Type tags (must not change; see upstream comment).
+pub const TAG_NULL: u8 = 0
+pub const TAG_TRUE: u8 = 1
+pub const TAG_FALSE: u8 = 2
+pub const TAG_INT32: u8 = 3
+pub const TAG_INT64: u8 = 4
+pub const TAG_LARGE_INT: u8 = 5
+pub const TAG_FLOAT64: u8 = 6
+pub const TAG_STRING: u8 = 7
+pub const TAG_UINT8_LIST: u8 = 8
+pub const TAG_INT32_LIST: u8 = 9
+pub const TAG_INT64_LIST: u8 = 10
+pub const TAG_FLOAT64_LIST: u8 = 11
+pub const TAG_LIST: u8 = 12
+pub const TAG_MAP: u8 = 13
+pub const TAG_FLOAT32_LIST: u8 = 14
+
+/// The set of values the standard codec can encode. Mirrors Flutter's
+/// `Object?` value model for the standard codec: null, bool, int (32/64-bit
+/// two's complement), double, String, typed lists, List, and Map.
+///
+/// `Map` is a sequence of (key, value) pairs: Flutter's `Map<Object?, Object?>`
+/// preserves insertion order for encoding, and the codec reads keys and values
+/// in wire order, so an ordered pair list is the faithful representation.
+pub enum StandardValue {
+    Null,
+    True,
+    False,
+    Int32(i32),
+    Int64(i64),
+    Float64(f64),
+    String(str),
+    Uint8List(Vec<u8>),
+    Int32List(Vec<i32>),
+    Int64List(Vec<i64>),
+    Float64List(Vec<f64>),
+    Float32List(Vec<f32>),
+    List(Vec<StandardValue>),
+    Map(Vec<(StandardValue, StandardValue)>),
+}
+
+/// Errors surfaced by codec encode/decode, replacing Dart's `FormatException`
+/// and `ArgumentError` thrown by the upstream codec.
+@derive(Copy, Eq, Show)
+pub enum CodecError {
+    /// A value could not be decoded because the bytes were truncated or a type
+    /// tag was unknown (`FormatException('Message corrupted')` upstream).
+    MessageCorrupted,
+    /// A method-call payload was not a valid method call.
+    InvalidMethodCall,
+    /// A reply envelope was empty or malformed.
+    InvalidEnvelope,
+}
+
+pub fn CodecError.message(e: CodecError) -> str {
+    match e {
+        .MessageCorrupted => "Message corrupted",
+        .InvalidMethodCall => "Invalid method call",
+        .InvalidEnvelope => "Invalid envelope",
+    }
+}
+
+/// Deep equality matching Flutter's `deepEquals` helper used by the codec
+/// tests: NaN equals NaN, lists/maps compare recursively, and maps compare
+/// pair-by-pair (Pulse maps are ordered).
+pub fn standard_value_eq(a: StandardValue, b: StandardValue) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.True, .True) => true,
+        (.False, .False) => true,
+        (.Int32(x), .Int32(y)) => x == y,
+        (.Int64(x), .Int64(y)) => x == y,
+        (.Float64(x), .Float64(y)) => f64_eq(x, y),
+        (.String(x), .String(y)) => x == y,
+        (.Uint8List(x), .Uint8List(y)) => vec_u8_eq(x, y),
+        (.Int32List(x), .Int32List(y)) => vec_i32_eq(x, y),
+        (.Int64List(x), .Int64List(y)) => vec_i64_eq(x, y),
+        (.Float64List(x), .Float64List(y)) => vec_f64_eq(x, y),
+        (.Float32List(x), .Float32List(y)) => vec_f32_eq(x, y),
+        (.List(x), .List(y)) => standard_value_list_eq(x, y),
+        (.Map(x), .Map(y)) => standard_value_map_eq(x, y),
+        _ => false,
+    }
+}
+
+fn f64_eq(x: f64, y: f64) -> bool {
+    if x == y {
+        return true
+    }
+    std.f64.is_nan(x) && std.f64.is_nan(y)
+}
+
+fn vec_u8_eq(x: Vec<u8>, y: Vec<u8>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if x[i] != y[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn vec_i32_eq(x: Vec<i32>, y: Vec<i32>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if x[i] != y[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn vec_i64_eq(x: Vec<i64>, y: Vec<i64>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if x[i] != y[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn vec_f64_eq(x: Vec<f64>, y: Vec<f64>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if !f64_eq(x[i], y[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn vec_f32_eq(x: Vec<f32>, y: Vec<f32>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        let a = x[i]
+        let b = y[i]
+        if !(a == b || (std.f32.is_nan(a) && std.f32.is_nan(b))) {
+            return false
+        }
+    }
+    true
+}
+
+fn standard_value_list_eq(x: Vec<StandardValue>, y: Vec<StandardValue>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if !standard_value_eq(x[i], y[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn standard_value_map_eq(x: Vec<(StandardValue, StandardValue)>, y: Vec<(StandardValue, StandardValue)>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if !standard_value_eq(x[i].0, y[i].0) || !standard_value_eq(x[i].1, y[i].1) {
+            return false
+        }
+    }
+    true
+}
+
+/// The standard message codec. Stateless; the unit value exists only to host
+/// the `encode` / `decode` methods under a `StandardMessageCodec` name.
+@derive(Copy, Eq, Show)
+pub struct StandardMessageCodec {}
+
+pub fn StandardMessageCodec.new() -> StandardMessageCodec {
+    StandardMessageCodec {}
+}
+
+/// Encodes `v` using the Flutter standard binary encoding (host endianness).
+pub fn StandardMessageCodec.encode(_c: StandardMessageCodec, move v: StandardValue) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    write_value(mut b, move v)
+    b.into_vec()
+}
+
+/// Decodes a single value from `data`. Fails with `CodecError.MessageCorrupted`
+/// if the bytes are truncated, contain an unknown type tag, or have trailing
+/// bytes after the single top-level value.
+pub fn StandardMessageCodec.decode(_c: StandardMessageCodec, data: [u8]) -> StandardValue fails { CodecError } {
+    let (v, pos) = read_value(data, 0)?
+    if pos != data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    v
+}
+
+// ---------------------------------------------------------------------------
+// Writer helpers (host little-endian).
+// ---------------------------------------------------------------------------
+
+/// Writes a non-negative size using the expanding 1/3/5-byte encoding.
+pub fn write_size(mut b: std.bytes.Bytes, v: u64) {
+    if v < 254 {
+        b.push_byte(v.to_u8())
+    } else if v <= 0xffff {
+        b.push_byte(254)
+        b.push_u16_le(v.to_u16())
+    } else {
+        b.push_byte(255)
+        b.push_u32_le(v.to_u32())
+    }
+}
+
+/// Pads `b` with zero bytes until its length is a multiple of `alignment`.
+pub fn align_to(mut b: std.bytes.Bytes, alignment: u64) {
+    let rem = b.len() % alignment
+    if rem != 0 {
+        for _ in 0..(alignment - rem) {
+            b.push_byte(0)
+        }
+    }
+}
+
+/// Recursively writes `v` preceded by its type tag.
+pub fn write_value(mut b: std.bytes.Bytes, move v: StandardValue) {
+    match v {
+        .Null => b.push_byte(TAG_NULL),
+        .True => b.push_byte(TAG_TRUE),
+        .False => b.push_byte(TAG_FALSE),
+        .Int32(x) => {
+            b.push_byte(TAG_INT32)
+            b.push_u32_le(x.to_u32())
+        },
+        .Int64(x) => {
+            b.push_byte(TAG_INT64)
+            b.push_u64_le(x.to_u64())
+        },
+        .Float64(x) => {
+            b.push_byte(TAG_FLOAT64)
+            align_to(mut b, 8)
+            b.push_u64_le(std.f64.to_bits(x))
+        },
+        .String(s) => {
+            b.push_byte(TAG_STRING)
+            let bytes = std.bytes.of_str(s)
+            write_size(mut b, bytes.len())
+            b.push_bytes(bytes)
+        },
+        .Uint8List(xs) => {
+            b.push_byte(TAG_UINT8_LIST)
+            write_size(mut b, xs.len())
+            b.push_bytes(xs)
+        },
+        .Int32List(xs) => {
+            b.push_byte(TAG_INT32_LIST)
+            write_size(mut b, xs.len())
+            align_to(mut b, 4)
+            for x in xs {
+                b.push_u32_le(x.to_u32())
+            }
+        },
+        .Int64List(xs) => {
+            b.push_byte(TAG_INT64_LIST)
+            write_size(mut b, xs.len())
+            align_to(mut b, 8)
+            for x in xs {
+                b.push_u64_le(x.to_u64())
+            }
+        },
+        .Float64List(xs) => {
+            b.push_byte(TAG_FLOAT64_LIST)
+            write_size(mut b, xs.len())
+            align_to(mut b, 8)
+            for x in xs {
+                b.push_u64_le(std.f64.to_bits(x))
+            }
+        },
+        .Float32List(xs) => {
+            b.push_byte(TAG_FLOAT32_LIST)
+            write_size(mut b, xs.len())
+            align_to(mut b, 4)
+            for x in xs {
+                b.push_u32_le(std.f32.to_bits(x))
+            }
+        },
+        .List(xs) => {
+            b.push_byte(TAG_LIST)
+            write_size(mut b, xs.len())
+            for item in move xs {
+                write_value(mut b, move item)
+            }
+        },
+        .Map(pairs) => {
+            b.push_byte(TAG_MAP)
+            write_size(mut b, pairs.len())
+            for (k, val) in move pairs {
+                write_value(mut b, move k)
+                write_value(mut b, move val)
+            }
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reader helpers.
+// ---------------------------------------------------------------------------
+
+/// Returns `pos` advanced to the next multiple of `alignment`.
+pub fn align_pos(pos: u64, alignment: u64) -> u64 {
+    let rem = pos % alignment
+    if rem == 0 {
+        pos
+    } else {
+        pos + (alignment - rem)
+    }
+}
+
+/// Reads one byte at `pos`, failing if out of bounds.
+pub fn take_u8(data: [u8], pos: u64) -> (u8, u64) fails { CodecError } {
+    if pos >= data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    (data[pos], pos + 1)
+}
+
+/// Reads a little-endian u16 at `pos`.
+pub fn take_u16_le(data: [u8], pos: u64) -> (u16, u64) fails { CodecError } {
+    if pos + 2 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let v = data[pos].to_u16() | (data[pos + 1].to_u16() << 8)
+    (v, pos + 2)
+}
+
+/// Reads a little-endian u32 at `pos`.
+pub fn take_u32_le(data: [u8], pos: u64) -> (u32, u64) fails { CodecError } {
+    if pos + 4 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let v = data[pos].to_u32() | (data[pos + 1].to_u32() << 8) | (data[pos + 2].to_u32() << 16) | (data[pos + 3].to_u32() << 24)
+    (v, pos + 4)
+}
+
+/// Reads a little-endian u64 at `pos`.
+pub fn take_u64_le(data: [u8], pos: u64) -> (u64, u64) fails { CodecError } {
+    if pos + 8 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let v = data[pos].to_u64()
+        | (data[pos + 1].to_u64() << 8)
+        | (data[pos + 2].to_u64() << 16)
+        | (data[pos + 3].to_u64() << 24)
+        | (data[pos + 4].to_u64() << 32)
+        | (data[pos + 5].to_u64() << 40)
+        | (data[pos + 6].to_u64() << 48)
+        | (data[pos + 7].to_u64() << 56)
+    (v, pos + 8)
+}
+
+/// Reads `n` raw bytes at `pos`.
+pub fn take_bytes(data: [u8], pos: u64, n: u64) -> (Vec<u8>, u64) fails { CodecError } {
+    if pos + n > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let xs = Vec.with_capacity<u8>(n)
+    for i in 0..n {
+        xs.push(data[pos + i])
+    }
+    (xs, pos + n)
+}
+
+/// Reads a little-endian i32 list of length `n` at `pos` (already aligned).
+pub fn take_i32_list(data: [u8], pos: u64, n: u64) -> (Vec<i32>, u64) fails { CodecError } {
+    if pos + n * 4 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let xs = Vec.with_capacity<i32>(n)
+    for i in 0..n {
+        let base = pos + i * 4
+        let v = data[base].to_u32() | (data[base + 1].to_u32() << 8) | (data[base + 2].to_u32() << 16) | (data[base + 3].to_u32() << 24)
+        xs.push(v.to_i32())
+    }
+    (xs, pos + n * 4)
+}
+
+/// Reads a little-endian i64 list of length `n` at `pos` (already aligned).
+pub fn take_i64_list(data: [u8], pos: u64, n: u64) -> (Vec<i64>, u64) fails { CodecError } {
+    if pos + n * 8 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let xs = Vec.with_capacity<i64>(n)
+    for i in 0..n {
+        let base = pos + i * 8
+        let v = data[base].to_u64()
+            | (data[base + 1].to_u64() << 8)
+            | (data[base + 2].to_u64() << 16)
+            | (data[base + 3].to_u64() << 24)
+            | (data[base + 4].to_u64() << 32)
+            | (data[base + 5].to_u64() << 40)
+            | (data[base + 6].to_u64() << 48)
+            | (data[base + 7].to_u64() << 56)
+        xs.push(v.to_i64())
+    }
+    (xs, pos + n * 8)
+}
+
+/// Reads a little-endian f32 list of length `n` at `pos` (already aligned).
+pub fn take_f32_list(data: [u8], pos: u64, n: u64) -> (Vec<f32>, u64) fails { CodecError } {
+    if pos + n * 4 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let xs = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let base = pos + i * 4
+        let v = data[base].to_u32() | (data[base + 1].to_u32() << 8) | (data[base + 2].to_u32() << 16) | (data[base + 3].to_u32() << 24)
+        xs.push(std.f32.from_bits(v))
+    }
+    (xs, pos + n * 4)
+}
+
+/// Reads a little-endian f64 list of length `n` at `pos` (already aligned).
+pub fn take_f64_list(data: [u8], pos: u64, n: u64) -> (Vec<f64>, u64) fails { CodecError } {
+    if pos + n * 8 > data.len() {
+        fail CodecError.MessageCorrupted
+    }
+    let xs = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        let base = pos + i * 8
+        let v = data[base].to_u64()
+            | (data[base + 1].to_u64() << 8)
+            | (data[base + 2].to_u64() << 16)
+            | (data[base + 3].to_u64() << 24)
+            | (data[base + 4].to_u64() << 32)
+            | (data[base + 5].to_u64() << 40)
+            | (data[base + 6].to_u64() << 48)
+            | (data[base + 7].to_u64() << 56)
+        xs.push(std.f64.from_bits(v))
+    }
+    (xs, pos + n * 8)
+}
+
+/// Reads an expanding-format size at `pos`.
+pub fn read_size(data: [u8], pos: u64) -> (u64, u64) fails { CodecError } {
+    let (b, p) = take_u8(data, pos)?
+    if b == 254 {
+        let (v, p2) = take_u16_le(data, p)?
+        (v.to_u64(), p2)
+    } else if b == 255 {
+        let (v, p2) = take_u32_le(data, p)?
+        (v.to_u64(), p2)
+    } else {
+        (b.to_u64(), p)
+    }
+}
+
+/// Recursively reads one value starting at `pos`, returning the value and the
+/// position just past it.
+pub fn read_value(data: [u8], pos: u64) -> (StandardValue, u64) fails { CodecError } {
+    let (tag, p) = take_u8(data, pos)?
+    match tag {
+        TAG_NULL => (StandardValue.Null, p),
+        TAG_TRUE => (StandardValue.True, p),
+        TAG_FALSE => (StandardValue.False, p),
+        TAG_INT32 => {
+            let (v, p2) = take_u32_le(data, p)?
+            (StandardValue.Int32(v.to_i32()), p2)
+        },
+        TAG_INT64 => {
+            let (v, p2) = take_u64_le(data, p)?
+            (StandardValue.Int64(v.to_i64()), p2)
+        },
+        // TAG_LARGE_INT (5) is never written by the base codec; upstream
+        // decodes it the same as a String (the hexadecimal representation).
+        TAG_LARGE_INT => read_string_value(data, p)?,
+        TAG_FLOAT64 => {
+            let p2 = align_pos(p, 8)
+            let (v, p3) = take_u64_le(data, p2)?
+            (StandardValue.Float64(std.f64.from_bits(v)), p3)
+        },
+        TAG_STRING => read_string_value(data, p)?,
+        TAG_UINT8_LIST => {
+            let (n, p1) = read_size(data, p)?
+            let (xs, p2) = take_bytes(data, p1, n)?
+            (StandardValue.Uint8List(xs), p2)
+        },
+        TAG_INT32_LIST => {
+            let (n, p1) = read_size(data, p)?
+            let p2 = align_pos(p1, 4)
+            let (xs, p3) = take_i32_list(data, p2, n)?
+            (StandardValue.Int32List(xs), p3)
+        },
+        TAG_INT64_LIST => {
+            let (n, p1) = read_size(data, p)?
+            let p2 = align_pos(p1, 8)
+            let (xs, p3) = take_i64_list(data, p2, n)?
+            (StandardValue.Int64List(xs), p3)
+        },
+        TAG_FLOAT64_LIST => {
+            let (n, p1) = read_size(data, p)?
+            let p2 = align_pos(p1, 8)
+            let (xs, p3) = take_f64_list(data, p2, n)?
+            (StandardValue.Float64List(xs), p3)
+        },
+        TAG_FLOAT32_LIST => {
+            let (n, p1) = read_size(data, p)?
+            let p2 = align_pos(p1, 4)
+            let (xs, p3) = take_f32_list(data, p2, n)?
+            (StandardValue.Float32List(xs), p3)
+        },
+        TAG_LIST => {
+            let (n, p1) = read_size(data, p)?
+            let (xs, p2) = read_list(data, p1, n)?
+            (StandardValue.List(xs), p2)
+        },
+        TAG_MAP => {
+            let (n, p1) = read_size(data, p)?
+            let (pairs, p2) = read_map(data, p1, n)?
+            (StandardValue.Map(pairs), p2)
+        },
+        _ => fail CodecError.MessageCorrupted,
+    }
+}
+
+fn read_string_value(data: [u8], pos: u64) -> (StandardValue, u64) fails { CodecError } {
+    let (n, p1) = read_size(data, pos)?
+    let (bytes, p2) = take_bytes(data, p1, n)?
+    let s = try { std.text.from_utf8(bytes)? } catch { _ => fail CodecError.MessageCorrupted }
+    (StandardValue.String(s), p2)
+}
+
+fn read_list(data: [u8], pos: u64, n: u64) -> (Vec<StandardValue>, u64) fails { CodecError } {
+    // Each encoded value needs at least one tag byte.
+    if pos + n > data.len() { fail CodecError.MessageCorrupted }
+    let xs = Vec.with_capacity<StandardValue>(n)
+    let p = pos
+    for _ in 0..n {
+        let (item, np) = read_value(data, p)?
+        xs.push(move item)
+        p = np
+    }
+    (xs, p)
+}
+
+fn read_map(data: [u8], pos: u64, n: u64) -> (Vec<(StandardValue, StandardValue)>, u64) fails { CodecError } {
+    // Each encoded value needs at least one tag byte.
+    if pos + n * 2 > data.len() { fail CodecError.MessageCorrupted }
+    let pairs = Vec.with_capacity<(StandardValue, StandardValue)>(n)
+    let p = pos
+    for _ in 0..n {
+        let (k, p1) = read_value(data, p)?
+        let (v, p2) = read_value(data, p1)?
+        pairs.push((k, v))
+        p = p2
+    }
+    (pairs, p)
+}

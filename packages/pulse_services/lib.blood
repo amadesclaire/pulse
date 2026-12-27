@@ -1,6 +1,31 @@
 namespace pulse_services
 
-/// Placeholder marker replaced by T-013 (BinaryMessenger, StandardMessageCodec, MethodChannel, KeyEvent, TextEditingValue).
+// pulse_services: Blood port of Flutter's platform-channel and text/keyboard
+// service primitives.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/services/message_codecs.dart    -> message_codec.blood, method_codec.blood
+//   packages/flutter/lib/src/services/message_codec.dart     -> method_codec.blood
+//   packages/flutter/lib/src/services/binary_messenger.dart  -> binary_messenger.blood
+//   packages/flutter/lib/src/services/platform_channel.dart  -> binary_messenger.blood
+//   packages/flutter/lib/src/services/text_editing.dart      -> text_editing.blood
+//   packages/flutter/lib/src/services/text_input.dart        -> text_editing.blood
+//   engine/src/flutter/lib/ui/text.dart (TextPosition/TextRange/TextAffinity) -> text_editing.blood
+//   packages/flutter/lib/src/services/hardware_keyboard.dart -> keyboard.blood
+//   packages/flutter/lib/src/services/keyboard_key.g.dart    -> keyboard.blood
+//
+// API mapping notes:
+//   - StandardMessageCodec values use an exhaustive `StandardValue` enum whose
+//     binary tags match Flutter exactly (see message_codec.blood).
+//   - Maps are ordered key/value pairs (Flutter's Map preserves insertion
+//     order in the codec's observable encoding).
+//   - Text offsets are UTF-8 byte offsets (Blood `str`), not Dart UTF-16 code
+//     units; see text_editing.blood for the documented deviation.
+//   - Platform-channel callbacks are non-capturing `fn` pointers keyed by
+//     channel name in `ChannelRouter`.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _z = pulse_foundation.DURATION_ZERO
     let _o = pulse_geometry.OFFSET_ZERO

@@ -1,0 +1,381 @@
+namespace pulse_services
+
+// Port of `TextAffinity`, `TextPosition`, `TextRange`, `TextSelection`, and
+// `TextEditingValue` from engine/src/flutter/lib/ui/text.dart and
+// packages/flutter/lib/src/services/{text_editing,text_input}.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// API mapping:
+//   - Getters become zero-argument methods (`range.is_valid()`).
+//   - `TextRange.empty` -> TEXT_RANGE_EMPTY.
+//   - Constructors become `T.new` / `T.collapsed` / `T.from_position`.
+//
+// DEVIATION (documented in docs/evidence/T-013.md): Flutter indexes text with
+// UTF-16 code units; Pulse indexes with UTF-8 byte offsets because Blood `str`
+// is UTF-8. Identical for ASCII text. Editing helpers never split a multi-byte
+// character.
+
+/// Which side of a position the caret affiliates with.
+@derive(Copy, Eq, Ord, Show)
+pub enum TextAffinity {
+    Upstream,
+    Downstream,
+}
+
+/// A position in a string, `offset` pointing between characters.
+@derive(Copy, Eq, Show)
+pub struct TextPosition {
+    pub offset: i64
+    pub affinity: TextAffinity
+}
+
+/// `TextPosition(offset: offset, affinity: affinity)`.
+pub fn TextPosition.new(offset: i64, affinity: TextAffinity) -> TextPosition {
+    TextPosition { offset, affinity }
+}
+
+/// `TextPosition(offset: offset)` with downstream affinity.
+pub fn TextPosition.at(offset: i64) -> TextPosition {
+    TextPosition { offset, affinity: .Downstream }
+}
+
+/// A range of characters `[start, end)`; `(-1, -1)` is the empty range.
+@derive(Copy, Eq, Show)
+pub struct TextRange {
+    pub start: i64
+    pub end: i64
+}
+
+/// `TextRange(start: start, end: end)`.
+pub fn TextRange.new(start: i64, end: i64) -> TextRange {
+    TextRange { start, end }
+}
+
+/// `TextRange.collapsed(offset)`: a zero-width range at `offset`.
+pub fn TextRange.collapsed(offset: i64) -> TextRange {
+    TextRange { start: offset, end: offset }
+}
+
+/// `TextRange.empty`: contains nothing and is not in the text.
+pub const TEXT_RANGE_EMPTY: TextRange = TextRange { start: -1, end: -1 }
+
+/// `isValid`: both offsets non-negative.
+pub fn TextRange.is_valid(r: TextRange) -> bool {
+    r.start >= 0 && r.end >= 0
+}
+
+/// `isCollapsed`: start == end.
+pub fn TextRange.is_collapsed(r: TextRange) -> bool {
+    r.start == r.end
+}
+
+/// `isNormalized`: start precedes or equals end.
+pub fn TextRange.is_normalized(r: TextRange) -> bool {
+    r.end >= r.start
+}
+
+// Only slice at scalar boundaries, including for externally supplied ranges.
+fn TextRange.fits(r: TextRange, text: str) -> bool {
+    if !r.is_valid() || !r.is_normalized() || r.end > text.len().to_i64() {
+        return false
+    }
+    let start = r.start.to_u64()
+    let end = r.end.to_u64()
+    text.floor_char_boundary(start) == start && text.floor_char_boundary(end) == end
+}
+
+/// `textBefore`: the text before this range.
+pub fn TextRange.text_before(r: TextRange, text: str) -> str {
+    if !r.fits(text) { return "" }
+    text[0..r.start.to_u64()].clone()
+}
+
+/// `textInside`: the text inside this range.
+pub fn TextRange.text_inside(r: TextRange, text: str) -> str {
+    if !r.fits(text) { return "" }
+    text[r.start.to_u64()..r.end.to_u64()].clone()
+}
+
+/// `textAfter`: the text after this range.
+pub fn TextRange.text_after(r: TextRange, text: str) -> str {
+    if !r.fits(text) { return "" }
+    text[r.end.to_u64()..text.len()].clone()
+}
+
+/// A text selection, expressed as base and extent offsets.
+///
+/// `start` / `end` are the normalized (min/max) bounds; the affinity and
+/// directionality fields match Flutter's `TextSelection`.
+@derive(Copy, Eq, Show)
+pub struct TextSelection {
+    pub base_offset: i64
+    pub extent_offset: i64
+    pub affinity: TextAffinity
+    pub is_directional: bool
+}
+
+/// `TextSelection(baseOffset: ..., extentOffset: ..., affinity: ..., isDirectional: ...)`.
+pub fn TextSelection.new(base_offset: i64, extent_offset: i64, affinity: TextAffinity, is_directional: bool) -> TextSelection {
+    TextSelection { base_offset, extent_offset, affinity, is_directional }
+}
+
+/// `TextSelection.collapsed(offset: ...)`: zero-width selection at `offset`.
+pub fn TextSelection.collapsed(offset: i64, affinity: TextAffinity) -> TextSelection {
+    TextSelection { base_offset: offset, extent_offset: offset, affinity, is_directional: false }
+}
+
+/// `TextSelection.fromPosition(position)`: collapsed at a text position.
+pub fn TextSelection.from_position(position: TextPosition) -> TextSelection {
+    TextSelection { base_offset: position.offset, extent_offset: position.offset, affinity: position.affinity, is_directional: false }
+}
+
+/// The invalid selection `(-1, -1)`.
+pub fn TextSelection.invalid() -> TextSelection {
+    TextSelection { base_offset: -1, extent_offset: -1, affinity: .Downstream, is_directional: false }
+}
+
+/// `isValid`: both base and extent non-negative.
+pub fn TextSelection.is_valid(s: TextSelection) -> bool {
+    s.base_offset >= 0 && s.extent_offset >= 0
+}
+
+/// `isCollapsed`: base == extent.
+pub fn TextSelection.is_collapsed(s: TextSelection) -> bool {
+    s.base_offset == s.extent_offset
+}
+
+/// `isNormalized`: base precedes or equals extent.
+pub fn TextSelection.is_normalized(s: TextSelection) -> bool {
+    s.base_offset <= s.extent_offset
+}
+
+/// `start`: the normalized start bound.
+pub fn TextSelection.start(s: TextSelection) -> i64 {
+    if s.base_offset < s.extent_offset { s.base_offset } else { s.extent_offset }
+}
+
+/// `end`: the normalized end bound.
+pub fn TextSelection.end(s: TextSelection) -> i64 {
+    if s.base_offset < s.extent_offset { s.extent_offset } else { s.base_offset }
+}
+
+/// The origin position with the affinity Flutter derives for `base`.
+pub fn TextSelection.base(s: TextSelection) -> TextPosition {
+    let affinity = if !TextSelection.is_valid(s) || s.base_offset == s.extent_offset {
+        s.affinity
+    } else if s.base_offset < s.extent_offset {
+        TextAffinity.Downstream
+    } else {
+        TextAffinity.Upstream
+    }
+    TextPosition { offset: s.base_offset, affinity }
+}
+
+/// The terminal position with the affinity Flutter derives for `extent`.
+pub fn TextSelection.extent(s: TextSelection) -> TextPosition {
+    let affinity = if !TextSelection.is_valid(s) || s.base_offset == s.extent_offset {
+        s.affinity
+    } else if s.base_offset < s.extent_offset {
+        TextAffinity.Upstream
+    } else {
+        TextAffinity.Downstream
+    }
+    TextPosition { offset: s.extent_offset, affinity }
+}
+
+/// `copyWith`: a copy with the given fields overridden.
+pub fn TextSelection.copy_with(s: TextSelection, base_offset: i64, extent_offset: i64, affinity: TextAffinity, is_directional: bool) -> TextSelection {
+    TextSelection { base_offset, extent_offset, affinity, is_directional }
+}
+
+/// `extendTo(position)`: pivot the extent to the given position, holding base.
+pub fn TextSelection.extend_to(s: TextSelection, position: TextPosition) -> TextSelection {
+    if TextSelection.extent(s) == position {
+        return s
+    }
+    TextSelection { base_offset: s.base_offset, extent_offset: position.offset, affinity: position.affinity, is_directional: s.is_directional }
+}
+
+/// `expandTo(position)`: grow the selection to include the position.
+pub fn TextSelection.expand_to(s: TextSelection, position: TextPosition) -> TextSelection {
+    let start = TextSelection.start(s)
+    let end = TextSelection.end(s)
+    if position.offset >= start && position.offset <= end {
+        return s
+    }
+    let normalized = s.base_offset <= s.extent_offset
+    if position.offset <= start {
+        return TextSelection.new(
+            if normalized { position.offset } else { s.base_offset },
+            if normalized { s.extent_offset } else { position.offset },
+            position.affinity,
+            s.is_directional,
+        )
+    }
+    TextSelection.new(
+        if normalized { s.base_offset } else { position.offset },
+        if normalized { position.offset } else { s.extent_offset },
+        position.affinity,
+        s.is_directional,
+    )
+}
+
+/// The current text, selection, and composing state for editing a run of text.
+@derive(Eq, Show)
+pub struct TextEditingValue {
+    pub text: str
+    pub selection: TextSelection
+    pub composing: TextRange
+}
+
+/// `TextEditingValue(text: '', selection: collapsed(-1), composing: empty)`.
+pub fn TextEditingValue.empty() -> TextEditingValue {
+    TextEditingValue { text: "", selection: TextSelection.invalid(), composing: TEXT_RANGE_EMPTY }
+}
+
+/// `TextEditingValue(...)` with the given fields.
+pub fn TextEditingValue.new(move text: str, selection: TextSelection, composing: TextRange) -> TextEditingValue {
+    TextEditingValue { text, selection, composing }
+}
+
+/// `copyWith`: a copy with the given fields overridden (all required).
+pub fn TextEditingValue.copy_with(v: TextEditingValue, move text: str, selection: TextSelection, composing: TextRange) -> TextEditingValue {
+    TextEditingValue { text, selection, composing }
+}
+
+/// `isComposingRangeValid`: the composing range is normalized and within text.
+pub fn TextEditingValue.is_composing_range_valid(v: TextEditingValue) -> bool {
+    v.composing.fits(v.text)
+}
+
+/// `replaced(replacementRange, replacementString)`: replace a text range,
+/// adjusting the selection and composing ranges to track the same substrings.
+pub fn TextEditingValue.replaced(v: TextEditingValue, replacement_range: TextRange, replacement_string: str) -> TextEditingValue {
+    if !replacement_range.fits(v.text) {
+        return v.clone()
+    }
+    let new_text = splice(v.text, replacement_range.start, replacement_range.end, replacement_string)
+    let replaced_len = replacement_range.end - replacement_range.start
+    if replaced_len == replacement_string.len().to_i64() {
+        return TextEditingValue.copy_with(v, move new_text, v.selection, v.composing)
+    }
+    let adjusted_selection = TextSelection.new(
+        adjust_index(v.selection.base_offset, replacement_range, replacement_string),
+        adjust_index(v.selection.extent_offset, replacement_range, replacement_string),
+        .Downstream,
+        false,
+    )
+    let adjusted_composing = TextRange.new(
+        adjust_index(v.composing.start, replacement_range, replacement_string),
+        adjust_index(v.composing.end, replacement_range, replacement_string),
+    )
+    TextEditingValue.new(new_text, adjusted_selection, adjusted_composing)
+}
+
+// ---------------------------------------------------------------------------
+// Editing helpers (Pulse conveniences modelling Flutter's EditableText ops).
+// ---------------------------------------------------------------------------
+
+/// Inserts `inserted` at the current selection (replacing it if non-empty),
+/// placing a collapsed caret just after the inserted text.
+pub fn TextEditingValue.insert_text(v: TextEditingValue, inserted: str) -> TextEditingValue {
+    if !TextRange.new(v.selection.start(), v.selection.end()).fits(v.text) {
+        return v.clone()
+    }
+    let start = v.selection.start()
+    let end = v.selection.end()
+    let new_text = splice(v.text, start, end, inserted)
+    let caret = start + inserted.len().to_i64()
+    TextEditingValue.new(new_text, TextSelection.collapsed(caret, .Downstream), TEXT_RANGE_EMPTY)
+}
+
+/// Deletes the current selection, or (when collapsed) the character before the
+/// caret. Never splits a multi-byte UTF-8 character.
+pub fn TextEditingValue.backspace(v: TextEditingValue) -> TextEditingValue {
+    if !TextRange.new(v.selection.start(), v.selection.end()).fits(v.text) {
+        return v.clone()
+    }
+    let start = v.selection.start()
+    let end = v.selection.end()
+    if start != end {
+        let new_text = splice(v.text, start, end, "")
+        return TextEditingValue.new(new_text, TextSelection.collapsed(start, .Downstream), TEXT_RANGE_EMPTY)
+    }
+    if start <= 0 {
+        return v.clone()
+    }
+    let prev = v.text.floor_char_boundary(start.to_u64() - 1)
+    let new_text = splice(v.text, prev.to_i64(), start, "")
+    TextEditingValue.new(new_text, TextSelection.collapsed(prev.to_i64(), .Downstream), TEXT_RANGE_EMPTY)
+}
+
+/// Deletes the current selection, or (when collapsed) the character after the
+/// caret. Never splits a multi-byte UTF-8 character.
+pub fn TextEditingValue.delete_forward(v: TextEditingValue) -> TextEditingValue {
+    if !TextRange.new(v.selection.start(), v.selection.end()).fits(v.text) {
+        return v.clone()
+    }
+    let start = v.selection.start()
+    let end = v.selection.end()
+    if start != end {
+        let new_text = splice(v.text, start, end, "")
+        return TextEditingValue.new(new_text, TextSelection.collapsed(start, .Downstream), TEXT_RANGE_EMPTY)
+    }
+    if start >= v.text.len().to_i64() {
+        return v.clone()
+    }
+    let decoded = std.text.decode_char(v.text, start.to_u64())
+    let next = start + decoded.len.to_i64()
+    let new_text = splice(v.text, start, next, "")
+    TextEditingValue.new(new_text, TextSelection.collapsed(start, .Downstream), TEXT_RANGE_EMPTY)
+}
+
+/// Selects the entire text: base 0, extent `text.len()`.
+pub fn TextEditingValue.select_all(v: TextEditingValue) -> TextEditingValue {
+    let len = v.text.len().to_i64()
+    TextEditingValue.new(v.text.clone(), TextSelection.new(0, len, .Downstream, false), v.composing)
+}
+
+/// Moves the caret (collapsed selection) to the given `offset`, clamped to
+/// `[0, text.len()]` and rounded down to a UTF-8 boundary.
+pub fn TextEditingValue.move_cursor(v: TextEditingValue, offset: i64) -> TextEditingValue {
+    let len = v.text.len().to_i64()
+    let clamped = v.text.floor_char_boundary(clamp(offset, 0, len).to_u64()).to_i64()
+    TextEditingValue.new(v.text.clone(), TextSelection.collapsed(clamped, .Downstream), v.composing)
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers.
+// ---------------------------------------------------------------------------
+
+fn clamp(x: i64, lo: i64, hi: i64) -> i64 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+/// Adjusts an original index to the corresponding index after replacing
+/// `[replacement_range.start, replacement_range.end)` with `replacement_string`.
+fn adjust_index(original: i64, replacement_range: TextRange, replacement_string: str) -> i64 {
+    let replaced_length = if original <= replacement_range.start && original < replacement_range.end {
+        0i64
+    } else {
+        replacement_string.len().to_i64()
+    }
+    let removed_length = clamp(original, replacement_range.start, replacement_range.end) - replacement_range.start
+    original + replaced_length - removed_length
+}
+
+/// Returns `text` with the `[from, to)` range replaced by `inserted`.
+fn splice(text: str, from: i64, to: i64, inserted: str) -> str {
+    let before = text[0..from.to_u64()].clone()
+    let after = text[to.to_u64()..text.len()].clone()
+    let out = before
+    out.push(inserted)
+    out.push(after)
+    out
+}

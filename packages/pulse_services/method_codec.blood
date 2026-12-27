@@ -1,0 +1,124 @@
+namespace pulse_services
+
+// Port of `MethodCall`, `MethodCodec`, and `StandardMethodCodec` from
+// packages/flutter/lib/src/services/message_codec.dart and message_codecs.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// A command object representing the invocation of a named method.
+pub struct MethodCall {
+    pub method: str
+    pub arguments: StandardValue
+}
+
+pub fn MethodCall.new(move method: str, move arguments: StandardValue) -> MethodCall {
+    MethodCall { method, arguments }
+}
+
+/// A decoded reply envelope: either a successful result or an error carrying
+/// Flutter's `PlatformException` fields (code / message / details).
+///
+/// Deviation: upstream also carries an optional native `stacktrace` as a fourth
+/// element in the error envelope. `decode_envelope` accepts and discards it
+/// (preserving wire compatibility) because this ticket's envelope model omits
+/// it; see docs/evidence/T-013.md.
+pub enum MethodEnvelope {
+    Success(StandardValue),
+    Error {
+        code: str
+        message: Option<str>
+        details: StandardValue
+    },
+}
+
+/// The standard method codec. Stateless; the unit value only namespaces the
+/// methods under a `StandardMethodCodec` name.
+@derive(Copy, Eq, Show)
+pub struct StandardMethodCodec {}
+
+pub fn StandardMethodCodec.new() -> StandardMethodCodec {
+    StandardMethodCodec {}
+}
+
+/// Encodes a method call as the concatenation of the method-name string value
+/// and the arguments value.
+pub fn StandardMethodCodec.encode_method_call(_c: StandardMethodCodec, move call: MethodCall) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    write_value(mut b, StandardValue.String(call.method))
+    write_value(mut b, call.arguments)
+    b.into_vec()
+}
+
+/// Decodes a method call; the first value must be a String method name and the
+/// payload must be fully consumed.
+pub fn StandardMethodCodec.decode_method_call(_c: StandardMethodCodec, data: [u8]) -> MethodCall fails { CodecError } {
+    let (method, p1) = read_value(data, 0)?
+    let (arguments, p2) = read_value(data, p1)?
+    match method {
+        .String(name) => {
+            if p2 != data.len() {
+                fail CodecError.InvalidMethodCall
+            }
+            MethodCall.new(move name, move arguments)
+        },
+        _ => fail CodecError.InvalidMethodCall,
+    }
+}
+
+/// Encodes a success envelope: a zero byte followed by the result value.
+pub fn StandardMethodCodec.encode_success_envelope(_c: StandardMethodCodec, move result: StandardValue) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    write_value(mut b, result)
+    b.into_vec()
+}
+
+/// Encodes an error envelope: a one byte, then code string, message (or null),
+/// and details values.
+pub fn StandardMethodCodec.encode_error_envelope(_c: StandardMethodCodec, code: str, message: Option<str>, move details: StandardValue) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(1)
+    write_value(mut b, StandardValue.String(code.clone()))
+    match message {
+        .None => write_value(mut b, StandardValue.Null),
+        .Some(m) => write_value(mut b, StandardValue.String(m.clone())),
+    }
+    write_value(mut b, details)
+    b.into_vec()
+}
+
+/// Decodes a reply envelope. A zero first byte denotes success; otherwise the
+/// following values are the error code (String), message (String or null),
+/// details, and an optional (discarded) stacktrace.
+pub fn StandardMethodCodec.decode_envelope(_c: StandardMethodCodec, data: [u8]) -> MethodEnvelope fails { CodecError } {
+    if data.len() == 0 {
+        fail CodecError.InvalidEnvelope
+    }
+    let (first, p1) = take_u8(data, 0)?
+    if first == 0 {
+        let (v, _p2) = read_value(data, p1)?
+        MethodEnvelope.Success(v)
+    } else {
+        let (code, p2) = read_value(data, p1)?
+        let (message, p3) = read_value(data, p2)?
+        let (details, p4) = read_value(data, p3)?
+        // Accept and discard an optional 4th element (native stacktrace).
+        let end = if p4 < data.len() {
+            let (trace, p5) = read_value(data, p4)?
+            match trace {
+                .Null => p5,
+                .String(_) => p5,
+                _ => fail CodecError.InvalidEnvelope,
+            }
+        } else {
+            p4
+        }
+        if end != data.len() {
+            fail CodecError.InvalidEnvelope
+        }
+        match (code, message) {
+            (.String(c), .Null) => MethodEnvelope.Error { code: c, message: .None, details },
+            (.String(c), .String(m)) => MethodEnvelope.Error { code: c, message: .Some(m), details },
+            _ => fail CodecError.InvalidEnvelope,
+        }
+    }
+}
