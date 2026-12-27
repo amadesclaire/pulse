@@ -1,0 +1,115 @@
+namespace pulse_localizations
+
+// Adapted from Flutter app_test.dart and localizations_test.dart (BSD-3-Clause,
+// Copyright 2014 The Flutter Authors. See THIRD_PARTY_NOTICES.md).
+fn locales(tags: str) -> Vec<Locale> {
+    let result = Vec.new<Locale>()
+    if !tags.is_empty() {
+        for tag in tags.split(" ") {
+            result.push(try { Locale.parse_language_tag(tag)? } catch { _ => { assert false; Locale.new("invalid") } })
+        }
+    }
+    result
+}
+
+fn resolve(preferred: str, supported: str) -> str {
+    basic_locale_list_resolution(locales(preferred), locales(supported)).to_language_tag()
+}
+
+test "basicLocaleListResolution" {
+    assert resolve("zh un en", "en") == "en"
+    assert resolve("en en-US", "en-US") == "en-US"
+    assert resolve("zh-Hant-HK", "zh-HK zh-Hant") == "zh-Hant"
+    assert resolve("zh zh-Hant-TW", "zh-Hant-TW") == "zh-Hant-TW"
+    assert resolve("en ar-TN", "de fr-TN") == "fr-TN"
+    assert resolve("tn", "zh un en") == "zh"
+}
+
+test "preference lookahead and first supported ties" {
+    assert resolve("", "fr en") == "fr"
+    assert resolve("zh-Hant-HK", "zh-Hant zh-Hant-HK") == "zh-Hant-HK"
+    assert resolve("zh-Hant-HK", "zh zh-Hans-HK") == "zh-Hans-HK"
+    assert resolve("en-AU fr", "en-US en-GB fr") == "en-US"
+    assert resolve("en-AU en-GB", "en-US en-GB") == "en-GB"
+    assert resolve("it en-AU fr", "en-US fr") == "fr"
+    assert resolve("it en-AU ja fr", "en-US fr") == "en-US"
+    assert resolve("it-CA es-US", "de fr-CA en-US") == "fr-CA"
+}
+
+test "language tags canonicalize case and deprecated subtags" {
+    assert Locale.new("en").to_language_tag() == "en"
+    assert Locale.from_subtags("zh", .Some("Hans"), .Some("CN")).to_language_tag() == "zh-Hans-CN"
+    assert locales("ZH-hANS-cn")[0].to_language_tag() == "zh-Hans-CN"
+    assert locales("es-419")[0].to_language_tag() == "es-419"
+    assert locales("iw-DD")[0].to_language_tag() == "he-DE"
+    assert locales("en-us")[0] == Locale.from_subtags("en", .None, .Some("US"))
+}
+
+test "malformed and unsupported tags fail with InvalidArgument" {
+    for tag in ["", "a", "en-", "-en", "en_US", "en--US", "en-1234", "fr-1a", "es-4a9", "en-US-GB", "zh-Hant-HK-x", "é", "abcdefghi"] {
+        let rejected = try {
+            let _value = Locale.parse_language_tag(tag)?
+            false
+        } catch { pulse_foundation.FoundationError.InvalidArgument => true, _ => { assert false; false } }
+        assert rejected
+    }
+}
+
+test "direction follows locale even when labels fall back to English" {
+    for l in locales("ar he fa ps ur yi sd dv ug ku-Arab ku-Arab-IQ") {
+        assert l.is_rtl()
+        assert WidgetsLocalizations.new(l).text_direction == pulse_display_list.TextDirection.Rtl
+    }
+    for l in locales("en fr de es ja ku ku-Latn") {
+        assert !l.is_rtl()
+        assert WidgetsLocalizations.new(l).text_direction == pulse_display_list.TextDirection.Ltr
+    }
+}
+
+test "English translations exist for all requested WidgetsLocalizations properties" {
+    let w = WidgetsLocalizations.new(Locale.new("en"))
+    assert w.reorder_item_to_start == "Move to the start"
+    assert w.reorder_item_to_end == "Move to the end"
+    assert w.reorder_item_up == "Move up"
+    assert w.reorder_item_down == "Move down"
+    assert w.reorder_item_left == "Move left"
+    assert w.reorder_item_right == "Move right"
+    assert w.copy_button_label == "Copy"
+    assert w.cut_button_label == "Cut"
+    assert w.paste_button_label == "Paste"
+    assert w.select_all_button_label == "Select all"
+}
+
+fn check_language(code: str, copy_label: str, cancel: str, decimal: str, time: str, date: str) {
+    let registry = LocalizationsRegistry.new(locales("$code-US"), locales("de $code"))
+    assert registry.locale == Locale.new(code)
+    assert registry.widgets.copy_button_label == copy_label
+    let m = registry.material
+    assert m.cancel_button_label == cancel
+    assert m.format_decimal(-1234567) == decimal
+    assert m.format_time_of_day(9, 5, false) == time
+    assert m.format_compact_date(2024, 3, 5) == date
+}
+
+test "registry uses base language ARBs and intl yMd and decimalPattern" {
+    check_language("en", "Copy", "Cancel", "-1,234,567", "9:05 AM", "3/5/2024")
+    check_language("fr", "Copier", "Annuler", "-1 234 567", "09:05", "05/03/2024")
+    check_language("es", "Copiar", "Cancelar", "-1.234.567", "9:05", "5/3/2024")
+    check_language("de", "Kopieren", "Abbrechen", "-1.234.567", "09:05", "5.3.2024")
+    check_language("ja", "コピー", "キャンセル", "-1,234,567", "9:05", "2024/3/5")
+    check_language("ar", "نسخ", "الإلغاء", "‎-1,234,567", "9:05 ص", "5‏/3‏/2024")
+    check_language("he", "העתקה", "ביטול", "‎-1,234,567", "9:05", "5.3.2024")
+}
+
+test "midnight noon forced clock and integer boundaries" {
+    let en = MaterialLocalizations.new(Locale.new("en"))
+    assert en.format_time_of_day(0, 0, false) == "12:00 AM"
+    assert en.format_time_of_day(12, 1, false) == "12:01 PM"
+    assert en.format_time_of_day(0, 9, true) == "00:09"
+    assert en.format_decimal(0) == "0"
+    assert en.format_decimal(std.i64.MIN) == "-9,223,372,036,854,775,808"
+    assert en.format_decimal(std.i64.MAX) == "9,223,372,036,854,775,807"
+    let ar = MaterialLocalizations.new(Locale.new("ar"))
+    assert ar.format_time_of_day(23, 59, false) == "11:59 م"
+    assert ar.format_time_of_day(23, 59, true) == "23:59"
+}

@@ -1,0 +1,55 @@
+namespace pulse_localizations
+
+// GlobalMaterialLocalizations (Flutter Authors, BSD-3-Clause, see
+// THIRD_PARTY_NOTICES.md). Patterns verified against intl for the base locales.
+pub fn MaterialLocalizations.format_decimal(m: MaterialLocalizations, number: i64) -> str {
+    let separator = match m.language {
+        "fr" => " ", // U+202F narrow no-break space
+        "es" | "de" => ".",
+        _ => ",",
+    }
+    // Work on the signed representation so MIN never needs negation.
+    let digits = "$number"
+    let result = ""
+    let start: u64 = 0
+    if number < 0 {
+        if m.language == "ar" || m.language == "he" { result.push("‎") } // U+200E
+        result.push("-")
+        start = 1
+    }
+    for i in start..digits.len() {
+        if i != start && (digits.len() - i) % 3 == 0 { result.push(separator) }
+        result.push(digits[i..i+1])
+    }
+    result
+}
+
+fn two_digits(value: u8) -> str {
+    if value < 10 { "0$value" } else { "$value" }
+}
+
+pub fn MaterialLocalizations.format_time_of_day(m: MaterialLocalizations, hour: u8, minute: u8, always_use_24_hour: bool) -> str requires hour < 24 && minute < 60 {
+    let minutes = two_digits(minute)
+    if !always_use_24_hour && (m.language == "en" || m.language == "ar") {
+        let period = if m.language == "ar" {
+            if hour < 12 { "ص" } else { "م" }
+        } else if hour < 12 { "AM" } else { "PM" }
+        let h = if hour % 12 == 0 { 12 } else { hour % 12 }
+        return "$h:$minutes $period"
+    }
+    match m.language {
+        "es" | "ja" | "he" => "$hour:$minutes",
+        _ => "${two_digits(hour)}:$minutes",
+    }
+}
+
+pub fn MaterialLocalizations.format_compact_date(m: MaterialLocalizations, year: i32, month: u8, day: u8) -> str {
+    match m.language {
+        "fr" => "${two_digits(day)}/${two_digits(month)}/$year",
+        "de" | "he" => "$day.$month.$year",
+        "ja" => "$year/$month/$day",
+        "ar" => "$day‏/$month‏/$year", // U+200F before each slash
+        "es" => "$day/$month/$year",
+        _ => "$month/$day/$year",
+    }
+}

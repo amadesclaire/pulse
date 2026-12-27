@@ -1,11 +1,149 @@
 namespace pulse_localizations
 
-/// Placeholder marker replaced by T-016 (Locale, TextDirection resolution, WidgetsLocalizations, MaterialLocalizations).
-pub fn package_ready() -> bool {
-    let _d = pulse_display_list.TextDirection.Ltr
-    true
+// Adapted from Flutter dart:ui Locale and widgets/app.dart.
+// Copyright 2014 The Flutter Authors. BSD-3-Clause, see THIRD_PARTY_NOTICES.md.
+@derive(Eq, Hash, Show)
+pub struct Locale {
+    pub language_code: str,
+    pub script_code: Option<str>,
+    pub country_code: Option<str>,
 }
 
-test "pulse_localizations baseline smoke" {
-    assert package_ready()
+pub fn Locale.new(language_code: str) -> Locale {
+    Locale.from_subtags(language_code, .None, .None)
+}
+
+pub fn Locale.from_subtags(language_code: str, script_code: Option<str>, country_code: Option<str>) -> Locale {
+    let country: Option<str> = .None
+    if country_code is .Some(c) {
+        if !c.is_empty() { country = .Some(canonical_region(c)) }
+    }
+    Locale {
+        language_code: canonical_language(language_code),
+        script_code: script_code.clone(),
+        country_code: country,
+    }
+}
+
+pub fn Locale.to_language_tag(l: Locale) -> str {
+    let tag = l.language_code.clone()
+    if l.script_code is .Some(s) {
+        if !s.is_empty() { tag.push("-$s") }
+    }
+    if l.country_code is .Some(c) { tag.push("-$c") }
+    tag
+}
+
+// Validate ASCII before slicing. Uppercase the first upper_count letters.
+fn letters(part: str, upper_count: u64) -> str fails { pulse_foundation.FoundationError } {
+    let lower = "abcdefghijklmnopqrstuvwxyz"
+    let upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let result = ""
+    for i in 0..part.len() {
+        let b = part.byte(i).to_u64()
+        let n = if b >= 65 && b <= 90 { b - 65 }
+            else if b >= 97 && b <= 122 { b - 97 }
+            else { fail pulse_foundation.FoundationError.InvalidArgument }
+        if i < upper_count { result.push(upper[n..n+1]) }
+        else { result.push(lower[n..n+1]) }
+    }
+    result
+}
+
+/// BCP-47 language, optional script and optional region. No variants or extensions.
+pub fn Locale.parse_language_tag(tag: str) -> Locale fails { pulse_foundation.FoundationError } {
+    let parts = tag.split("-")
+    if parts.is_empty() || parts.len() > 3 || parts[0].len() < 2 || parts[0].len() > 8 {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    let language = letters(parts[0], 0)?
+    let script: Option<str> = .None
+    let country: Option<str> = .None
+    let i: u64 = 1
+    if i < parts.len() && parts[i].len() == 4 {
+        script = .Some(letters(parts[i], 1)?)
+        i += 1
+    }
+    if i < parts.len() {
+        let c = parts[i]
+        if i + 1 != parts.len() { fail pulse_foundation.FoundationError.InvalidArgument }
+        if c.len() == 2 { country = .Some(letters(c, 2)?) }
+        else if c.len() == 3 {
+            for b in c.chars() {
+                if b < 48 || b > 57 { fail pulse_foundation.FoundationError.InvalidArgument }
+            }
+            country = .Some(c.clone())
+        } else { fail pulse_foundation.FoundationError.InvalidArgument }
+    }
+    Locale.from_subtags(language, script, country)
+}
+
+pub fn Locale.is_rtl(l: Locale) -> bool {
+    match l.language_code {
+        "ar" | "fa" | "he" | "ps" | "ur" | "yi" | "sd" | "dv" | "ug" => true,
+        "ku" => l.script_code == Option.Some("Arab"),
+        _ => false,
+    }
+}
+
+fn remember(mut index: Map<str, u64>, key: str, i: u64) {
+    if !index.contains(key) { index.insert(key.clone(), i) }
+}
+
+pub fn basic_locale_list_resolution(preferred_locales: Vec<Locale>, supported_locales: Vec<Locale>) -> Locale requires !supported_locales.is_empty() {
+    if preferred_locales.is_empty() { return supported_locales[0].clone() }
+    let exact = Map.new<Locale, u64>()
+    let scripts = Map.new<str, u64>()
+    let regions = Map.new<str, u64>()
+    let languages = Map.new<str, u64>()
+    let countries = Map.new<str, u64>()
+    for i in 0..supported_locales.len() {
+        let l = supported_locales[i]
+        let lang = l.language_code
+        exact.insert(l.clone(), i)
+        remember(mut languages, lang, i)
+        if l.script_code is .Some(s) { remember(mut scripts, "$lang-$s", i) }
+        if l.country_code is .Some(c) {
+            remember(mut regions, "$lang-$c", i)
+            remember(mut countries, c, i)
+        }
+    }
+    let language: Option<u64> = .None
+    let country: Option<u64> = .None
+    for i in 0..preferred_locales.len() {
+        let l = preferred_locales[i]
+        let lang = l.language_code
+        if exact.contains(l) { return l.clone() }
+        if l.script_code is .Some(s) {
+            if scripts.lookup("$lang-$s") is .Some(j) { return supported_locales[j].clone() }
+        }
+        if l.country_code is .Some(c) {
+            if regions.lookup("$lang-$c") is .Some(j) { return supported_locales[j].clone() }
+            if country is .None { country = countries.lookup(c) }
+        }
+        // A deferred language match gives just one more preference a chance.
+        if language is .Some(j) { return supported_locales[j].clone() }
+        language = languages.lookup(lang)
+        if i == 0 && (preferred_locales.len() == 1 || preferred_locales[1].language_code != lang) {
+            if language is .Some(j) { return supported_locales[j].clone() }
+        }
+    }
+    if language is .Some(j) { return supported_locales[j].clone() }
+    if country is .Some(j) { return supported_locales[j].clone() }
+    supported_locales[0].clone()
+}
+
+pub struct LocalizationsRegistry {
+    pub locale: Locale,
+    pub widgets: WidgetsLocalizations,
+    pub material: MaterialLocalizations,
+}
+
+pub fn LocalizationsRegistry.new(preferred: Vec<Locale>, supported: Vec<Locale>) -> LocalizationsRegistry requires !supported.is_empty() {
+    let locale = basic_locale_list_resolution(preferred, supported)
+    LocalizationsRegistry {
+        widgets: WidgetsLocalizations.new(locale),
+        material: MaterialLocalizations.new(locale),
+        locale: move locale,
+    }
 }
