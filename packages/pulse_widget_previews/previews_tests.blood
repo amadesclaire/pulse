@@ -1,0 +1,405 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_widget_previews
+
+// Behavioral tests for packages/pulse_widget_previews (T-048).
+//
+// Upstream flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/widget_previews/widget_previews.dart
+//     Preview defaults: group 'Default', optional name/size/textScaleFactor/brightness
+//     PreviewBuilder.build uses group ?? 'Default'
+//     MultiPreview.previews expands one annotation into several Preview values
+//   packages/flutter/lib/widget_previews.dart
+//
+// Ticket contract extras (wave11 T-048): PreviewRegistry, PreviewHost snapshots
+// through PulseEngine + pulse_rasterizer, catalog JSON, golden diff.
+
+priv fn size(w: f64, h: f64) -> pulse_geometry.Size {
+    pulse_geometry.Size.new(w, h)
+}
+
+priv fn spec(id: str) -> PreviewSpec {
+    PreviewSpec.new(id)
+}
+
+priv fn red_label(move _ctx: PreviewContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.semantics_button(
+        "Preview",
+        "red",
+        pulse_widgets.decorated_box(
+            pulse_rendering.BoxDecoration { color: .Some(pulse_display_list.COLOR_RED) },
+            pulse_widgets.sized_box(.Some(40.0), .Some(20.0), pulse_widgets.center(pulse_widgets.text("Hi"))),
+        ),
+    )
+}
+
+priv fn blue_label(move _ctx: PreviewContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration { color: .Some(pulse_display_list.COLOR_BLUE) },
+        pulse_widgets.sized_box(.Some(40.0), .Some(20.0), pulse_widgets.center(pulse_widgets.text("Hi"))),
+    )
+}
+
+priv fn themed_fill(move ctx: PreviewContext) -> pulse_widgets.WidgetNode {
+    let color = if ctx.brightness == Brightness.Dark {
+        pulse_display_list.COLOR_WHITE
+    } else {
+        pulse_display_list.COLOR_BLACK
+    }
+    pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration { color: .Some(color) },
+        pulse_widgets.sized_box(.Some(ctx.size.width), .Some(ctx.size.height), pulse_widgets.text("theme")),
+    )
+}
+
+priv fn register_ok(mut r: PreviewRegistry, move s: PreviewSpec, build: fn(move PreviewContext) -> pulse_widgets.WidgetNode) -> bool {
+    let outcome = try {
+        r.register(move s, build)?
+        true
+    } catch {
+        PreviewError.DuplicateId => false,
+        PreviewError.NotFound => false,
+        PreviewError.InvalidId => false,
+        PreviewError.InvalidSize => false,
+        PreviewError.InvalidScale => false,
+        PreviewError.InvalidDevicePixelRatio => false,
+        PreviewError.InvalidGroup => false,
+        PreviewError.RenderFailed => false,
+    }
+    outcome
+}
+
+priv fn register_err(mut r: PreviewRegistry, move s: PreviewSpec, build: fn(move PreviewContext) -> pulse_widgets.WidgetNode) -> Option<PreviewError> {
+    let outcome = try {
+        r.register(move s, build)?
+        .None
+    } catch {
+        PreviewError.DuplicateId => .Some(PreviewError.DuplicateId),
+        PreviewError.NotFound => .Some(PreviewError.NotFound),
+        PreviewError.InvalidId => .Some(PreviewError.InvalidId),
+        PreviewError.InvalidSize => .Some(PreviewError.InvalidSize),
+        PreviewError.InvalidScale => .Some(PreviewError.InvalidScale),
+        PreviewError.InvalidDevicePixelRatio => .Some(PreviewError.InvalidDevicePixelRatio),
+        PreviewError.InvalidGroup => .Some(PreviewError.InvalidGroup),
+        PreviewError.RenderFailed => .Some(PreviewError.RenderFailed),
+    }
+    outcome
+}
+
+priv fn render_ok(r: PreviewRegistry, id: str) -> PreviewSnapshot {
+    let outcome: Option<PreviewSnapshot> = try {
+        Option.Some(PreviewHost.render(r, id)?)
+    } catch {
+        PreviewError.DuplicateId => .None,
+        PreviewError.NotFound => .None,
+        PreviewError.InvalidId => .None,
+        PreviewError.InvalidSize => .None,
+        PreviewError.InvalidScale => .None,
+        PreviewError.InvalidDevicePixelRatio => .None,
+        PreviewError.InvalidGroup => .None,
+        PreviewError.RenderFailed => .None,
+    }
+    match outcome {
+        .Some(s) => s,
+        .None => {
+            assert false
+            PreviewSnapshot.empty()
+        },
+    }
+}
+
+test "Preview defaults match Flutter @Preview annotation" {
+    let p = Preview.new()
+    assert p.group == "Default"
+    assert p.name.is_none()
+    assert p.size.is_none()
+    assert p.text_scale_factor.is_none()
+    assert p.brightness.is_none()
+    let s = PreviewSpec.new("chip")
+    assert s.group == "Default"
+    assert s.device_pixel_ratio == 1.0
+    assert s.name.is_none()
+}
+
+test "PreviewBuilder.build uses Default group when unset" {
+    let b = PreviewBuilder.new()
+    b.name = .Some("Chip")
+    let p = b.build()
+    assert p.group == "Default"
+    assert p.name == .Some("Chip")
+}
+
+test "PreviewBuilder copies Preview fields" {
+    let p = Preview.new()
+    p.group = "Buttons"
+    p.name = .Some("Primary")
+    p.size = .Some(size(120.0, 48.0))
+    p.text_scale_factor = .Some(1.5)
+    p.brightness = .Some(Brightness.Dark)
+    let built = p.to_builder().build()
+    assert built.group == "Buttons"
+    assert built.name == .Some("Primary")
+    assert built.size == .Some(size(120.0, 48.0))
+    assert built.text_scale_factor == .Some(1.5)
+    assert built.brightness == .Some(Brightness.Dark)
+}
+
+test "MultiPreview.transform returns each Preview" {
+    let light = Preview.new()
+    light.name = .Some("Light")
+    light.brightness = .Some(Brightness.Light)
+    let dark = Preview.new()
+    dark.name = .Some("Dark")
+    dark.brightness = .Some(Brightness.Dark)
+    let multi = MultiPreview.new()
+    multi.previews.push(light)
+    multi.previews.push(dark)
+    let expanded = multi.transform()
+    assert expanded.len() == 2
+    assert expanded[0].name == .Some("Light")
+    assert expanded[1].brightness == .Some(Brightness.Dark)
+}
+
+test "registry registers named preview builders and lists them in order" {
+    let r = PreviewRegistry.new()
+    let a = spec("home.light")
+    a.name = .Some("Home")
+    a.group = "Screens"
+    let b = spec("home.dark")
+    b.name = .Some("Home")
+    b.group = "Screens"
+    b.brightness = .Some(Brightness.Dark)
+    assert register_ok(mut r, move a, red_label)
+    assert register_ok(mut r, move b, blue_label)
+    assert r.len() == 2
+    let ids = r.ids()
+    assert ids.len() == 2
+    assert ids[0] == "home.light"
+    assert ids[1] == "home.dark"
+    match r.get("home.light") {
+        .Some(spec_found) => assert spec_found.group == "Screens",
+        .None => assert false,
+    }
+}
+
+test "registry filters by group and name" {
+    let r = PreviewRegistry.new()
+    let a = spec("a")
+    a.name = .Some("Chip")
+    a.group = "Buttons"
+    let b = spec("b")
+    b.name = .Some("Chip")
+    b.group = "Cards"
+    let c = spec("c")
+    c.name = .Some("Fab")
+    c.group = "Buttons"
+    assert register_ok(mut r, move a, red_label)
+    assert register_ok(mut r, move b, red_label)
+    assert register_ok(mut r, move c, blue_label)
+    let buttons = r.filter_group("Buttons")
+    assert buttons.len() == 2
+    assert buttons[0].id == "a"
+    assert buttons[1].id == "c"
+    let chips = r.filter_name("Chip")
+    assert chips.len() == 2
+    assert chips[0].id == "a"
+    assert chips[1].id == "b"
+    assert r.filter_group("Missing").is_empty()
+    assert r.filter_name("Missing").is_empty()
+}
+
+test "duplicate preview IDs fail cleanly" {
+    let r = PreviewRegistry.new()
+    assert register_ok(mut r, spec("dup"), red_label)
+    let err = register_err(mut r, spec("dup"), blue_label)
+    assert err == .Some(PreviewError.DuplicateId)
+    assert r.len() == 1
+}
+
+test "empty preview id is rejected" {
+    let r = PreviewRegistry.new()
+    let err = register_err(mut r, spec(""), red_label)
+    assert err == .Some(PreviewError.InvalidId)
+    assert r.len() == 0
+}
+
+test "invalid size is rejected" {
+    let r = PreviewRegistry.new()
+    let zero = spec("zero")
+    zero.size = .Some(size(0.0, 40.0))
+    assert register_err(mut r, move zero, red_label) == .Some(PreviewError.InvalidSize)
+    let neg = spec("neg")
+    neg.size = .Some(size(40.0, -1.0))
+    assert register_err(mut r, move neg, red_label) == .Some(PreviewError.InvalidSize)
+    let nan = spec("nan")
+    nan.size = .Some(size(std.f64.NAN, 40.0))
+    assert register_err(mut r, move nan, red_label) == .Some(PreviewError.InvalidSize)
+    let inf = spec("inf")
+    inf.size = .Some(size(std.f64.INFINITY, 40.0))
+    assert register_err(mut r, move inf, red_label) == .Some(PreviewError.InvalidSize)
+    assert r.len() == 0
+}
+
+test "invalid text scale is rejected" {
+    let r = PreviewRegistry.new()
+    let zero = spec("scale0")
+    zero.text_scale_factor = .Some(0.0)
+    assert register_err(mut r, move zero, red_label) == .Some(PreviewError.InvalidScale)
+    let neg = spec("scaleneg")
+    neg.text_scale_factor = .Some(-2.0)
+    assert register_err(mut r, move neg, red_label) == .Some(PreviewError.InvalidScale)
+    let nan = spec("scalenan")
+    nan.text_scale_factor = .Some(std.f64.NAN)
+    assert register_err(mut r, move nan, red_label) == .Some(PreviewError.InvalidScale)
+    assert r.len() == 0
+}
+
+test "invalid device pixel ratio is rejected" {
+    let r = PreviewRegistry.new()
+    let bad = spec("dpr")
+    bad.device_pixel_ratio = 0.0
+    assert register_err(mut r, move bad, red_label) == .Some(PreviewError.InvalidDevicePixelRatio)
+}
+
+test "PreviewHost renders RGBA8888 surface, hash, semantics JSON, and PPM" {
+    let r = PreviewRegistry.new()
+    let s = spec("chip")
+    s.name = .Some("Chip")
+    s.size = .Some(size(80.0, 40.0))
+    assert register_ok(mut r, move s, red_label)
+    let snap = render_ok(r, "chip")
+    assert snap.render_width == 80
+    assert snap.render_height == 40
+    assert snap.surface.width == 80
+    assert snap.surface.height == 40
+    assert snap.surface.pixels.len() == 80 * 40 * 4
+    assert snap.pixel_hash == snap.surface.fnv1a_hash()
+    assert snap.pixel_hash != 0
+    assert snap.semantics_json.contains("Preview")
+    assert snap.ppm.len() > 8
+    assert snap.ppm[0] == 80
+    assert snap.ppm[1] == 54
+}
+
+test "light and dark brightness variants produce different pixel hashes" {
+    let r = PreviewRegistry.new()
+    let light = spec("theme.light")
+    light.size = .Some(size(32.0, 24.0))
+    light.brightness = .Some(Brightness.Light)
+    let dark = spec("theme.dark")
+    dark.size = .Some(size(32.0, 24.0))
+    dark.brightness = .Some(Brightness.Dark)
+    assert register_ok(mut r, move light, themed_fill)
+    assert register_ok(mut r, move dark, themed_fill)
+    let a = render_ok(r, "theme.light")
+    let b = render_ok(r, "theme.dark")
+    assert a.pixel_hash != b.pixel_hash
+    assert a.surface.get_pixel(0, 0) != b.surface.get_pixel(0, 0)
+}
+
+test "size variants change render dimensions and hashes" {
+    let r = PreviewRegistry.new()
+    let small = spec("size.small")
+    small.size = .Some(size(40.0, 20.0))
+    let large = spec("size.large")
+    large.size = .Some(size(80.0, 40.0))
+    assert register_ok(mut r, move small, red_label)
+    assert register_ok(mut r, move large, red_label)
+    let a = render_ok(r, "size.small")
+    let b = render_ok(r, "size.large")
+    assert a.render_width == 40
+    assert a.render_height == 20
+    assert b.render_width == 80
+    assert b.render_height == 40
+    assert a.pixel_hash != b.pixel_hash
+}
+
+test "pixel hashes are deterministic across independent renders" {
+    let r = PreviewRegistry.new()
+    let s = spec("det")
+    s.size = .Some(size(64.0, 32.0))
+    assert register_ok(mut r, move s, red_label)
+    let a = render_ok(r, "det")
+    let b = render_ok(r, "det")
+    assert a.pixel_hash == b.pixel_hash
+    assert a.surface.pixels == b.surface.pixels
+    assert a.semantics_json == b.semantics_json
+}
+
+test "golden comparison matches identical surfaces and detects diffs" {
+    let r = PreviewRegistry.new()
+    let s = spec("gold")
+    s.size = .Some(size(48.0, 24.0))
+    assert register_ok(mut r, move s, red_label)
+    let snap = render_ok(r, "gold")
+    let same = compare_golden(snap, snap.surface, 0)
+    assert same.matches
+    assert same.differing_pixels == 0
+    let other = PreviewRegistry.new()
+    let t = spec("gold2")
+    t.size = .Some(size(48.0, 24.0))
+    assert register_ok(mut other, move t, blue_label)
+    let changed = render_ok(other, "gold2")
+    let diff = compare_golden(snap, changed.surface, 0)
+    assert !diff.matches
+    assert diff.differing_pixels > 0
+}
+
+test "catalog JSON emits metadata, render dimensions, and pixel checksums" {
+    let r = PreviewRegistry.new()
+    let s = spec("catalog.chip")
+    s.name = .Some("Chip")
+    s.group = "Buttons"
+    s.size = .Some(size(80.0, 40.0))
+    s.brightness = .Some(Brightness.Light)
+    s.text_scale_factor = .Some(1.25)
+    s.device_pixel_ratio = 2.0
+    assert register_ok(mut r, move s, red_label)
+    let snaps = try {
+        PreviewHost.render_all(r)?
+    } catch {
+        PreviewError.DuplicateId => Vec.new<PreviewSnapshot>(),
+        PreviewError.NotFound => Vec.new<PreviewSnapshot>(),
+        PreviewError.InvalidId => Vec.new<PreviewSnapshot>(),
+        PreviewError.InvalidSize => Vec.new<PreviewSnapshot>(),
+        PreviewError.InvalidScale => Vec.new<PreviewSnapshot>(),
+        PreviewError.InvalidDevicePixelRatio => Vec.new<PreviewSnapshot>(),
+        PreviewError.InvalidGroup => Vec.new<PreviewSnapshot>(),
+        PreviewError.RenderFailed => Vec.new<PreviewSnapshot>(),
+    }
+    assert snaps.len() == 1
+    let json = catalog_json(snaps)
+    assert json.contains("\"id\":\"catalog.chip\"")
+    assert json.contains("\"name\":\"Chip\"")
+    assert json.contains("\"group\":\"Buttons\"")
+    assert json.contains("\"brightness\":\"light\"")
+    assert json.contains("\"render_width\":80")
+    assert json.contains("\"render_height\":40")
+    assert json.contains("\"device_pixel_ratio\":2")
+    let hash_text = "${snaps[0].pixel_hash}"
+    assert json.contains(hash_text)
+    assert json.contains("\"pixel_hash\":")
+}
+
+test "rendering an unknown preview id fails NotFound" {
+    let r = PreviewRegistry.new()
+    let outcome: Option<PreviewError> = try {
+        let _ = PreviewHost.render(r, "missing")?
+        Option.None
+    } catch {
+        PreviewError.DuplicateId => .Some(PreviewError.DuplicateId),
+        PreviewError.NotFound => .Some(PreviewError.NotFound),
+        PreviewError.InvalidId => .Some(PreviewError.InvalidId),
+        PreviewError.InvalidSize => .Some(PreviewError.InvalidSize),
+        PreviewError.InvalidScale => .Some(PreviewError.InvalidScale),
+        PreviewError.InvalidDevicePixelRatio => .Some(PreviewError.InvalidDevicePixelRatio),
+        PreviewError.InvalidGroup => .Some(PreviewError.InvalidGroup),
+        PreviewError.RenderFailed => .Some(PreviewError.RenderFailed),
+    }
+    assert outcome == .Some(PreviewError.NotFound)
+}
+
+test "scaffold remains ready" {
+    assert pulse_widget_previews_scaffold_ready()
+}

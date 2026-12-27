@@ -1,0 +1,79 @@
+namespace pulse_widget_previews
+
+// Named preview registry. Flutter discovers `@Preview` functions at compile
+// time; Pulse registers the same metadata plus a non-capturing builder.
+
+priv struct PreviewEntry {
+    spec: PreviewSpec
+    build: fn(move PreviewContext) -> pulse_widgets.WidgetNode
+}
+
+pub struct PreviewRegistry {
+    priv entries: Vec<PreviewEntry>
+}
+
+pub fn PreviewRegistry.new() -> PreviewRegistry {
+    PreviewRegistry { entries: Vec.new<PreviewEntry>() }
+}
+
+pub fn PreviewRegistry.len(r: PreviewRegistry) -> u64 {
+    r.entries.len()
+}
+
+pub fn PreviewRegistry.register(mut r: PreviewRegistry, move spec: PreviewSpec, build: fn(move PreviewContext) -> pulse_widgets.WidgetNode) fails { PreviewError } {
+    let checked = PreviewSpec.validate(move spec)?
+    for e in r.entries {
+        if e.spec.id == checked.id {
+            fail PreviewError.DuplicateId
+        }
+    }
+    r.entries.push(PreviewEntry { spec: move checked, build })
+}
+
+pub fn PreviewRegistry.get(r: PreviewRegistry, id: str) -> Option<PreviewSpec> {
+    for e in r.entries {
+        if e.spec.id == id {
+            return .Some(e.spec.clone())
+        }
+    }
+    .None
+}
+
+pub fn PreviewRegistry.ids(r: PreviewRegistry) -> Vec<str> {
+    let out = Vec.new<str>()
+    for e in r.entries {
+        out.push(e.spec.id.clone())
+    }
+    out
+}
+
+pub fn PreviewRegistry.filter_group(r: PreviewRegistry, group: str) -> Vec<PreviewSpec> {
+    let out = Vec.new<PreviewSpec>()
+    for e in r.entries {
+        if e.spec.group == group {
+            out.push(e.spec.clone())
+        }
+    }
+    out
+}
+
+pub fn PreviewRegistry.filter_name(r: PreviewRegistry, name: str) -> Vec<PreviewSpec> {
+    let out = Vec.new<PreviewSpec>()
+    for e in r.entries {
+        if e.spec.name is .Some(n) {
+            if n == name {
+                out.push(e.spec.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn PreviewRegistry.builder(r: PreviewRegistry, id: str) -> Option<fn(move PreviewContext) -> pulse_widgets.WidgetNode> {
+    for e in r.entries {
+        if e.spec.id == id {
+            return .Some(e.build)
+        }
+    }
+    .None
+}

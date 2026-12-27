@@ -1,0 +1,243 @@
+namespace pulse_widget_previews
+
+// Snapshot renderer: PulseEngine builds and paints the preview, then
+// pulse_rasterizer produces a deterministic RGBA8888 Surface.
+
+pub struct PreviewSnapshot {
+    pub spec: PreviewSpec
+    pub surface: pulse_rasterizer.Surface
+    pub pixel_hash: u64
+    pub semantics_json: str
+    pub ppm: Vec<u8>
+    pub render_width: u32
+    pub render_height: u32
+}
+
+pub fn PreviewSnapshot.empty() -> PreviewSnapshot {
+    let spec = PreviewSpec.new("")
+    let surface = pulse_rasterizer.Surface.new(0, 0, pulse_display_list.COLOR_WHITE)
+    PreviewSnapshot {
+        spec,
+        surface,
+        pixel_hash: 0,
+        semantics_json: "",
+        ppm: Vec.new<u8>(),
+        render_width: 0,
+        render_height: 0,
+    }
+}
+
+@derive(Copy)
+pub struct PreviewHost {}
+
+pub fn PreviewHost.render(registry: PreviewRegistry, id: str) -> PreviewSnapshot fails { PreviewError } {
+    let .Some(spec) = registry.get(id) else {
+        fail PreviewError.NotFound
+    }
+    let .Some(build) = registry.builder(id) else {
+        fail PreviewError.NotFound
+    }
+    render_spec(spec, build)?
+}
+
+pub fn PreviewHost.render_all(registry: PreviewRegistry) -> Vec<PreviewSnapshot> fails { PreviewError } {
+    let out = Vec.new<PreviewSnapshot>()
+    for id in registry.ids() {
+        out.push(PreviewHost.render(registry, id)?)
+    }
+    out
+}
+
+priv fn render_spec(spec: PreviewSpec, build: fn(move PreviewContext) -> pulse_widgets.WidgetNode) -> PreviewSnapshot fails { PreviewError } {
+    let viewport = spec.viewport()
+    let brightness = spec.resolved_brightness()
+    let scale = spec.resolved_text_scale()
+    let background = theme_background(brightness)
+    let engine = pulse_engine.PulseEngine.new(
+        pulse_engine.ViewConfiguration.new(viewport, spec.device_pixel_ratio),
+    )
+    engine.set_platform_brightness(brightness == Brightness.Dark)
+    engine.set_rasterize(true, background)
+    let ctx = PreviewContext {
+        size: viewport,
+        device_pixel_ratio: spec.device_pixel_ratio,
+        brightness,
+        text_scale_factor: scale,
+    }
+    let built = build(move ctx)
+    let scaled = if scale == 1.0 { built } else { scale_text(built, scale) }
+    let framed = pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration { color: .Some(background) },
+        pulse_widgets.sized_box(.Some(viewport.width), .Some(viewport.height), move scaled),
+    )
+    let mounted = try {
+        engine.mount_widget(move framed)?
+        true
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => false,
+        pulse_foundation.FoundationError.InvalidState => false,
+        pulse_foundation.FoundationError.NotFound => false,
+        pulse_foundation.FoundationError.Disposed => false,
+    }
+    if !mounted {
+        fail PreviewError.RenderFailed
+    }
+    let frame: Option<pulse_engine.EngineFrame> = try {
+        Option.Some(engine.pump_frame(pulse_foundation.DURATION_ZERO)?)
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .None,
+        pulse_foundation.FoundationError.InvalidState => .None,
+        pulse_foundation.FoundationError.NotFound => .None,
+        pulse_foundation.FoundationError.Disposed => .None,
+    }
+    let .Some(painted) = frame else {
+        fail PreviewError.RenderFailed
+    }
+    let width = pixel_extent(viewport.width)
+    let height = pixel_extent(viewport.height)
+    let surface = match painted.surface {
+        .Some(s) => s.clone(),
+        .None => pulse_rasterizer.rasterize_display_list(painted.display_list, width, height, background),
+    }
+    let hash = surface.fnv1a_hash()
+    PreviewSnapshot {
+        spec: spec.clone(),
+        pixel_hash: hash,
+        semantics_json: semantics_to_json(painted.semantics_update),
+        ppm: surface.to_ppm_bytes(),
+        render_width: surface.width,
+        render_height: surface.height,
+        surface,
+    }
+}
+
+priv fn pixel_extent(logical: f64) -> u32 {
+    std.f64.ceil(logical).to_u64().to_u32()
+}
+
+/// Golden comparison against a baseline RGBA8888 surface.
+pub fn compare_golden(snapshot: PreviewSnapshot, baseline: pulse_rasterizer.Surface, max_channel_delta: u8) -> pulse_rasterizer.PixelDiff {
+    pulse_rasterizer.GoldenDiff.diff_surfaces(snapshot.surface, baseline, max_channel_delta)
+}
+
+priv fn scale_text(move widget: pulse_widgets.WidgetNode, factor: f64) -> pulse_widgets.WidgetNode {
+    let kind = match widget.kind {
+        .Text { data, style, text_align } => {
+            let scaled = style
+            scaled.font_size = style.font_size * factor
+            pulse_widgets.WidgetKind.Text { data, style: scaled, text_align }
+        },
+        .Center { child } => pulse_widgets.WidgetKind.Center { child: scale_opt(move child, factor) },
+        .Align { alignment, child } => pulse_widgets.WidgetKind.Align { alignment, child: scale_opt(move child, factor) },
+        .Padding { padding, child } => pulse_widgets.WidgetKind.Padding { padding, child: scale_opt(move child, factor) },
+        .SizedBox { width, height, child } => pulse_widgets.WidgetKind.SizedBox { width, height, child: scale_opt(move child, factor) },
+        .ConstrainedBox { constraints, child } => pulse_widgets.WidgetKind.ConstrainedBox { constraints, child: scale_opt(move child, factor) },
+        .DecoratedBox { decoration, child } => pulse_widgets.WidgetKind.DecoratedBox { decoration, child: scale_opt(move child, factor) },
+        .Container { padding, width, height, decoration, alignment, child } => pulse_widgets.WidgetKind.Container {
+            padding, width, height, decoration, alignment, child: scale_opt(move child, factor),
+        },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => pulse_widgets.WidgetKind.Column {
+            main_axis_size, main_axis_alignment, cross_axis_alignment, children: scale_list(move children, factor),
+        },
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => pulse_widgets.WidgetKind.Row {
+            main_axis_size, main_axis_alignment, cross_axis_alignment, children: scale_list(move children, factor),
+        },
+        .GestureDetector { action_id, behavior, child } => pulse_widgets.WidgetKind.GestureDetector {
+            action_id, behavior, child: scale_opt(move child, factor),
+        },
+        .Semantics { label, value, hint, is_button, is_enabled, is_header, merge_descendants, explicit_child_nodes, container, child } => pulse_widgets.WidgetKind.Semantics {
+            label, value, hint, is_button, is_enabled, is_header, merge_descendants, explicit_child_nodes, container, child: scale_opt(move child, factor),
+        },
+        .Stack { alignment, fit, clip, children } => pulse_widgets.WidgetKind.Stack {
+            alignment, fit, clip, children: scale_list(move children, factor),
+        },
+        .Opacity { alpha, always_include_semantics, child } => pulse_widgets.WidgetKind.Opacity {
+            alpha, always_include_semantics, child: scale_opt(move child, factor),
+        },
+        .ClipRect { child } => pulse_widgets.WidgetKind.ClipRect { child: scale_opt(move child, factor) },
+        .Translate { offset, transform_hits, child } => pulse_widgets.WidgetKind.Translate {
+            offset, transform_hits, child: scale_opt(move child, factor),
+        },
+        .InheritedData { token, value, child } => pulse_widgets.WidgetKind.InheritedData {
+            token, value, child: scale_opt(move child, factor),
+        },
+        .AnimatedOpacity { target, duration_us, child } => pulse_widgets.WidgetKind.AnimatedOpacity {
+            target, duration_us, child: scale_opt(move child, factor),
+        },
+        .InheritedBuilder { token, tag, fallback } => pulse_widgets.WidgetKind.InheritedBuilder { token, tag, fallback },
+        .StatefulHost { state_id, tag } => pulse_widgets.WidgetKind.StatefulHost { state_id, tag },
+    }
+    pulse_widgets.WidgetNode {
+        key: widget.key,
+        has_flex_parent_data: widget.has_flex_parent_data,
+        flex: widget.flex,
+        loose: widget.loose,
+        has_stack_parent_data: widget.has_stack_parent_data,
+        position: widget.position,
+        kind,
+    }
+}
+
+priv fn scale_opt(move child: Option<pulse_widgets.WidgetNode>, factor: f64) -> Option<pulse_widgets.WidgetNode> {
+    match child {
+        .Some(w) => .Some(scale_text(move w, factor)),
+        .None => .None,
+    }
+}
+
+priv fn scale_list(move children: Vec<pulse_widgets.WidgetNode>, factor: f64) -> Vec<pulse_widgets.WidgetNode> {
+    let out = Vec.new<pulse_widgets.WidgetNode>()
+    for child in move children {
+        out.push(scale_text(move child, factor))
+    }
+    out
+}
+
+priv fn semantics_to_json(update: pulse_semantics.SemanticsUpdate) -> str {
+    let out = "{\"nodes\":["
+    let first = true
+    for n in update.nodes {
+        if !first {
+            out.push(",")
+        }
+        first = false
+        out.push("{\"id\":${n.id.raw}")
+        out.push(",\"label\":")
+        out.push(json_string(n.label))
+        out.push(",\"value\":")
+        out.push(json_string(n.value))
+        out.push(",\"hint\":")
+        out.push(json_string(n.hint))
+        out.push(",\"is_button\":${n.flags.is_button}")
+        out.push(",\"rect\":[${n.rect.left},${n.rect.top},${n.rect.right},${n.rect.bottom}]}")
+    }
+    out.push("]}")
+    out
+}
+
+pub fn json_string(s: str) -> str {
+    let out = "\""
+    let i: u64 = 0
+    while i < s.len() {
+        let decoded = std.text.decode_char(s, i)
+        let b = s.byte(i)
+        if decoded.len == 1 && b == 34 {
+            out.push("\\\"")
+        } else if decoded.len == 1 && b == 92 {
+            out.push("\\\\")
+        } else if decoded.len == 1 && b == 10 {
+            out.push("\\n")
+        } else if decoded.len == 1 && b == 13 {
+            out.push("\\r")
+        } else if decoded.len == 1 && b == 9 {
+            out.push("\\t")
+        } else if decoded.len == 1 && b < 32 {
+            out.push("?")
+        } else {
+            out.push(s[i..i + decoded.len])
+        }
+        i = i + decoded.len
+    }
+    out.push("\"")
+    out
+}

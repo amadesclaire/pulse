@@ -1,4 +1,24 @@
-// Pulse widget previews package scaffold (T-048).
+namespace pulse_widget_previews
+
+// pulse_widget_previews: Blood port of Flutter widget preview annotations plus
+// the T-048 registry, snapshot renderer, and JSON catalog.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   packages/flutter/lib/src/widget_previews/widget_previews.dart
+//     Preview, MultiPreview, PreviewBuilder, PreviewThemeData
+//   packages/flutter/lib/widget_previews.dart
+//
+// API mapping (Dart -> Blood):
+//   @Preview(group/name/size/textScaleFactor/brightness) -> Preview / PreviewSpec
+//   MultiPreview.previews / transform()                  -> MultiPreview
+//   Preview.toBuilder() / PreviewBuilder.build()         -> PreviewBuilder
+//   Widget preview functions                            -> fn(move PreviewContext) -> WidgetNode
+//   Widget previewer snapshot                           -> PreviewHost + PulseEngine + pulse_rasterizer
+//
+// Deviations are listed in docs/evidence/T-048.md.
+
+/// Retained from the T-048 scaffold so existing smoke checks keep working.
 pub fn pulse_widget_previews_scaffold_ready() -> bool {
     true
 }

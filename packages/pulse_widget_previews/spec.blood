@@ -1,0 +1,226 @@
+namespace pulse_widget_previews
+
+// Preview annotations and builders.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/widget_previews/widget_previews.dart
+//     Preview (L66), MultiPreview (L244), PreviewBuilder (L264)
+//
+// Flutter defaults: group 'Default'; name, size, textScaleFactor and brightness
+// are optional. Pulse adds `id` and `device_pixel_ratio` so a registry can
+// snapshot a preview at a deterministic viewport.
+
+/// dart:ui `Brightness` used by `@Preview(brightness:)`.
+@derive(Copy, Eq, Show)
+pub enum Brightness {
+    Light,
+    Dark,
+}
+
+/// Recoverable preview contract violations.
+@derive(Copy, Eq, Show)
+pub enum PreviewError {
+    DuplicateId,
+    NotFound,
+    InvalidId,
+    InvalidSize,
+    InvalidScale,
+    InvalidDevicePixelRatio,
+    InvalidGroup,
+    RenderFailed,
+}
+
+/// Default logical viewport when a preview does not set `size`.
+/// Matches `WidgetsBinding` / Flutter test default 800x600.
+pub const DEFAULT_PREVIEW_WIDTH: f64 = 800.0
+pub const DEFAULT_PREVIEW_HEIGHT: f64 = 600.0
+
+/// Flutter `@Preview` annotation fields, plus a registry id and pixel ratio.
+@derive(Eq, Show)
+pub struct PreviewSpec {
+    pub id: str
+    pub name: Option<str> = .None
+    pub group: str = "Default"
+    pub size: Option<pulse_geometry.Size> = .None
+    pub text_scale_factor: Option<f64> = .None
+    pub brightness: Option<Brightness> = .None
+    pub device_pixel_ratio: f64 = 1.0
+}
+
+pub fn PreviewSpec.new(id: str) -> PreviewSpec {
+    PreviewSpec { id: id.clone() }
+}
+
+/// Logical viewport used to render `spec`. Unset size uses 800x600.
+pub fn PreviewSpec.viewport(s: PreviewSpec) -> pulse_geometry.Size {
+    match s.size {
+        .Some(sz) => sz,
+        .None => pulse_geometry.Size.new(DEFAULT_PREVIEW_WIDTH, DEFAULT_PREVIEW_HEIGHT),
+    }
+}
+
+/// Brightness used when the annotation omits it. Flutter falls back to the
+/// platform default; Pulse snapshots default to light.
+pub fn PreviewSpec.resolved_brightness(s: PreviewSpec) -> Brightness {
+    match s.brightness {
+        .Some(b) => b,
+        .None => Brightness.Light,
+    }
+}
+
+pub fn PreviewSpec.resolved_text_scale(s: PreviewSpec) -> f64 {
+    match s.text_scale_factor {
+        .Some(v) => v,
+        .None => 1.0,
+    }
+}
+
+pub fn PreviewSpec.validate(move s: PreviewSpec) -> PreviewSpec fails { PreviewError } {
+    if s.id.is_empty() {
+        fail PreviewError.InvalidId
+    }
+    if s.group.is_empty() {
+        fail PreviewError.InvalidGroup
+    }
+    if s.size is .Some(sz) {
+        if !size_valid(sz) {
+            fail PreviewError.InvalidSize
+        }
+    }
+    if s.text_scale_factor is .Some(scale) {
+        if !scale_valid(scale) {
+            fail PreviewError.InvalidScale
+        }
+    }
+    if !dpr_valid(s.device_pixel_ratio) {
+        fail PreviewError.InvalidDevicePixelRatio
+    }
+    s
+}
+
+priv fn size_valid(sz: pulse_geometry.Size) -> bool {
+    std.f64.is_finite(sz.width) && std.f64.is_finite(sz.height)
+        && sz.width > 0.0 && sz.height > 0.0
+        && sz.width < pulse_engine.MAX_VIEWPORT_EXTENT
+        && sz.height < pulse_engine.MAX_VIEWPORT_EXTENT
+}
+
+priv fn scale_valid(scale: f64) -> bool {
+    std.f64.is_finite(scale) && scale > 0.0
+}
+
+priv fn dpr_valid(dpr: f64) -> bool {
+    std.f64.is_finite(dpr) && dpr > 0.0
+}
+
+/// Runtime context passed to a preview builder (MediaQuery / Theme subset).
+@derive(Copy, Eq, Show)
+pub struct PreviewContext {
+    pub size: pulse_geometry.Size
+    pub device_pixel_ratio: f64
+    pub brightness: Brightness
+    pub text_scale_factor: f64
+}
+
+/// Flutter `Preview` annotation / data class.
+@derive(Eq, Show)
+pub struct Preview {
+    pub group: str = "Default"
+    pub name: Option<str> = .None
+    pub size: Option<pulse_geometry.Size> = .None
+    pub text_scale_factor: Option<f64> = .None
+    pub brightness: Option<Brightness> = .None
+}
+
+pub fn Preview.new() -> Preview {
+    Preview {}
+}
+
+/// `Preview.transform()`: the default implementation returns `this`.
+pub fn Preview.transform(p: Preview) -> Preview {
+    p.clone()
+}
+
+pub fn Preview.to_builder(p: Preview) -> PreviewBuilder {
+    PreviewBuilder {
+        group: .Some(p.group.clone()),
+        name: p.name.clone(),
+        size: p.size,
+        text_scale_factor: p.text_scale_factor,
+        brightness: p.brightness,
+    }
+}
+
+pub fn Preview.to_spec(p: Preview, id: str) -> PreviewSpec {
+    PreviewSpec {
+        id: id.clone(),
+        name: p.name.clone(),
+        group: p.group.clone(),
+        size: p.size,
+        text_scale_factor: p.text_scale_factor,
+        brightness: p.brightness,
+        device_pixel_ratio: 1.0,
+    }
+}
+
+/// Flutter `PreviewBuilder`.
+@derive(Eq, Show)
+pub struct PreviewBuilder {
+    pub group: Option<str> = .None
+    pub name: Option<str> = .None
+    pub size: Option<pulse_geometry.Size> = .None
+    pub text_scale_factor: Option<f64> = .None
+    pub brightness: Option<Brightness> = .None
+}
+
+pub fn PreviewBuilder.new() -> PreviewBuilder {
+    PreviewBuilder {}
+}
+
+/// `PreviewBuilder.build()`: `group ?? 'Default'`.
+pub fn PreviewBuilder.build(b: PreviewBuilder) -> Preview {
+    let group = match b.group {
+        .Some(g) => g.clone(),
+        .None => "Default",
+    }
+    Preview {
+        group,
+        name: b.name.clone(),
+        size: b.size,
+        text_scale_factor: b.text_scale_factor,
+        brightness: b.brightness,
+    }
+}
+
+/// Flutter `MultiPreview`: one annotation expands into several `Preview`s.
+pub struct MultiPreview {
+    pub previews: Vec<Preview>
+}
+
+pub fn MultiPreview.new() -> MultiPreview {
+    MultiPreview { previews: Vec.new<Preview>() }
+}
+
+/// `MultiPreview.transform()` maps `Preview.transform()` over `previews`.
+pub fn MultiPreview.transform(m: MultiPreview) -> Vec<Preview> {
+    let out = Vec.new<Preview>()
+    for p in m.previews {
+        out.push(p.transform())
+    }
+    out
+}
+
+/// Light / dark surface colors used when wrapping a preview snapshot.
+pub fn theme_background(brightness: Brightness) -> pulse_display_list.Color {
+    match brightness {
+        .Light => pulse_display_list.COLOR_WHITE,
+        .Dark => pulse_display_list.Color.new(0xFF121212),
+    }
+}
+
+pub fn Brightness.json_name(b: Brightness) -> str {
+    match b {
+        .Light => "light",
+        .Dark => "dark",
+    }
+}
