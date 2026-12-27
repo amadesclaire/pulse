@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "viewport": {
+    "width": 800.0,
+    "height": 600.0,
+    "devicePixelRatio": 1.0
+  },
+  "initial": {
+    "count": 0,
+    "countText": "0",
+    "layout": {
+      "countText": {
+        "rect": {
+          "left": 393.0,
+          "top": 269.0,
+          "right": 407.0,
+          "bottom": 283.0
+        },
+        "text": "0"
+      },
+      "incrementButton": {
+        "rect": {
+          "left": 340.0,
+          "top": 283.0,
+          "right": 460.0,
+          "bottom": 331.0
+        },
+        "text": "Increment"
+      }
+    },
+    "semantics": [
+      {
+        "label": "0",
+        "value": "",
+        "isButton": false
+      },
+      {
+        "label": "Increment\nIncrement",
+        "value": "0",
+        "isButton": true
+      }
+    ],
+    "frameCount": 1
+  },
+  "taps": [
+    {
+      "label": "tap-1",
+      "location": {
+        "dx": 400.0,
+        "dy": 307.0
+      },
+      "gestureSequence": [
+        "onTapDown",
+        "onTapUp",
+        "onTap"
+      ],
+      "countAfter": 1,
+      "countText": "1",
+      "semanticsValue": "1",
+      "frameCount": 2
+    },
+    {
+      "label": "tap-2",
+      "location": {
+        "dx": 400.0,
+        "dy": 307.0
+      },
+      "gestureSequence": [
+        "onTapDown",
+        "onTapUp",
+        "onTap"
+      ],
+      "countAfter": 2,
+      "countText": "2",
+      "semanticsValue": "2",
+      "frameCount": 3
+    }
+  ],
+  "adversarialTapOutside": {
+    "location": {
+      "dx": 700.0,
+      "dy": 550.0
+    },
+    "gestureSequence": [],
+    "countAfter": 2,
+    "countText": "2",
+    "semanticsValue": "2",
+    "noOnTapFired": true,
+    "frameCount": 3
+  }
+}

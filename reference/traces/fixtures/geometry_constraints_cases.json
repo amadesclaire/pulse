@@ -1,0 +1,223 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "case_count": 25,
+  "cases": [
+    {
+      "name": "constrain_loose",
+      "operation": "BoxConstraints(minWidth:0,maxWidth:800,minHeight:0,maxHeight:600).constrain(Size(500,400))",
+      "expected": {
+        "width": 500.0,
+        "height": 400.0
+      }
+    },
+    {
+      "name": "constrain_loose_below_min",
+      "operation": "BoxConstraints(minWidth:100,minHeight:100,maxWidth:800,maxHeight:600).constrain(Size(10,10))",
+      "expected": {
+        "width": 100.0,
+        "height": 100.0
+      }
+    },
+    {
+      "name": "constrain_tight",
+      "operation": "BoxConstraints.tight(Size(100,100)).constrain(Size(50,50))",
+      "expected": {
+        "width": 100.0,
+        "height": 100.0
+      }
+    },
+    {
+      "name": "constrain_unbounded_height_passthrough",
+      "operation": "BoxConstraints(maxWidth:200).constrain(Size(1000,1000))",
+      "expected": {
+        "width": 200.0,
+        "height": 1000.0
+      }
+    },
+    {
+      "name": "constrain_infinite_clamped",
+      "operation": "BoxConstraints(maxWidth:300,maxHeight:200).constrain(Size(infinity,infinity))",
+      "expected": {
+        "width": 300.0,
+        "height": 200.0
+      }
+    },
+    {
+      "name": "enforce_narrower",
+      "operation": "BoxConstraints(minWidth:0,maxWidth:1000,minHeight:0,maxHeight:1000).enforce(BoxConstraints(minWidth:100,maxWidth:500,minHeight:50,maxHeight:400))",
+      "expected": {
+        "minWidth": 100.0,
+        "maxWidth": 500.0,
+        "minHeight": 50.0,
+        "maxHeight": 400.0
+      }
+    },
+    {
+      "name": "enforce_wider",
+      "operation": "BoxConstraints(minWidth:50,maxWidth:400,minHeight:25,maxHeight:300).enforce(BoxConstraints(minWidth:0,maxWidth:1000,minHeight:0,maxHeight:1000))",
+      "expected": {
+        "minWidth": 50.0,
+        "maxWidth": 400.0,
+        "minHeight": 25.0,
+        "maxHeight": 300.0
+      }
+    },
+    {
+      "name": "deflate_symmetric",
+      "operation": "BoxConstraints(minWidth:0,maxWidth:800,minHeight:0,maxHeight:600).deflate(EdgeInsets.all(10))",
+      "expected": {
+        "minWidth": 0.0,
+        "maxWidth": 780.0,
+        "minHeight": 0.0,
+        "maxHeight": 580.0
+      }
+    },
+    {
+      "name": "deflate_asymmetric",
+      "operation": "BoxConstraints(minWidth:0,maxWidth:800,minHeight:0,maxHeight:600).deflate(EdgeInsets.fromLTRB(10,20,30,40))",
+      "expected": {
+        "minWidth": 0.0,
+        "maxWidth": 760.0,
+        "minHeight": 0.0,
+        "maxHeight": 540.0
+      }
+    },
+    {
+      "name": "preserve_aspect_fit_width",
+      "operation": "BoxConstraints(minWidth:0,maxWidth:200,minHeight:0,maxHeight:200).constrainSizeAndAttemptToPreserveAspectRatio(Size(400,100))",
+      "expected": {
+        "width": 200.0,
+        "height": 50.0
+      }
+    },
+    {
+      "name": "preserve_aspect_fit_height",
+      "operation": "BoxConstraints(minWidth:0,maxWidth:100,minHeight:0,maxHeight:100).constrainSizeAndAttemptToPreserveAspectRatio(Size(100,400))",
+      "expected": {
+        "width": 25.0,
+        "height": 100.0
+      }
+    },
+    {
+      "name": "preserve_aspect_tight",
+      "operation": "BoxConstraints.tight(Size(50,50)).constrainSizeAndAttemptToPreserveAspectRatio(Size(999,999))",
+      "expected": {
+        "width": 50.0,
+        "height": 50.0
+      }
+    },
+    {
+      "name": "preserve_aspect_enlarge_to_min",
+      "operation": "BoxConstraints(minWidth:100,minHeight:100,maxWidth:1000,maxHeight:1000).constrainSizeAndAttemptToPreserveAspectRatio(Size(10,10))",
+      "expected": {
+        "width": 100.0,
+        "height": 100.0
+      }
+    },
+    {
+      "name": "rect_intersect_overlap",
+      "operation": "Rect.fromLTRB(0,0,100,100).intersect(Rect.fromLTRB(50,50,150,150))",
+      "expected": {
+        "left": 50.0,
+        "top": 50.0,
+        "right": 100.0,
+        "bottom": 100.0
+      }
+    },
+    {
+      "name": "rect_intersect_disjoint",
+      "operation": "Rect.fromLTRB(0,0,10,10).intersect(Rect.fromLTRB(20,20,30,30))",
+      "expected": {
+        "left": 20.0,
+        "top": 20.0,
+        "right": 10.0,
+        "bottom": 10.0
+      }
+    },
+    {
+      "name": "rect_expand_include_overlapping",
+      "operation": "Rect.fromLTRB(0,0,100,100).expandToInclude(Rect.fromLTRB(50,50,200,200))",
+      "expected": {
+        "left": 0.0,
+        "top": 0.0,
+        "right": 200.0,
+        "bottom": 200.0
+      }
+    },
+    {
+      "name": "rect_expand_include_disjoint",
+      "operation": "Rect.fromLTRB(0,0,10,10).expandToInclude(Rect.fromLTRB(20,20,30,30))",
+      "expected": {
+        "left": 0.0,
+        "top": 0.0,
+        "right": 30.0,
+        "bottom": 30.0
+      }
+    },
+    {
+      "name": "rrect_contains_center",
+      "operation": "RRect.fromRectAndRadius(Rect.fromLTRB(0,0,100,100), Radius.circular(20)).contains(Offset(50,50))",
+      "expected": true
+    },
+    {
+      "name": "rrect_contains_corner_hit",
+      "operation": "RRect.fromRectAndRadius(Rect.fromLTRB(0,0,100,100), Radius.circular(20)).contains(Offset(10,10))",
+      "expected": true
+    },
+    {
+      "name": "rrect_contains_corner_miss",
+      "operation": "RRect.fromRectAndRadius(Rect.fromLTRB(0,0,100,100), Radius.circular(20)).contains(Offset(2,2))",
+      "expected": false
+    },
+    {
+      "name": "rrect_contains_edge_hit",
+      "operation": "RRect.fromRectAndRadius(Rect.fromLTRB(0,0,100,100), Radius.circular(20)).contains(Offset(50,0))",
+      "expected": true
+    },
+    {
+      "name": "align_inscribe_topLeft",
+      "operation": "Alignment.topLeft.inscribe(Size(100,50), Rect.fromLTRB(0,0,200,200))",
+      "expected": {
+        "left": 0.0,
+        "top": 0.0,
+        "right": 100.0,
+        "bottom": 50.0
+      }
+    },
+    {
+      "name": "align_inscribe_center",
+      "operation": "Alignment.center.inscribe(Size(100,50), Rect.fromLTRB(0,0,200,200))",
+      "expected": {
+        "left": 50.0,
+        "top": 75.0,
+        "right": 150.0,
+        "bottom": 125.0
+      }
+    },
+    {
+      "name": "align_inscribe_bottomRight",
+      "operation": "Alignment.bottomRight.inscribe(Size(100,50), Rect.fromLTRB(0,0,200,200))",
+      "expected": {
+        "left": 100.0,
+        "top": 150.0,
+        "right": 200.0,
+        "bottom": 200.0
+      }
+    },
+    {
+      "name": "edge_insets_deflate",
+      "operation": "EdgeInsets.fromLTRB(10,20,30,40).deflateRect(Rect.fromLTRB(0,0,200,100))",
+      "expected": {
+        "left": 10.0,
+        "top": 20.0,
+        "right": 170.0,
+        "bottom": 60.0
+      }
+    }
+  ]
+}
