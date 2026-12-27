@@ -1,0 +1,606 @@
+namespace pulse_engine
+
+// Integration tests for the PulseEngine runtime shell (T-027).
+//
+// Expected behaviour comes from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   packages/flutter/lib/src/rendering/binding.dart
+//     RendererBinding.handleMetricsChanged (L404): new view configuration + scheduleForcedFrame
+//     RendererBinding.performReassemble (L705): renderView.reassemble + scheduleWarmUpFrame
+//   packages/flutter/lib/src/widgets/binding.dart
+//     WidgetsBinding.performReassemble (L1701): buildOwner.reassemble(rootElement)
+//     WidgetsBinding.handleLocaleChanged (L1013)
+//   packages/flutter/lib/src/widgets/framework.dart
+//     Element.reassemble (L3767): markNeedsBuild on every element, State is kept
+//   packages/flutter/lib/src/scheduler/binding.dart
+//     handleAppLifecycleStateChanged (L414): frames enabled only for resumed/inactive
+//   packages/flutter/lib/src/services/binding.dart
+//     _generateStateTransitions (L313), _parseAppLifecycleMessage (L447)
+//   packages/flutter/lib/src/widgets/app.dart  basicLocaleListResolution
+//   engine/src/flutter/lib/ui/platform_dispatcher.dart  AppLifecycleState order (L2358)
+//
+// Deterministic setup: FakeClock pumps of 16 ms, flutter_test fixed font metrics,
+// logical viewport sizes, white background.
+
+priv const PANEL_TAG: u64 = 7
+priv const PANEL_STATE: u64 = 1
+priv const PANEL_ACTION: u64 = 1
+
+priv fn dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn rect(l: f64, t: f64, r: f64, b: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(l, t, r, b)
+}
+
+priv fn config(w: f64, h: f64) -> ViewConfiguration {
+    ViewConfiguration.new(pulse_geometry.Size.new(w, h), 1.0)
+}
+
+priv fn increment(v: i64) -> i64 {
+    v + 1
+}
+
+// -- Test app ---------------------------------------------------------------
+
+/// Panel v1: red 120x48 button showing the count.
+priv fn panel_v1(count: i64) -> pulse_widgets.WidgetNode {
+    pulse_widgets.semantics_button(
+        "Increment",
+        "$count",
+        pulse_widgets.gesture_detector(
+            PANEL_ACTION,
+            pulse_widgets.decorated_box(
+                pulse_rendering.BoxDecoration { color: .Some(pulse_display_list.COLOR_RED) },
+                pulse_widgets.sized_box(.Some(120.0), .Some(48.0), pulse_widgets.center(pulse_widgets.text("$count"))),
+            ),
+        ),
+    )
+}
+
+/// Panel v2 (the "edited source" after hot reload): blue, 200x60, padded.
+priv fn panel_v2(count: i64) -> pulse_widgets.WidgetNode {
+    pulse_widgets.semantics_button(
+        "Increment",
+        "$count",
+        pulse_widgets.gesture_detector(
+            PANEL_ACTION,
+            pulse_widgets.decorated_box(
+                pulse_rendering.BoxDecoration { color: .Some(pulse_display_list.COLOR_BLUE) },
+                pulse_widgets.padding(
+                    pulse_geometry.EdgeInsets.all(6.0),
+                    pulse_widgets.sized_box(.Some(188.0), .Some(48.0), pulse_widgets.center(pulse_widgets.text("Count $count"))),
+                ),
+            ),
+        ),
+    )
+}
+
+/// Root builder: the panel host at the directional top-start corner.
+priv fn root_top_start(move ctx: AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.align(ctx.top_start(), pulse_widgets.stateful_host(PANEL_STATE, PANEL_TAG))
+}
+
+/// Root builder: the panel host centred in the viewport.
+priv fn root_centered(move _ctx: AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.center(pulse_widgets.stateful_host(PANEL_STATE, PANEL_TAG))
+}
+
+/// Root builder that shows the current route name under the panel.
+priv fn root_with_route(move ctx: AppContext) -> pulse_widgets.WidgetNode {
+    let name = ctx.route_name.clone().unwrap_or("<none>")
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.stateful_host(PANEL_STATE, PANEL_TAG))
+    children.push(pulse_widgets.text("route $name"))
+    pulse_widgets.column(
+        pulse_rendering.MainAxisSize.Min,
+        pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Start,
+        move children,
+    )
+}
+
+priv fn new_engine(w: f64, h: f64, root: fn(move AppContext) -> pulse_widgets.WidgetNode) -> PulseEngine fails { pulse_foundation.FoundationError } {
+    let e = PulseEngine.new(config(w, h))
+    e.register_stateful_widget(PANEL_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: panel_v1 })
+    e.register_tap_handler(PANEL_ACTION, pulse_widgets.TapHandler { state_id: PANEL_STATE, on_tap: increment })
+    e.attach_app(root)?
+    e
+}
+
+priv fn button(update: pulse_semantics.SemanticsUpdate) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.flags.is_button {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+priv fn button_rect(update: pulse_semantics.SemanticsUpdate) -> pulse_geometry.Rect {
+    match button(update) {
+        .Some(n) => n.rect,
+        .None => rect(-1.0, -1.0, -1.0, -1.0),
+    }
+}
+
+priv fn has_node_rect(update: pulse_semantics.SemanticsUpdate, want: pulse_geometry.Rect) -> bool {
+    for n in update.nodes {
+        if n.rect == want {
+            return true
+        }
+    }
+    false
+}
+
+priv fn texts(dl: pulse_display_list.DisplayList) -> Vec<str> {
+    let out = Vec.new<str>()
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            out.push(text.clone())
+        }
+    }
+    out
+}
+
+priv fn tap(mut e: PulseEngine, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let all = e.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
+    for t in e.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos)) {
+        all.push(t.clone())
+    }
+    all
+}
+
+priv fn surface_of(frame: EngineFrame) -> pulse_rasterizer.Surface {
+    match frame.surface {
+        .Some(s) => s.clone(),
+        .None => pulse_rasterizer.Surface.new(0, 0, pulse_display_list.COLOR_WHITE),
+    }
+}
+
+/// Pixels inside the top-left `w` x `h` box that are neither red nor white (text ink).
+priv fn glyph_pixels(s: pulse_rasterizer.Surface, w: u32, h: u32) -> u64 {
+    let n: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let c = s.get_pixel(x, y)
+            if c != pulse_display_list.COLOR_RED && c != pulse_display_list.COLOR_WHITE {
+                n = n + 1
+            }
+        }
+    }
+    n
+}
+
+// -- ViewConfiguration / lifecycle enum -------------------------------------
+
+test "view configuration defaults match dart:ui ViewConfiguration" {
+    let c = config(400.0, 300.0)
+    assert c.viewport_size == pulse_geometry.Size.new(400.0, 300.0)
+    assert c.device_pixel_ratio == 1.0
+    assert c.padding == pulse_geometry.EDGE_INSETS_ZERO
+    assert !c.platform_brightness_dark
+    assert c.locale == pulse_localizations.Locale.from_subtags("en", .None, .Some("US"))
+}
+
+test "lifecycle order and frames-enabled policy match Flutter" {
+    assert AppLifecycleState.Detached.index() == 0
+    assert AppLifecycleState.Resumed.index() == 1
+    assert AppLifecycleState.Inactive.index() == 2
+    assert AppLifecycleState.Hidden.index() == 3
+    assert AppLifecycleState.Paused.index() == 4
+    assert AppLifecycleState.Resumed.frames_enabled() && AppLifecycleState.Inactive.frames_enabled()
+    assert !AppLifecycleState.Hidden.frames_enabled() && !AppLifecycleState.Paused.frames_enabled()
+    assert !AppLifecycleState.Detached.frames_enabled()
+    assert AppLifecycleState.parse_message("AppLifecycleState.hidden") == .Some(AppLifecycleState.Hidden)
+    assert AppLifecycleState.parse_message("AppLifecycleState.bogus") == .None
+}
+
+test "lifecycle transition generation matches ServicesBinding._generateStateTransitions" {
+    let none: Option<AppLifecycleState> = .None
+    assert generate_state_transitions(none, .Paused) == [AppLifecycleState.Paused]
+    assert generate_state_transitions(.Some(.Resumed), .Resumed).is_empty()
+    assert generate_state_transitions(.Some(.Resumed), .Paused) == [AppLifecycleState.Inactive, AppLifecycleState.Hidden, AppLifecycleState.Paused]
+    assert generate_state_transitions(.Some(.Paused), .Resumed) == [AppLifecycleState.Hidden, AppLifecycleState.Inactive, AppLifecycleState.Resumed]
+    assert generate_state_transitions(.Some(.Resumed), .Detached) == [AppLifecycleState.Inactive, AppLifecycleState.Hidden, AppLifecycleState.Paused, AppLifecycleState.Detached]
+    assert generate_state_transitions(.Some(.Detached), .Resumed) == [AppLifecycleState.Resumed]
+    assert generate_state_transitions(.Some(.Paused), .Detached) == [AppLifecycleState.Detached]
+}
+
+// -- Viewport resize ---------------------------------------------------------
+
+test "first frame lays the app out in the configured viewport" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    assert e.has_scheduled_frame()
+    let f = e.pump_frame(dt())?
+    assert f.did_paint && f.frame_number == 1
+    // Center in 400x300: (400-120)/2, (300-48)/2.
+    assert button_rect(f.semantics_update) == rect(140.0, 126.0, 260.0, 174.0)
+    assert has_node_rect(f.semantics_update, rect(0.0, 0.0, 400.0, 300.0))
+    assert texts(f.display_list) == ["0"]
+    assert !e.has_scheduled_frame()
+    let idle = e.pump_frame(dt())?
+    assert !idle.did_paint && idle.frame_number == 1
+}
+
+test "update_metrics relayouts, schedules a frame and notifies" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    let _f = e.pump_frame(dt())?
+    let _ = e.dispatcher.take_events()
+    e.update_metrics(pulse_geometry.Size.new(800.0, 600.0), 2.0)?
+    assert e.has_scheduled_frame()
+    assert e.dispatcher.configuration().viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    assert e.dispatcher.configuration().device_pixel_ratio == 2.0
+    assert e.dispatcher.take_events() == [PlatformEvent.MetricsChanged { viewport_size: pulse_geometry.Size.new(800.0, 600.0), device_pixel_ratio: 2.0 }]
+    let f = e.pump_frame(dt())?
+    assert f.did_paint && f.frame_number == 2
+    assert button_rect(f.semantics_update) == rect(340.0, 276.0, 460.0, 324.0)
+    // The root semantics node follows the RenderView size.
+    assert has_node_rect(f.semantics_update, rect(0.0, 0.0, 800.0, 600.0))
+    // Shrinking works too, and the state survives the relayout.
+    let _taps = tap(mut e, 400.0, 300.0)
+    e.update_metrics(pulse_geometry.Size.new(200.0, 100.0), 1.0)?
+    let g = e.pump_frame(dt())?
+    assert e.state(PANEL_STATE) == .Some(1)
+    assert button_rect(g.semantics_update) == rect(40.0, 26.0, 160.0, 74.0)
+    assert texts(g.display_list) == ["1"]
+}
+
+test "update_metrics rejects invalid metrics and keeps the old configuration" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    let _f = e.pump_frame(dt())?
+    let bad_dpr = try { e.update_metrics(pulse_geometry.Size.new(10.0, 10.0), 0.0)?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    let bad_size = try { e.update_metrics(pulse_geometry.Size.new(-1.0, 10.0), 1.0)?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    let nan_size = try { e.update_metrics(pulse_geometry.Size.new(std.f64.NAN, 10.0), 1.0)?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    let huge = try { e.update_metrics(pulse_geometry.Size.new(MAX_VIEWPORT_EXTENT, 10.0), 1.0)?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert bad_dpr && bad_size && nan_size && huge
+    assert e.dispatcher.configuration().viewport_size == pulse_geometry.Size.new(400.0, 300.0)
+    assert !e.has_scheduled_frame()
+    assert e.dispatcher.take_events().is_empty()
+}
+
+// -- Locale ------------------------------------------------------------------
+
+test "locale switch en -> ar resolves RTL and mirrors directional layout" {
+    let e = PulseEngine.new(config(400.0, 300.0))
+    let supported = Vec.new<pulse_localizations.Locale>()
+    supported.push(pulse_localizations.Locale.new("en"))
+    supported.push(pulse_localizations.Locale.new("ar"))
+    e.set_supported_locales(move supported)
+    e.register_stateful_widget(PANEL_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: panel_v1 })
+    e.register_tap_handler(PANEL_ACTION, pulse_widgets.TapHandler { state_id: PANEL_STATE, on_tap: increment })
+    e.attach_app(root_top_start)?
+    let f = e.pump_frame(dt())?
+    // Platform locale en_US resolves to the supported language match `en`.
+    assert e.dispatcher.locale() == pulse_localizations.Locale.new("en")
+    assert e.dispatcher.text_direction() == pulse_display_list.TextDirection.Ltr
+    assert button_rect(f.semantics_update) == rect(0.0, 0.0, 120.0, 48.0)
+    let _t = tap(mut e, 10.0, 10.0)
+    let _ = e.dispatcher.take_events()
+
+    e.set_locale(pulse_localizations.Locale.from_subtags("ar", .None, .Some("EG")))
+    assert e.has_scheduled_frame()
+    assert e.dispatcher.locale() == pulse_localizations.Locale.new("ar")
+    assert e.dispatcher.text_direction() == pulse_display_list.TextDirection.Rtl
+    assert e.dispatcher.localizations.widgets.reorder_item_up == "نقل لأعلى"
+    assert e.dispatcher.take_events() == [PlatformEvent.LocaleChanged { locale: pulse_localizations.Locale.new("ar") }]
+    let g = e.pump_frame(dt())?
+    // AlignmentDirectional.topStart resolves to topRight under RTL.
+    assert button_rect(g.semantics_update) == rect(280.0, 0.0, 400.0, 48.0)
+    assert e.state(PANEL_STATE) == .Some(1)
+    assert texts(g.display_list) == ["1"]
+
+    // Unsupported locale falls back to the first supported locale.
+    e.set_locale(pulse_localizations.Locale.new("ja"))
+    assert e.dispatcher.locale() == pulse_localizations.Locale.new("en")
+    let h = e.pump_frame(dt())?
+    assert button_rect(h.semantics_update) == rect(0.0, 0.0, 120.0, 48.0)
+}
+
+// -- Lifecycle ---------------------------------------------------------------
+
+test "lifecycle transitions gate frames and resume paints pending state" {
+    let e = new_engine(400.0, 300.0, root_top_start)?
+    assert e.dispatcher.lifecycle_state() == .None
+    assert e.set_lifecycle_state(.Resumed) == [AppLifecycleState.Resumed]
+    let _f = e.pump_frame(dt())?
+    let _ = e.dispatcher.take_events()
+
+    assert e.set_lifecycle_state(.Paused) == [AppLifecycleState.Inactive, AppLifecycleState.Hidden, AppLifecycleState.Paused]
+    assert e.dispatcher.take_events() == [
+        PlatformEvent.LifecycleChanged { state: .Inactive },
+        PlatformEvent.LifecycleChanged { state: .Hidden },
+        PlatformEvent.LifecycleChanged { state: .Paused },
+    ]
+    assert !e.frames_enabled()
+    // Input still reaches State while paused, but no frame is produced.
+    let _t = tap(mut e, 10.0, 10.0)
+    assert e.state(PANEL_STATE) == .Some(1)
+    assert e.has_scheduled_frame()
+    let paused = e.pump_frame(dt())?
+    assert !paused.did_paint && paused.frame_number == 1
+
+    assert e.set_lifecycle_state(.Resumed) == [AppLifecycleState.Hidden, AppLifecycleState.Inactive, AppLifecycleState.Resumed]
+    assert e.frames_enabled()
+    let resumed = e.pump_frame(dt())?
+    assert resumed.did_paint && resumed.frame_number == 2
+    assert texts(resumed.display_list) == ["1"]
+    assert button(resumed.semantics_update).map { move n => n.value } == .Some("1")
+
+    // Same state again: no transitions, no notification.
+    assert e.set_lifecycle_state(.Resumed).is_empty()
+    let _ = e.dispatcher.take_events()
+    assert e.set_lifecycle_state(.Detached) == [AppLifecycleState.Inactive, AppLifecycleState.Hidden, AppLifecycleState.Paused, AppLifecycleState.Detached]
+}
+
+test "metrics change while paused forces a frame (scheduleForcedFrame)" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    let _f = e.pump_frame(dt())?
+    let _ = e.set_lifecycle_state(.Paused)
+    e.update_metrics(pulse_geometry.Size.new(600.0, 300.0), 1.0)?
+    let forced = e.pump_frame(dt())?
+    assert forced.did_paint
+    assert button_rect(forced.semantics_update) == rect(240.0, 126.0, 360.0, 174.0)
+    // The force is one-shot: a later setState still waits for resume.
+    let _t = tap(mut e, 300.0, 150.0)
+    let held = e.pump_frame(dt())?
+    assert !held.did_paint
+}
+
+test "flutter/lifecycle platform messages drive lifecycle like SystemChannels.lifecycle" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    let reply = e.send_platform_message("flutter/lifecycle", std.bytes.of_str("AppLifecycleState.inactive"))
+    assert reply.is_none()
+    assert e.dispatcher.lifecycle_state() == .Some(AppLifecycleState.Inactive)
+    let _ = e.send_platform_message("flutter/lifecycle", std.bytes.of_str("AppLifecycleState.paused"))
+    assert e.dispatcher.lifecycle_state() == .Some(AppLifecycleState.Paused)
+    // Unknown messages are ignored; invalid UTF-8 is reported as a corrupt message.
+    let _ = e.send_platform_message("flutter/lifecycle", std.bytes.of_str("nonsense"))
+    assert e.dispatcher.lifecycle_state() == .Some(AppLifecycleState.Paused)
+    assert e.dispatcher.take_channel_errors().is_empty()
+    let bad_utf8: Vec<u8> = [0xff, 0xfe]
+    assert e.send_platform_message("flutter/lifecycle", bad_utf8).is_none()
+    assert e.dispatcher.take_channel_errors() == [pulse_services.CodecError.MessageCorrupted]
+    assert e.dispatcher.lifecycle_state() == .Some(AppLifecycleState.Paused)
+}
+
+// -- Platform channels -------------------------------------------------------
+
+priv fn echo_handler(move call: pulse_services.MethodCall) -> pulse_services.MethodEnvelope {
+    match call.arguments {
+        .String(s) => pulse_services.MethodEnvelope.Success(.String("echo:$s")),
+        _ => pulse_services.MethodEnvelope.Error { code: "bad-args", message: .Some("expected string"), details: .Null },
+    }
+}
+
+priv fn binary_reverse(move data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match data {
+        .Some(bytes) => {
+            let out = Vec.new<u8>()
+            let i = bytes.len()
+            while i > 0 {
+                i = i - 1
+                out.push(bytes[i])
+            }
+            .Some(move out)
+        },
+        .None => .None,
+    }
+}
+
+test "platform channel round-trip through PlatformDispatcher" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    e.dispatcher.messenger.set_method_call_handler("pulse/echo", echo_handler)
+    e.dispatcher.messenger.set_binary_message_handler("pulse/reverse", binary_reverse)
+    let codec = pulse_services.StandardMethodCodec.new()
+
+    let reply = e.send_platform_message("pulse/echo", codec.encode_method_call(pulse_services.MethodCall.new("say", .String("hi"))))
+    let .Some(bytes) = reply else {
+        assert false
+        return
+    }
+    let env = try { codec.decode_envelope(bytes)? } catch { pulse_services.CodecError.MessageCorrupted | pulse_services.CodecError.InvalidMethodCall | pulse_services.CodecError.InvalidEnvelope => pulse_services.MethodEnvelope.Error { code: "decode-failed", message: .None, details: .Null } }
+    match env {
+        .Success(.String(s)) => assert s == "echo:hi",
+        _ => assert false,
+    }
+
+    let err_reply = e.send_platform_message("pulse/echo", codec.encode_method_call(pulse_services.MethodCall.new("say", .Int32(3))))
+    let .Some(err_bytes) = err_reply else {
+        assert false
+        return
+    }
+    let err_env = try { codec.decode_envelope(err_bytes)? } catch { pulse_services.CodecError.MessageCorrupted | pulse_services.CodecError.InvalidMethodCall | pulse_services.CodecError.InvalidEnvelope => pulse_services.MethodEnvelope.Error { code: "decode-failed", message: .None, details: .Null } }
+    match err_env {
+        .Error { code, .. } => assert code == "bad-args",
+        _ => assert false,
+    }
+
+    let raw: Vec<u8> = [1, 2, 3]
+    assert e.send_platform_message("pulse/reverse", raw) == .Some([3u8, 2, 1])
+    // No handler -> no reply (Flutter replies with null).
+    let none_bytes: Vec<u8> = [9]
+    assert e.send_platform_message("pulse/unknown", none_bytes).is_none()
+    // Corrupt method-call bytes are reported and answered with null, not a crash.
+    let corrupt: Vec<u8> = [0xff, 0x00]
+    assert e.send_platform_message("pulse/echo", corrupt).is_none()
+    assert e.dispatcher.take_channel_errors() == [pulse_services.CodecError.MessageCorrupted]
+    assert e.dispatcher.messenger.captured_call_count() == 2
+}
+
+// -- Rasterization -----------------------------------------------------------
+
+test "pump_frame composes a Scene and rasterizes it with SoftwareRasterizer" {
+    let e = new_engine(400.0, 300.0, root_top_start)?
+    e.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    let f = e.pump_frame(dt())?
+    assert f.scene.layer_count() == 2
+    assert f.scene.flatten() == f.display_list
+    let s = surface_of(f)
+    assert s.width == 400 && s.height == 300
+    assert s.get_pixel(5, 5) == pulse_display_list.COLOR_RED
+    assert s.get_pixel(119, 47) == pulse_display_list.COLOR_RED
+    assert s.get_pixel(121, 10) == pulse_display_list.COLOR_WHITE
+    assert s.get_pixel(300, 250) == pulse_display_list.COLOR_WHITE
+    // The engine output equals rasterizing the compositor Scene directly.
+    let direct = pulse_rasterizer.SoftwareRasterizer.rasterize_scene(f.scene, 400, 300, pulse_display_list.COLOR_WHITE)
+    assert direct.fnv1a_hash() == s.fnv1a_hash()
+    // Glyph pixels for "0" are drawn inside the red button, and nothing outside it.
+    assert s.count_non_color_pixels(pulse_display_list.COLOR_WHITE) == 120 * 48
+    assert glyph_pixels(s, 120, 48) > 0
+    // Without rasterization the surface is omitted.
+    e.set_rasterize(false, pulse_display_list.COLOR_WHITE)
+    e.update_metrics(pulse_geometry.Size.new(400.0, 300.0), 1.0)?
+    let g = e.pump_frame(dt())?
+    assert g.did_paint && g.surface.is_none()
+}
+
+// -- Hot reload --------------------------------------------------------------
+
+test "reassemble preserves counter state while new code changes layout and colour" {
+    let e = new_engine(400.0, 300.0, root_top_start)?
+    e.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    let _f0 = e.pump_frame(dt())?
+    let _a = tap(mut e, 10.0, 10.0)
+    let _b = tap(mut e, 10.0, 10.0)
+    let before = e.pump_frame(dt())?
+    assert e.state(PANEL_STATE) == .Some(2)
+    let s1 = surface_of(before)
+    assert s1.get_pixel(5, 5) == pulse_display_list.COLOR_RED
+    assert texts(before.display_list) == ["2"]
+
+    // "Edit the source": swap the State.build implementation and hot reload.
+    let patch = HotReloadPatch.new()
+    patch.stateful_widgets.push(StatefulRegistration { tag: PANEL_TAG, spec: pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: panel_v2 } })
+    let reloaded = e.hot_reload(move patch)?
+    assert reloaded.did_paint
+    assert reloaded.frame_number == before.frame_number + 1
+    assert e.reassemble_count() == 1
+    // State survives: the initial_state of the new spec (0) is NOT applied.
+    assert e.state(PANEL_STATE) == .Some(2)
+    assert texts(reloaded.display_list) == ["Count 2"]
+    let sem = button(reloaded.semantics_update)
+    assert sem.clone().map { move n => n.value } == .Some("2")
+    assert sem.map { move n => n.rect } == .Some(rect(0.0, 0.0, 200.0, 60.0))
+    let s2 = surface_of(reloaded)
+    assert s2.get_pixel(5, 5) == pulse_display_list.COLOR_BLUE
+    assert s2.get_pixel(150, 55) == pulse_display_list.COLOR_BLUE
+    assert s1.get_pixel(150, 55) == pulse_display_list.COLOR_WHITE
+    assert s1.fnv1a_hash() != s2.fnv1a_hash()
+
+    // The reloaded UI is live: a tap in the newly grown area increments the kept state.
+    let taps = tap(mut e, 190.0, 55.0)
+    assert taps.len() == 3
+    let after = e.pump_frame(dt())?
+    assert e.state(PANEL_STATE) == .Some(3)
+    assert texts(after.display_list) == ["Count 3"]
+}
+
+test "reassemble without code changes repaints identically and keeps state" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    e.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    let _f = e.pump_frame(dt())?
+    let _t = tap(mut e, 200.0, 150.0)
+    let before = e.pump_frame(dt())?
+    assert !e.has_scheduled_frame()
+    let again = e.reassemble()?
+    assert again.did_paint && again.frame_number == before.frame_number + 1
+    assert e.state(PANEL_STATE) == .Some(1)
+    assert surface_of(again).fnv1a_hash() == surface_of(before).fnv1a_hash()
+    assert again.display_list == before.display_list
+}
+
+test "hot reload can replace the root builder and tap handlers" {
+    let e = new_engine(400.0, 300.0, root_top_start)?
+    let _f = e.pump_frame(dt())?
+    let _t = tap(mut e, 10.0, 10.0)
+    let patch = HotReloadPatch.new()
+    // Same widget type (Align) above the StatefulWidget: the element is updated in place.
+    patch.root = .Some(root_aligned_center)
+    patch.tap_handlers.push(TapRegistration { action_id: PANEL_ACTION, handler: pulse_widgets.TapHandler { state_id: PANEL_STATE, on_tap: add_ten } })
+    let r = e.hot_reload(move patch)?
+    assert button_rect(r.semantics_update) == rect(140.0, 126.0, 260.0, 174.0)
+    assert e.state(PANEL_STATE) == .Some(1)
+    let _u = tap(mut e, 200.0, 150.0)
+    assert e.state(PANEL_STATE) == .Some(11)
+}
+
+test "hot reload that changes an ancestor widget type resets State like Flutter" {
+    // Widget.canUpdate is false for Align -> Center (different runtimeType), so the
+    // StatefulElement below is replaced and its State re-initialised; Flutter's hot
+    // reload has the same documented caveat.
+    let e = new_engine(400.0, 300.0, root_top_start)?
+    let _f = e.pump_frame(dt())?
+    let _t = tap(mut e, 10.0, 10.0)
+    assert e.state(PANEL_STATE) == .Some(1)
+    let patch = HotReloadPatch.new()
+    patch.root = .Some(root_centered)
+    let r = e.hot_reload(move patch)?
+    assert e.state(PANEL_STATE) == .Some(0)
+    assert button(r.semantics_update).map { move n => n.value } == .Some("0")
+    assert button_rect(r.semantics_update) == rect(140.0, 126.0, 260.0, 174.0)
+}
+
+priv fn root_aligned_center(move _ctx: AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER, pulse_widgets.stateful_host(PANEL_STATE, PANEL_TAG))
+}
+
+priv fn add_ten(v: i64) -> i64 {
+    v + 10
+}
+
+test "hot reload before attach fails InvalidState" {
+    let e = PulseEngine.new(config(100.0, 100.0))
+    let failed = try { let _r = e.reassemble()?; false } catch { pulse_foundation.FoundationError.InvalidState => true, pulse_foundation.FoundationError.InvalidArgument => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert failed
+}
+
+// -- Static mount, keys, navigation -----------------------------------------
+
+test "mount_widget attaches a static tree" {
+    let e = PulseEngine.new(config(200.0, 100.0))
+    e.mount_widget(pulse_widgets.center(pulse_widgets.text("hello")))?
+    let f = e.pump_frame(dt())?
+    assert texts(f.display_list) == ["hello"]
+    // A static tree still follows metrics changes.
+    e.update_metrics(pulse_geometry.Size.new(300.0, 100.0), 1.0)?
+    let g = e.pump_frame(dt())?
+    assert g.did_paint && texts(g.display_list) == ["hello"]
+}
+
+test "dispatch_key routes Tab and Shift+Tab to focus traversal" {
+    let e = new_engine(400.0, 300.0, root_centered)?
+    let a = e.focus.register_node(pulse_text_input.FocusNode.new("a"))
+    let b = e.focus.register_node(pulse_text_input.FocusNode.new("b"))
+    let t0 = pulse_foundation.DURATION_ZERO
+    assert e.dispatch_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_TAB, .None, t0)) == KeyEventResult.Handled
+    assert e.focus.primary_focus() == .Some(a)
+    let _ = e.dispatch_key(pulse_services.KeyEvent.up(pulse_services.LOGICAL_KEY_TAB, t0))
+    let _ = e.dispatch_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_TAB, .None, t0))
+    assert e.focus.primary_focus() == .Some(b)
+    let _ = e.dispatch_key(pulse_services.KeyEvent.up(pulse_services.LOGICAL_KEY_TAB, t0))
+    let _ = e.dispatch_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_SHIFT_LEFT, .None, t0))
+    assert e.keyboard.is_shift_pressed()
+    let _ = e.dispatch_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_TAB, .None, t0))
+    assert e.focus.primary_focus() == .Some(a)
+    // Key-up and unrelated keys are ignored by the default shortcuts.
+    assert e.dispatch_key(pulse_services.KeyEvent.up(pulse_services.LOGICAL_KEY_TAB, t0)) == KeyEventResult.Ignored
+    assert e.dispatch_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_A, .Some("a"), t0)) == KeyEventResult.Ignored
+}
+
+test "navigator route changes rebuild the root with the current route" {
+    let e = new_engine(400.0, 300.0, root_with_route)?
+    let f = e.pump_frame(dt())?
+    assert texts(f.display_list) == ["0", "route /"]
+    let _t = tap(mut e, 10.0, 10.0)
+    let _id = e.push_route(pulse_navigation.RouteSettings.new(.Some("/details"), .None))
+    assert e.has_scheduled_frame()
+    let g = e.pump_frame(dt())?
+    assert texts(g.display_list) == ["1", "route /details"]
+    assert e.pop_route()
+    let h = e.pump_frame(dt())?
+    assert texts(h.display_list) == ["1", "route /"]
+    // Root route cannot be popped (WidgetsBinding.handlePopRoute -> maybePop false).
+    assert !e.pop_route()
+}
