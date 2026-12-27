@@ -1,0 +1,150 @@
+namespace pulse_material
+
+test "M3 schemes and type scale" {
+    let light = ThemeData.light()
+    let dark = ThemeData.dark()
+    assert light.use_material3 && dark.use_material3
+    assert light.brightness == Brightness.Light && dark.brightness == Brightness.Dark
+    assert light.color_scheme.primary.value == 0xFF6750A4
+    assert dark.color_scheme.primary.value == 0xFFD0BCFF
+    assert light.color_scheme.surface != dark.color_scheme.surface
+    assert dark.text_theme.body_medium.color == dark.color_scheme.on_surface
+    assert light.text_theme.headline_medium.font_size == 28.0
+    assert MaterialColors.blue.value == 0xFF2196F3
+}
+
+priv fn counter(count: i64) -> pulse_widgets.WidgetNode {
+    let theme = ThemeData.light()
+    let body = material_card(elevated_button("Count $count", 10, true, theme), theme)
+    material_scaffold(.Some(material_app_bar("Counter", theme)), move body,
+        .Some(floating_action_button("Add", "+", 11, theme)), theme)
+}
+
+priv fn tick() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn painted(frame: pulse_widgets.FrameOutput, label: str) -> bool {
+    for op in frame.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == label { return true }
+        }
+    }
+    false
+}
+
+test "Scaffold arena taps rebuild counter text and button semantics" {
+    let app = pulse_widgets.CounterApp.new()
+    app.binding.register_stateful_widget(5, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: counter })
+    for id in 10..12 {
+        app.binding.register_tap_handler(id, pulse_widgets.TapHandler { state_id: 1, on_tap: pulse_widgets.counter_increment })
+    }
+    app.binding.attach_root(pulse_widgets.stateful_host(1, 5))?
+    let first = app.binding.pump_frame(tick())?
+    assert painted(first, "Count 0") && painted(first, "Counter") && painted(first, "+")
+    let header = false
+    let fab = false
+    let button = false
+    for n in first.semantics_update.nodes {
+        if n.flags.is_header && n.label == "Counter" {
+            header = true
+            assert n.rect.height() == 56.0
+        }
+        if n.flags.is_button && n.label == "Add" {
+            fab = true
+            assert n.rect.width() == 56.0 && n.rect.height() == 56.0
+            assert n.rect.right == 784.0 && n.rect.bottom == 584.0
+        }
+        if n.flags.is_button && n.label == "Count 0" {
+            button = true
+            assert n.flags.is_enabled && n.rect.height() >= 48.0
+            let events = app.tap(n.rect.center())
+            assert events.len() > 0
+            assert events[0].action_id == 10
+        }
+    }
+    assert header && fab && button
+    assert app.count() == 1 && app.has_scheduled_frame()
+    let second = app.binding.pump_frame(tick())?
+    assert painted(second, "Count 1") && !painted(second, "Count 0")
+    let updated = false
+    for n in second.semantics_update.nodes {
+        if n.flags.is_button && n.label == "Count 1" { updated = true }
+    }
+    assert updated
+    let taps = app.tap(pulse_geometry.Offset.new(756.0, 556.0))
+    assert taps.len() > 0 && taps[0].action_id == 11
+    assert app.count() == 2
+}
+
+test "Disabled buttons keep their roles and ignore taps" {
+    let t = ThemeData.dark()
+    let buttons = [elevated_button("Disabled", 2, false, t), text_button("Disabled", 3, false, t)]
+    for w in move buttons {
+        let app = pulse_widgets.CounterApp.new()
+        app.binding.attach_root(pulse_widgets.center(move w))?
+        let frame = app.binding.pump_frame(tick())?
+        let found = false
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "Disabled" {
+                found = true
+                assert !n.flags.is_enabled
+                assert app.tap(n.rect.center()).is_empty()
+            }
+        }
+        assert found && !app.has_scheduled_frame()
+    }
+}
+
+test "Material frame exposes checked and toggled states" {
+    let t = ThemeData.light()
+    for value in [false, true] {
+        let b = pulse_widgets.WidgetsBinding.new()
+        b.attach_root(material_scaffold(.None, pulse_widgets.column(.Min, .Start, .Center, [
+            material_checkbox(value, "Check", 1, t), material_switch(value, "Toggle", 2, t)
+        ]), .None, t))?
+        let frame = pump_material_frame(mut b, tick())?
+        let checked = false
+        let toggled = false
+        for n in frame.semantics_update.nodes {
+            if n.label == "Check" && n.flags.is_enabled {
+                checked = true
+                assert n.flags.has_checked_state && n.flags.is_checked == value
+            }
+            if n.label == "Toggle" && n.flags.is_enabled {
+                toggled = true
+                assert !n.flags.has_checked_state && n.flags.is_toggled == value
+            }
+        }
+        assert checked && toggled
+    }
+}
+
+test "Controls route distinct taps and clear states after a rebuild" {
+    let app = pulse_widgets.CounterApp.new()
+    let theme = ThemeData.dark()
+    for value in [true, false] {
+        app.binding.attach_root(pulse_widgets.center(pulse_widgets.column(.Min, .Start, .Center, [
+            material_checkbox(value, "Consent", 21, theme),
+            material_switch(value, "Alerts", 22, theme),
+            text_button("Save", 23, true, theme),
+        ])))?
+        let frame = pump_material_frame(mut app.binding, tick())?
+        let seen: u64 = 0
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_enabled {
+                let events = app.tap(n.rect.center())
+                assert events.len() > 0
+                if n.label == "Consent" {
+                    assert events[0].action_id == 21 && n.flags.has_checked_state && n.flags.is_checked == value
+                } else if n.label == "Alerts" {
+                    assert events[0].action_id == 22 && n.flags.is_toggled == value
+                } else {
+                    assert n.label == "Save" && n.flags.is_button && events[0].action_id == 23
+                }
+                seen = seen + 1
+            }
+        }
+        assert seen == 3
+    }
+}

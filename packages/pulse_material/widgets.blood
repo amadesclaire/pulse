@@ -1,0 +1,139 @@
+namespace pulse_material
+
+// Material widgets adapted from Flutter (see LICENSE.flutter and docs/evidence/T-020.md).
+priv fn surface(color: pulse_display_list.Color, radius: f64, move child: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode {
+    pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
+        color: .Some(color), border_radius: .Some(pulse_geometry.Radius.circular(radius)),
+    }, move child)
+}
+
+priv fn semantics(label: str, value: str, hint: str, button: bool, enabled: bool, header: bool, move child: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode {
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: label.clone(), value: value.clone(), hint: hint.clone(),
+        is_button: button, is_enabled: enabled, is_header: header,
+        merge_descendants: false, explicit_child_nodes: !label.is_empty(), container: true,
+        child: .Some(move child),
+    })
+}
+
+pub fn material_app_bar(title: str, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let text = pulse_widgets.text_styled(title, theme.text_theme.title_large, .Start)
+    let bar = pulse_widgets.sized_box(.None, .Some(56.0),
+        pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(16.0, 0.0, 16.0, 0.0),
+            pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_LEFT, move text)))
+    semantics("", "", "", false, false, true, surface(theme.color_scheme.surface, 0.0, move bar))
+}
+
+/// The available flex primitives reserve a bottom row for the FAB.
+pub fn material_scaffold(app_bar: Option<pulse_widgets.WidgetNode>, move body: pulse_widgets.WidgetNode, floating_action_button: Option<pulse_widgets.WidgetNode>, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let content = Vec.new<pulse_widgets.WidgetNode>()
+    if app_bar is .Some(bar) { content.push(bar.clone()) }
+    content.push(move body)
+    let top = pulse_widgets.column(.Min, .Start, .Center, move content)
+    let slots = Vec.new<pulse_widgets.WidgetNode>()
+    slots.push(move top)
+    if floating_action_button is .Some(fab) {
+        slots.push(pulse_widgets.padding(pulse_geometry.EdgeInsets.all(16.0),
+            pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_RIGHT, fab.clone())))
+    }
+    surface(theme.color_scheme.surface, 0.0, pulse_widgets.column(.Max, .SpaceBetween, .Stretch, move slots))
+}
+
+pub fn material_card(move child: pulse_widgets.WidgetNode, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    pulse_widgets.padding(pulse_geometry.EdgeInsets.all(4.0),
+        surface(theme.color_scheme.surface_container_low, 12.0,
+            pulse_widgets.padding(pulse_geometry.EdgeInsets.all(16.0), move child)))
+}
+
+priv fn button(label: str, action_id: u64, enabled: bool, move child: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode {
+    let target = if enabled {
+        pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move child)
+    } else { move child }
+    semantics(label, "", "", true, enabled, false, move target)
+}
+
+priv fn labeled_button(label: str, action_id: u64, enabled: bool, elevated: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let colors = theme.color_scheme
+    let style = theme.text_theme.label_large
+    style.color = if enabled { colors.primary } else { colors.on_surface.with_opacity(0.38) }
+    let inset = if elevated { 24.0 } else { 12.0 }
+    let text = pulse_widgets.text_styled(label, style, .Center)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(inset, 0.0, inset, 0.0), move text)
+    let box = pulse_widgets.constrained_box(pulse_geometry.BoxConstraints { min_width: 64.0, min_height: 48.0 },
+        pulse_widgets.row(.Min, .Center, .Center, [move padded]))
+    if elevated {
+        let fill = if enabled { colors.surface_container_low } else { colors.on_surface.with_opacity(0.12) }
+        return button("", action_id, enabled, surface(fill, 24.0, move box))
+    }
+    button("", action_id, enabled, move box)
+}
+
+pub fn elevated_button(label: str, action_id: u64, enabled: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    labeled_button(label, action_id, enabled, true, theme)
+}
+
+pub fn text_button(label: str, action_id: u64, enabled: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    labeled_button(label, action_id, enabled, false, theme)
+}
+
+pub fn floating_action_button(tooltip: str, label: str, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let style = theme.text_theme.title_large
+    style.color = theme.color_scheme.on_primary_container
+    let face = pulse_widgets.center(pulse_widgets.text_styled(label, style, .Center))
+    let name = if tooltip.is_empty() { label.clone() } else { tooltip.clone() }
+    button(name, action_id, true, pulse_widgets.sized_box(.Some(56.0), .Some(56.0),
+        surface(theme.color_scheme.primary_container, 28.0, move face)))
+}
+
+priv fn control(label: str, value: str, hint: str, action_id: u64, theme: ThemeData, move indicator: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode {
+    let caption = pulse_widgets.text_styled(label, theme.text_theme.body_large, .Start)
+    let row = pulse_widgets.row(.Min, .Start, .Center, [
+        pulse_widgets.padding(pulse_geometry.EdgeInsets.all(8.0), move indicator), move caption,
+    ])
+    let target = pulse_widgets.constrained_box(pulse_geometry.BoxConstraints { min_height: 48.0 }, move row)
+    semantics(label, value, hint, false, true, false,
+        pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move target))
+}
+
+pub fn material_checkbox(value: bool, label: str, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let c = theme.color_scheme
+    let style = theme.text_theme.label_large
+    style.color = c.on_primary
+    let mark = if value { "✓" } else { "" }
+    let square = pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
+        color: if value { .Some(c.primary) } else { .None },
+        border_color: if value { .None } else { .Some(c.outline) },
+        border_width: 2.0, border_radius: .Some(pulse_geometry.Radius.circular(2.0)),
+    }, pulse_widgets.center(pulse_widgets.text_styled(mark, style, .Center)))
+    control(label, if value { "checked" } else { "unchecked" }, "Checkbox", action_id, theme,
+        pulse_widgets.sized_box(.Some(18.0), .Some(18.0), move square))
+}
+
+pub fn material_switch(value: bool, label: str, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let c = theme.color_scheme
+    let size = if value { 24.0 } else { 16.0 }
+    let thumb = pulse_widgets.sized_box(.Some(size), .Some(size),
+        surface(if value { c.on_primary } else { c.outline }, size / 2.0, pulse_widgets.text("")))
+    let side = if value { pulse_geometry.ALIGNMENT_CENTER_RIGHT } else { pulse_geometry.ALIGNMENT_CENTER_LEFT }
+    let inset = (32.0 - size) / 2.0
+    let track = surface(if value { c.primary } else { c.surface_container_highest }, 16.0,
+        pulse_widgets.padding(pulse_geometry.EdgeInsets.all(inset), pulse_widgets.align(side, move thumb)))
+    control(label, if value { "on" } else { "off" }, "Switch", action_id, theme,
+        pulse_widgets.sized_box(.Some(52.0), .Some(32.0), move track))
+}
+
+/// WidgetKind.Semantics currently exposes only enabled, header and button.
+/// Translate the controls' spoken states on the outgoing frame.
+pub fn pump_material_frame(mut binding: pulse_widgets.WidgetsBinding, dt: pulse_foundation.Duration) -> pulse_widgets.FrameOutput fails { pulse_foundation.FoundationError } {
+    let frame = binding.pump_frame(dt)?
+    for n in mut frame.semantics_update.nodes {
+        if n.hint == "Checkbox" && (n.value == "checked" || n.value == "unchecked") {
+            n.flags.has_checked_state = true
+            n.flags.is_checked = n.value == "checked"
+        }
+        if n.hint == "Switch" && (n.value == "on" || n.value == "off") {
+            n.flags.is_toggled = n.value == "on"
+        }
+    }
+    frame
+}
