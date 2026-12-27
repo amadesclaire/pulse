@@ -1,6 +1,25 @@
 namespace pulse_painting
 
-/// Placeholder marker replaced by T-034 (BoxFit/apply_box_fit, BoxBorder/BorderRadius, LinearGradient/RadialGradient, BoxShadow, ShapeBorders).
+// pulse_painting: Blood port of Flutter's core painting decorations & geometry
+// helpers (BoxFit, BorderSide/BorderRadius/BoxBorder, BoxShadow, gradients, and
+// the outlined ShapeBorders).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/painting/box_fit.dart                     -> box_fit.blood
+//   packages/flutter/lib/src/painting/borders.dart                     -> border_side.blood
+//   packages/flutter/lib/src/painting/border_radius.dart               -> border_radius.blood
+//   packages/flutter/lib/src/painting/box_border.dart                  -> box_border.blood
+//   packages/flutter/lib/src/painting/box_shadow.dart                  -> box_shadow.blood
+//   packages/flutter/lib/src/painting/gradient.dart                    -> gradient.blood
+//   packages/flutter/lib/src/painting/{rounded_rectangle_border,
+//     circle_border,stadium_border}.dart                               -> shape_border.blood
+//
+// API mapping: Dart operators become named methods, getters become fields or
+// zero-argument methods, static constants become SCREAMING_CASE constants, and
+// nullable `lerp` splits into `T.lerp(a, b, t)` / `T.lerp_optional`.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _o = pulse_geometry.OFFSET_ZERO
     true

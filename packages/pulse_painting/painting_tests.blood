@@ -1,0 +1,475 @@
+namespace pulse_painting
+
+// Port of Flutter's painting tests for BoxFit, BorderRadius, BorderSide/Border,
+// BoxShadow, gradients and the outlined ShapeBorders. Upstream test files:
+//   packages/flutter/test/painting/{box_fit,border_radius,border_side,border,
+//     box_decoration,gradient,shape_border,circle_border,stadium_border}_test.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause).
+
+// ---------------------------------------------------------------------------
+// BoxFit / apply_box_fit (box_fit_test.dart)
+// ---------------------------------------------------------------------------
+
+priv fn sizes_equal(a: pulse_geometry.Size, b: pulse_geometry.Size) -> bool {
+    a == b
+}
+
+priv fn zero_and_negative_sizes_ok(fit: BoxFit) -> bool {
+    let cases = [
+        (pulse_geometry.Size.new(-400.0, 2000.0), pulse_geometry.Size.new(100.0, 1000.0)),
+        (pulse_geometry.Size.new(400.0, -2000.0), pulse_geometry.Size.new(100.0, 1000.0)),
+        (pulse_geometry.Size.new(400.0, 2000.0), pulse_geometry.Size.new(-100.0, 1000.0)),
+        (pulse_geometry.Size.new(400.0, 2000.0), pulse_geometry.Size.new(100.0, -1000.0)),
+        (pulse_geometry.Size.new(0.0, 2000.0), pulse_geometry.Size.new(100.0, 1000.0)),
+        (pulse_geometry.Size.new(400.0, 0.0), pulse_geometry.Size.new(100.0, 1000.0)),
+        (pulse_geometry.Size.new(400.0, 2000.0), pulse_geometry.Size.new(0.0, 1000.0)),
+        (pulse_geometry.Size.new(400.0, 2000.0), pulse_geometry.Size.new(100.0, 0.0)),
+    ]
+    for c in cases {
+        let r = apply_box_fit(fit, c.0, c.1)
+        if r.source != pulse_geometry.SIZE_ZERO || r.destination != pulse_geometry.SIZE_ZERO {
+            return false
+        }
+    }
+    true
+}
+
+test "apply_box_fit scaleDown" {
+    let r = apply_box_fit(BoxFit.ScaleDown, pulse_geometry.Size.new(100.0, 1000.0), pulse_geometry.Size.new(200.0, 2000.0))
+    assert r.source == pulse_geometry.Size.new(100.0, 1000.0)
+    assert r.destination == pulse_geometry.Size.new(100.0, 1000.0)
+
+    let r2 = apply_box_fit(BoxFit.ScaleDown, pulse_geometry.Size.new(300.0, 3000.0), pulse_geometry.Size.new(200.0, 2000.0))
+    assert r2.source == pulse_geometry.Size.new(300.0, 3000.0)
+    assert r2.destination == pulse_geometry.Size.new(200.0, 2000.0)
+}
+
+test "apply_box_fit fitWidth" {
+    let r = apply_box_fit(BoxFit.FitWidth, pulse_geometry.Size.new(2000.0, 400.0), pulse_geometry.Size.new(1000.0, 100.0))
+    assert r.source == pulse_geometry.Size.new(2000.0, 200.0)
+    assert r.destination == pulse_geometry.Size.new(1000.0, 100.0)
+
+    let r2 = apply_box_fit(BoxFit.FitWidth, pulse_geometry.Size.new(2000.0, 400.0), pulse_geometry.Size.new(1000.0, 300.0))
+    assert r2.source == pulse_geometry.Size.new(2000.0, 400.0)
+    assert r2.destination == pulse_geometry.Size.new(1000.0, 200.0)
+}
+
+test "apply_box_fit fitHeight" {
+    let r = apply_box_fit(BoxFit.FitHeight, pulse_geometry.Size.new(400.0, 2000.0), pulse_geometry.Size.new(100.0, 1000.0))
+    assert r.source == pulse_geometry.Size.new(200.0, 2000.0)
+    assert r.destination == pulse_geometry.Size.new(100.0, 1000.0)
+
+    let r2 = apply_box_fit(BoxFit.FitHeight, pulse_geometry.Size.new(400.0, 2000.0), pulse_geometry.Size.new(300.0, 1000.0))
+    assert r2.source == pulse_geometry.Size.new(400.0, 2000.0)
+    assert r2.destination == pulse_geometry.Size.new(200.0, 1000.0)
+}
+
+test "apply_box_fit fill contain cover none" {
+    // fill distorts to exactly the output.
+    let fill = apply_box_fit(BoxFit.Fill, pulse_geometry.Size.new(100.0, 50.0), pulse_geometry.Size.new(30.0, 40.0))
+    assert fill.source == pulse_geometry.Size.new(100.0, 50.0)
+    assert fill.destination == pulse_geometry.Size.new(30.0, 40.0)
+
+    // contain letterboxes: output 300x100, input 100x100 -> destination 100x100 (pillarboxed).
+    let contain = apply_box_fit(BoxFit.Contain, pulse_geometry.Size.new(100.0, 100.0), pulse_geometry.Size.new(300.0, 100.0))
+    assert contain.source == pulse_geometry.Size.new(100.0, 100.0)
+    assert contain.destination == pulse_geometry.Size.new(100.0, 100.0)
+
+    // cover crops the source to match the output aspect ratio.
+    let cover = apply_box_fit(BoxFit.Cover, pulse_geometry.Size.new(100.0, 100.0), pulse_geometry.Size.new(300.0, 100.0))
+    assert cover.source == pulse_geometry.Size.new(100.0, 33.333333333333336)
+    assert cover.destination == pulse_geometry.Size.new(300.0, 100.0)
+
+    // none keeps the source clamped to the output.
+    let none = apply_box_fit(BoxFit.None, pulse_geometry.Size.new(100.0, 100.0), pulse_geometry.Size.new(40.0, 60.0))
+    assert none.source == pulse_geometry.Size.new(40.0, 60.0)
+    assert none.destination == pulse_geometry.Size.new(40.0, 60.0)
+}
+
+test "apply_box_fit zero and negative sizes" {
+    assert zero_and_negative_sizes_ok(BoxFit.Fill)
+    assert zero_and_negative_sizes_ok(BoxFit.Contain)
+    assert zero_and_negative_sizes_ok(BoxFit.Cover)
+    assert zero_and_negative_sizes_ok(BoxFit.FitWidth)
+    assert zero_and_negative_sizes_ok(BoxFit.FitHeight)
+    assert zero_and_negative_sizes_ok(BoxFit.None)
+    assert zero_and_negative_sizes_ok(BoxFit.ScaleDown)
+}
+
+// ---------------------------------------------------------------------------
+// BorderSide (border_side_test.dart)
+// ---------------------------------------------------------------------------
+
+test "BorderSide none and defaults" {
+    assert BORDER_SIDE_NONE.width == 0.0
+    assert BORDER_SIDE_NONE.style == BorderStyle.None
+    let def = BorderSide.new(pulse_display_list.COLOR_BLACK, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    assert def.width == 1.0
+    assert def.style == BorderStyle.Solid
+    assert def.stroke_align == STROKE_ALIGN_INSIDE
+}
+
+test "BorderSide scale" {
+    let side3 = BorderSide.new(pulse_display_list.COLOR_BLUE, 3.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let side6 = BorderSide.new(pulse_display_list.COLOR_BLUE, 6.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let none = BorderSide.new(pulse_display_list.COLOR_BLUE, 0.0, BorderStyle.None, STROKE_ALIGN_INSIDE)
+    assert BorderSide.scale(side3, 2.0) == side6
+    assert BorderSide.scale(side6, 0.5) == side3
+    assert BorderSide.scale(side6, 0.0) == none
+    assert BorderSide.scale(side6, -1.0) == none
+    assert BorderSide.scale(none, 2.0) == none
+}
+
+test "BorderSide scale resets strokeAlign to inside" {
+    // Upstream `BorderSide.scale` omits `strokeAlign`, so it resets to inside.
+    let outside = BorderSide.new(pulse_display_list.COLOR_BLUE, 2.0, BorderStyle.Solid, STROKE_ALIGN_OUTSIDE)
+    let scaled = BorderSide.scale(outside, 1.0)
+    assert scaled.stroke_align == STROKE_ALIGN_INSIDE
+}
+
+test "BorderSide stroke offsets" {
+    let inside = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let center = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_CENTER)
+    let outside = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_OUTSIDE)
+    assert inside.stroke_inset() == 10.0
+    assert inside.stroke_outset() == 0.0
+    assert inside.stroke_offset() == -10.0
+    assert center.stroke_inset() == 5.0
+    assert center.stroke_outset() == 5.0
+    assert center.stroke_offset() == 0.0
+    assert outside.stroke_inset() == 0.0
+    assert outside.stroke_outset() == 10.0
+    assert outside.stroke_offset() == 10.0
+}
+
+test "BorderSide lerp" {
+    let side0 = BorderSide.new(pulse_display_list.COLOR_BLACK, 0.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let side1 = BorderSide.new(pulse_display_list.COLOR_BLACK, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let side2 = BorderSide.new(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    // Won't lerp into negative widths: returns none.
+    assert BorderSide.lerp(side2, side1, 10.0) == BORDER_SIDE_NONE
+    assert BorderSide.lerp(side1, side2, -10.0) == BORDER_SIDE_NONE
+    assert BorderSide.lerp(side0, side1, 2.0) == side2
+    assert BorderSide.lerp(side1, side0, 2.0) == BORDER_SIDE_NONE
+    assert BorderSide.lerp(side2, side1, 2.0) == side0
+    // Identical endpoints short-circuit.
+    assert BorderSide.lerp(side1, side1, 0.5) == side1
+}
+
+test "BorderSide lerp with strokeAlign" {
+    let inside = BorderSide.new(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let outside = BorderSide.new(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_OUTSIDE)
+    assert BorderSide.lerp(inside, outside, 0.0) == inside
+    assert BorderSide.lerp(inside, outside, 0.5) == BorderSide.new(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_CENTER)
+    assert BorderSide.lerp(inside, outside, 1.0) == outside
+}
+
+// ---------------------------------------------------------------------------
+// BorderRadius (border_radius_test.dart)
+// ---------------------------------------------------------------------------
+
+test "BorderRadius constructors" {
+    assert BORDER_RADIUS_ZERO == BorderRadius.all(pulse_geometry.RADIUS_ZERO)
+    let c = BorderRadius.circular(10.0)
+    assert c.top_left == pulse_geometry.Radius.circular(10.0)
+    assert c.top_right == pulse_geometry.Radius.circular(10.0)
+    assert c.bottom_left == pulse_geometry.Radius.circular(10.0)
+    assert c.bottom_right == pulse_geometry.Radius.circular(10.0)
+
+    let v = BorderRadius.vertical(pulse_geometry.Radius.circular(3.0), pulse_geometry.Radius.circular(4.0))
+    assert v.top_left == pulse_geometry.Radius.circular(3.0)
+    assert v.bottom_left == pulse_geometry.Radius.circular(4.0)
+
+    let h = BorderRadius.horizontal(pulse_geometry.Radius.circular(3.0), pulse_geometry.Radius.circular(4.0))
+    assert h.top_left == pulse_geometry.Radius.circular(3.0)
+    assert h.top_right == pulse_geometry.Radius.circular(4.0)
+}
+
+test "BorderRadius to_rrect clamps negative radii" {
+    let r = BorderRadius.only(
+        pulse_geometry.Radius.circular(2.0),
+        pulse_geometry.Radius.circular(-5.0),
+        pulse_geometry.Radius.elliptical(3.0, 4.0),
+        pulse_geometry.RADIUS_ZERO,
+    )
+    let rrect = r.to_rrect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0))
+    assert rrect.tl == pulse_geometry.Radius.circular(2.0)
+    assert rrect.tr == pulse_geometry.RADIUS_ZERO
+    assert rrect.bl == pulse_geometry.Radius.elliptical(3.0, 4.0)
+    assert rrect.br == pulse_geometry.RADIUS_ZERO
+}
+
+test "BorderRadius add sub mul lerp" {
+    let a = BorderRadius.circular(2.0)
+    let b = BorderRadius.circular(3.0)
+    let sum = BorderRadius.add(a, b)
+    assert sum.top_left == pulse_geometry.Radius.circular(5.0)
+    let diff = BorderRadius.sub(b, a)
+    assert diff.top_left == pulse_geometry.Radius.circular(1.0)
+    let scaled = BorderRadius.mul(a, 2.5)
+    assert scaled.top_left == pulse_geometry.Radius.circular(5.0)
+
+    let mid = BorderRadius.lerp(Option.Some(a), Option.Some(b), 0.5)
+    match mid {
+        .Some(m) => assert m.top_left == pulse_geometry.Radius.circular(2.5),
+        .None => assert false,
+    }
+    let only_b = BorderRadius.lerp(.None, Option.Some(b), 0.5)
+    match only_b {
+        .Some(m) => assert m.top_left == pulse_geometry.Radius.circular(1.5),
+        .None => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BoxBorder (border_test.dart)
+// ---------------------------------------------------------------------------
+
+test "BoxBorder all symmetric dimensions uniform" {
+    let b = BoxBorder.all(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    assert b.is_uniform()
+    assert b.dimensions() == pulse_geometry.EdgeInsets.all(2.0)
+
+    let none = BoxBorder.all(pulse_display_list.COLOR_BLACK, 0.0, BorderStyle.None, STROKE_ALIGN_INSIDE)
+    assert none.dimensions() == pulse_geometry.EdgeInsets.all(0.0)
+
+    let sym = BoxBorder.symmetric(
+        BorderSide.new(pulse_display_list.COLOR_RED, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        BorderSide.new(pulse_display_list.COLOR_BLUE, 3.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+    )
+    assert sym.left == sym.right
+    assert sym.top == sym.bottom
+    assert !sym.is_uniform()
+    // left/right stroke inset 1, top/bottom stroke inset 3.
+    assert sym.dimensions() == pulse_geometry.EdgeInsets.from_ltrb(1.0, 3.0, 1.0, 3.0)
+}
+
+test "BoxBorder.paint uniform solid records one draw" {
+    let c = pulse_display_list.Canvas.new()
+    let border = BoxBorder.all(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    BoxBorder.paint(mut c, border, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), .None)
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 1
+}
+
+test "BoxBorder.paint none and non-uniform draw nothing" {
+    let c1 = pulse_display_list.Canvas.new()
+    let none = BoxBorder.all(pulse_display_list.COLOR_BLACK, 0.0, BorderStyle.None, STROKE_ALIGN_INSIDE)
+    BoxBorder.paint(mut c1, none, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), .None)
+    let dl1 = pulse_display_list.Canvas.build(move c1)
+    assert dl1.op_count() == 0
+
+    let c2 = pulse_display_list.Canvas.new()
+    let mixed = BoxBorder.symmetric(
+        BorderSide.new(pulse_display_list.COLOR_RED, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        BorderSide.new(pulse_display_list.COLOR_BLUE, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+    )
+    BoxBorder.paint(mut c2, mixed, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), .None)
+    let dl2 = pulse_display_list.Canvas.build(move c2)
+    assert dl2.op_count() == 0
+}
+
+// ---------------------------------------------------------------------------
+// BoxShadow (box_decoration_test.dart / box_shadow semantics)
+// ---------------------------------------------------------------------------
+
+test "BoxShadow shadow_rect" {
+    let s = BoxShadow.new(pulse_display_list.COLOR_BLACK, pulse_geometry.Offset.new(1.0, 2.0), 0.0, 3.0)
+    let r = BoxShadow.shadow_rect(s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0))
+    assert r == pulse_geometry.Rect.from_ltrb(-2.0, -1.0, 14.0, 15.0)
+}
+
+test "BoxShadow scale" {
+    let s = BoxShadow.new(pulse_display_list.COLOR_BLACK, pulse_geometry.Offset.new(1.0, 2.0), 3.0, 4.0)
+    let scaled = BoxShadow.scale(s, 2.0)
+    assert scaled.offset == pulse_geometry.Offset.new(2.0, 4.0)
+    assert scaled.blur_radius == 6.0
+    assert scaled.spread_radius == 8.0
+    assert scaled.color == s.color
+}
+
+test "BoxShadow lerp" {
+    let a = BoxShadow.new(pulse_display_list.COLOR_BLACK, pulse_geometry.Offset.new(0.0, 0.0), 2.0, 1.0)
+    let b = BoxShadow.new(pulse_display_list.COLOR_WHITE, pulse_geometry.Offset.new(10.0, 10.0), 4.0, 3.0)
+
+    match BoxShadow.lerp(Option.Some(a), Option.Some(b), 0.5) {
+        .Some(m) => {
+            assert m.offset == pulse_geometry.Offset.new(5.0, 5.0)
+            assert m.blur_radius == 3.0
+            assert m.spread_radius == 2.0
+        },
+        .None => assert false,
+    }
+    match BoxShadow.lerp(Option.Some(a), .None, 0.5) {
+        .Some(m) => {
+            assert m.offset == pulse_geometry.OFFSET_ZERO
+            assert m.blur_radius == 1.0
+            assert m.spread_radius == 0.5
+        },
+        .None => assert false,
+    }
+    match BoxShadow.lerp(.None, Option.Some(b), 0.5) {
+        .Some(m) => {
+            assert m.offset == pulse_geometry.Offset.new(5.0, 5.0)
+            assert m.blur_radius == 2.0
+            assert m.spread_radius == 1.5
+        },
+        .None => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gradient (gradient_test.dart: implied stops & multi-stop interpolation)
+// ---------------------------------------------------------------------------
+
+test "gradient implied stops" {
+    let colors2 = Vec.new<pulse_display_list.Color>()
+    colors2.push(pulse_display_list.COLOR_RED)
+    colors2.push(pulse_display_list.COLOR_BLUE)
+    let g2 = LinearGradient.new(pulse_geometry.ALIGNMENT_CENTER_LEFT, pulse_geometry.ALIGNMENT_CENTER_RIGHT, move colors2, .None)
+    let s2 = LinearGradient.implied_stops(g2)
+    assert s2.len() == 2
+    assert s2[0] == 0.0
+    assert s2[1] == 1.0
+
+    let colors3 = Vec.new<pulse_display_list.Color>()
+    colors3.push(pulse_display_list.COLOR_RED)
+    colors3.push(pulse_display_list.COLOR_GREEN)
+    colors3.push(pulse_display_list.COLOR_BLUE)
+    let g3 = LinearGradient.new(pulse_geometry.ALIGNMENT_CENTER_LEFT, pulse_geometry.ALIGNMENT_CENTER_RIGHT, move colors3, .None)
+    let s3 = LinearGradient.implied_stops(g3)
+    assert s3.len() == 3
+    assert s3[0] == 0.0
+    assert s3[1] == 0.5
+    assert s3[2] == 1.0
+
+    // Explicit stops are returned as-is.
+    let stops = Vec.new<f64>()
+    stops.push(0.1)
+    stops.push(0.6)
+    stops.push(1.0)
+    let colors4 = Vec.new<pulse_display_list.Color>()
+    colors4.push(pulse_display_list.COLOR_RED)
+    colors4.push(pulse_display_list.COLOR_GREEN)
+    colors4.push(pulse_display_list.COLOR_BLUE)
+    let g4 = LinearGradient.new(pulse_geometry.ALIGNMENT_CENTER_LEFT, pulse_geometry.ALIGNMENT_CENTER_RIGHT, move colors4, Option.Some(move stops))
+    let s4 = LinearGradient.implied_stops(g4)
+    assert s4[0] == 0.1
+    assert s4[1] == 0.6
+    assert s4[2] == 1.0
+}
+
+test "gradient sample_color two stops and clamping" {
+    let colors = Vec.new<pulse_display_list.Color>()
+    colors.push(pulse_display_list.COLOR_RED)
+    colors.push(pulse_display_list.COLOR_BLUE)
+    let g = LinearGradient.new(pulse_geometry.ALIGNMENT_CENTER_LEFT, pulse_geometry.ALIGNMENT_CENTER_RIGHT, move colors, .None)
+    assert LinearGradient.sample_color(g, 0.0) == pulse_display_list.COLOR_RED
+    assert LinearGradient.sample_color(g, 1.0) == pulse_display_list.COLOR_BLUE
+    // Clamp outside [0, 1].
+    assert LinearGradient.sample_color(g, -1.0) == pulse_display_list.COLOR_RED
+    assert LinearGradient.sample_color(g, 2.0) == pulse_display_list.COLOR_BLUE
+    // Midpoint: (128, 0, 128).
+    assert LinearGradient.sample_color(g, 0.5) == pulse_display_list.Color.new(0xFF800080)
+}
+
+test "gradient sample_color multi-stop interpolation" {
+    let colors = Vec.new<pulse_display_list.Color>()
+    colors.push(pulse_display_list.COLOR_RED)
+    colors.push(pulse_display_list.COLOR_GREEN)
+    colors.push(pulse_display_list.COLOR_BLUE)
+    let stops = Vec.new<f64>()
+    stops.push(0.0)
+    stops.push(0.5)
+    stops.push(1.0)
+    let g = LinearGradient.new(pulse_geometry.ALIGNMENT_CENTER_LEFT, pulse_geometry.ALIGNMENT_CENTER_RIGHT, move colors, Option.Some(move stops))
+
+    // t = 0.25 lies between red and green (seg 0.5): (128, 128, 0).
+    assert LinearGradient.sample_color(g, 0.25) == pulse_display_list.Color.new(0xFF808000)
+    // t = 0.75 lies between green and blue (seg 0.5): (0, 128, 128).
+    assert LinearGradient.sample_color(g, 0.75) == pulse_display_list.Color.new(0xFF008080)
+    // Exact stops.
+    assert LinearGradient.sample_color(g, 0.0) == pulse_display_list.COLOR_RED
+    assert LinearGradient.sample_color(g, 0.5) == pulse_display_list.COLOR_GREEN
+    assert LinearGradient.sample_color(g, 1.0) == pulse_display_list.COLOR_BLUE
+}
+
+test "radial gradient implied stops and sample_color" {
+    let colors = Vec.new<pulse_display_list.Color>()
+    colors.push(pulse_display_list.COLOR_BLACK)
+    colors.push(pulse_display_list.COLOR_WHITE)
+    let g = RadialGradient.new(pulse_geometry.ALIGNMENT_CENTER, 0.5, move colors, .None)
+    let s = RadialGradient.implied_stops(g)
+    assert s.len() == 2
+    assert s[0] == 0.0
+    assert s[1] == 1.0
+    assert RadialGradient.sample_color(g, 0.0) == pulse_display_list.COLOR_BLACK
+    assert RadialGradient.sample_color(g, 1.0) == pulse_display_list.COLOR_WHITE
+    assert RadialGradient.sample_color(g, 0.5) == pulse_display_list.Color.new(0xFF808080)
+}
+
+// ---------------------------------------------------------------------------
+// ShapeBorder (shape_border_test.dart / circle/stadium border tests)
+// ---------------------------------------------------------------------------
+
+test "ShapeBorder dimensions" {
+    let inside = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let center = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_CENTER)
+    let outside = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_OUTSIDE)
+    assert ShapeBorder.dimensions(ShapeBorder.StadiumBorder { side: inside }) == pulse_geometry.EdgeInsets.all(10.0)
+    assert ShapeBorder.dimensions(ShapeBorder.StadiumBorder { side: center }) == pulse_geometry.EdgeInsets.all(5.0)
+    assert ShapeBorder.dimensions(ShapeBorder.StadiumBorder { side: outside }) == pulse_geometry.EdgeInsets.all(0.0)
+}
+
+test "StadiumBorder outer and inner rrect" {
+    let side = BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let border = ShapeBorder.StadiumBorder { side }
+    let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 100.0, 50.0)
+    let outer = ShapeBorder.get_outer_rrect(border, rect)
+    assert outer == pulse_geometry.RRect.from_rect_and_radius(rect, pulse_geometry.Radius.circular(25.0))
+    let inner = ShapeBorder.get_inner_rrect(border, rect)
+    assert inner == outer.deflate(10.0)
+}
+
+test "CircleBorder outer and inner rrect" {
+    let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 200.0, 100.0)
+    // eccentricity 0 -> a circle touching the top/bottom, centered.
+    let circle = ShapeBorder.CircleBorder { side: BORDER_SIDE_NONE, eccentricity: 0.0 }
+    let outer = ShapeBorder.get_outer_rrect(circle, rect)
+    let square = pulse_geometry.Rect.from_circle(rect.center(), 50.0)
+    assert outer.outer_rect() == square
+    assert outer.tl == pulse_geometry.Radius.circular(50.0)
+    // Inner with a 10px inside stroke deflates the circle.
+    let o10 = ShapeBorder.CircleBorder {
+        side: BorderSide.new(pulse_display_list.COLOR_BLACK, 10.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        eccentricity: 1.0,
+    }
+    let inner = ShapeBorder.get_inner_rrect(o10, rect)
+    assert inner.outer_rect() == pulse_geometry.Rect.from_ltrb(10.0, 10.0, 190.0, 90.0)
+}
+
+test "RoundedRectangleBorder outer and inner rrect" {
+    let side = BorderSide.new(pulse_display_list.COLOR_BLACK, 4.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let border = ShapeBorder.RoundedRectangleBorder { side, border_radius: BorderRadius.circular(8.0) }
+    let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 100.0, 60.0)
+    let outer = ShapeBorder.get_outer_rrect(border, rect)
+    assert outer == BorderRadius.circular(8.0).to_rrect(rect)
+    let inner = ShapeBorder.get_inner_rrect(border, rect)
+    assert inner == outer.deflate(4.0)
+}
+
+test "ShapeBorder.paint records one draw for solid, none for none" {
+    let solid = ShapeBorder.StadiumBorder {
+        side: BorderSide.new(pulse_display_list.COLOR_BLACK, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+    }
+    let c = pulse_display_list.Canvas.new()
+    ShapeBorder.paint(mut c, solid, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 100.0, 50.0))
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 1
+
+    let none = ShapeBorder.StadiumBorder { side: BORDER_SIDE_NONE }
+    let c2 = pulse_display_list.Canvas.new()
+    ShapeBorder.paint(mut c2, none, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 100.0, 50.0))
+    let dl2 = pulse_display_list.Canvas.build(move c2)
+    assert dl2.op_count() == 0
+}

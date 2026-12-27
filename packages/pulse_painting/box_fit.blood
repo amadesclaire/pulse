@@ -1,0 +1,106 @@
+namespace pulse_painting
+
+// Port of `BoxFit` / `applyBoxFit` / `FittedSizes` from
+// packages/flutter/lib/src/painting/box_fit.dart @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// The sizing algorithm is reproduced exactly, including the zero/negative-size
+// guard (`<= 0.0` on any input or output dimension returns two zero sizes) and
+// the per-mode source/destination cropping or letterboxing.
+
+/// How a box should be inscribed into another box (`BoxFit`).
+@derive(Copy, Eq, Show)
+pub enum BoxFit {
+    Fill,
+    Contain,
+    Cover,
+    FitWidth,
+    FitHeight,
+    None,
+    ScaleDown,
+}
+
+/// The pair of sizes returned by `apply_box_fit` (`FittedSizes`).
+@derive(Copy, Eq, Show)
+pub struct FittedSizes {
+    /// The size of the part of the input to show on the output.
+    pub source: pulse_geometry.Size
+    /// The size of the part of the output on which to show the input.
+    pub destination: pulse_geometry.Size
+}
+
+/// Apply a `BoxFit` value to `input_size` and `output_size`, reproducing
+/// `applyBoxFit(fit, inputSize, outputSize)`.
+pub fn apply_box_fit(fit: BoxFit, input_size: pulse_geometry.Size, output_size: pulse_geometry.Size) -> FittedSizes {
+    if input_size.height <= 0.0 || input_size.width <= 0.0 || output_size.height <= 0.0 || output_size.width <= 0.0 {
+        return FittedSizes { source: pulse_geometry.SIZE_ZERO, destination: pulse_geometry.SIZE_ZERO }
+    }
+
+    let source_size: pulse_geometry.Size = pulse_geometry.SIZE_ZERO
+    let destination_size: pulse_geometry.Size = pulse_geometry.SIZE_ZERO
+    match fit {
+        BoxFit.Fill => {
+            source_size = input_size
+            destination_size = output_size
+        },
+        BoxFit.Contain => {
+            source_size = input_size
+            if output_size.width / output_size.height > source_size.width / source_size.height {
+                destination_size = pulse_geometry.Size.new(
+                    source_size.width * output_size.height / source_size.height,
+                    output_size.height,
+                )
+            } else {
+                destination_size = pulse_geometry.Size.new(
+                    output_size.width,
+                    source_size.height * output_size.width / source_size.width,
+                )
+            }
+        },
+        BoxFit.Cover => {
+            if output_size.width / output_size.height > input_size.width / input_size.height {
+                source_size = pulse_geometry.Size.new(input_size.width, input_size.width * output_size.height / output_size.width)
+            } else {
+                source_size = pulse_geometry.Size.new(input_size.height * output_size.width / output_size.height, input_size.height)
+            }
+            destination_size = output_size
+        },
+        BoxFit.FitWidth => {
+            if output_size.width / output_size.height > input_size.width / input_size.height {
+                source_size = pulse_geometry.Size.new(input_size.width, input_size.width * output_size.height / output_size.width)
+                destination_size = output_size
+            } else {
+                source_size = input_size
+                destination_size = pulse_geometry.Size.new(output_size.width, source_size.height * output_size.width / source_size.width)
+            }
+        },
+        BoxFit.FitHeight => {
+            if output_size.width / output_size.height > input_size.width / input_size.height {
+                source_size = input_size
+                destination_size = pulse_geometry.Size.new(source_size.width * output_size.height / source_size.height, output_size.height)
+            } else {
+                source_size = pulse_geometry.Size.new(input_size.height * output_size.width / output_size.height, input_size.height)
+                destination_size = output_size
+            }
+        },
+        BoxFit.None => {
+            source_size = pulse_geometry.Size.new(
+                pulse_geometry.dart_min(input_size.width, output_size.width),
+                pulse_geometry.dart_min(input_size.height, output_size.height),
+            )
+            destination_size = source_size
+        },
+        BoxFit.ScaleDown => {
+            source_size = input_size
+            destination_size = input_size
+            let aspect_ratio: f64 = input_size.width / input_size.height
+            if destination_size.height > output_size.height {
+                destination_size = pulse_geometry.Size.new(output_size.height * aspect_ratio, output_size.height)
+            }
+            if destination_size.width > output_size.width {
+                destination_size = pulse_geometry.Size.new(output_size.width, output_size.width / aspect_ratio)
+            }
+        },
+    }
+    FittedSizes { source: source_size, destination: destination_size }
+}

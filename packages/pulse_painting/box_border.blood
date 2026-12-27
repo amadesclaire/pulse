@@ -1,0 +1,92 @@
+namespace pulse_painting
+
+// Port of the four-sided `Border` subset of
+// packages/flutter/lib/src/painting/box_border.dart @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// `BorderDirectional` and the `BoxShape.circle` paint path are out of scope
+// (no TextDirection / no `Canvas.drawCircle` in the display list yet). `paint`
+// covers the rectangular `BoxShape.rectangle` case with an optional
+// `BorderRadius`, drawing a uniform solid border. The display list has no
+// `drawDRRect`/`drawPath`, so the upstream `drawDRRect(outer, inner)` ring fill
+// for a bordered radius is approximated as a stroked `drawRRect` (same geometry,
+// documented deviation) and non-uniform borders (upstream `paintBorder`, a
+// beveled filled path) are not painted.
+
+/// A border of a box, comprised of four sides: top, right, bottom, left.
+@derive(Eq, Show)
+pub struct BoxBorder {
+    pub top: BorderSide
+    pub right: BorderSide
+    pub bottom: BorderSide
+    pub left: BorderSide
+}
+
+/// `Border.all({color, width, style, strokeAlign})`: all four sides equal.
+pub fn BoxBorder.all(color: pulse_display_list.Color, width: f64, style: BorderStyle, stroke_align: f64) -> BoxBorder {
+    let side = BorderSide.new(color, width, style, stroke_align)
+    BoxBorder { top: side, right: side, bottom: side, left: side }
+}
+
+/// `Border.fromBorderSide(side)`: all four sides are `side`.
+pub fn BoxBorder.from_side(side: BorderSide) -> BoxBorder {
+    BoxBorder { top: side, right: side, bottom: side, left: side }
+}
+
+/// `Border.symmetric({vertical, horizontal})`: `vertical` is left/right,
+/// `horizontal` is top/bottom.
+pub fn BoxBorder.symmetric(vertical: BorderSide, horizontal: BorderSide) -> BoxBorder {
+    BoxBorder { top: horizontal, right: vertical, bottom: horizontal, left: vertical }
+}
+
+/// `Border.dimensions`: the stroke insets as an `EdgeInsets`.
+pub fn BoxBorder.dimensions(b: BoxBorder) -> pulse_geometry.EdgeInsets {
+    pulse_geometry.EdgeInsets.from_ltrb(b.left.stroke_inset(), b.top.stroke_inset(), b.right.stroke_inset(), b.bottom.stroke_inset())
+}
+
+priv fn BoxBorder.color_uniform(b: BoxBorder) -> bool {
+    b.left.color == b.top.color && b.bottom.color == b.top.color && b.right.color == b.top.color
+}
+
+priv fn BoxBorder.width_uniform(b: BoxBorder) -> bool {
+    b.left.width == b.top.width && b.bottom.width == b.top.width && b.right.width == b.top.width
+}
+
+priv fn BoxBorder.style_uniform(b: BoxBorder) -> bool {
+    b.left.style == b.top.style && b.bottom.style == b.top.style && b.right.style == b.top.style
+}
+
+priv fn BoxBorder.stroke_align_uniform(b: BoxBorder) -> bool {
+    b.left.stroke_align == b.top.stroke_align && b.bottom.stroke_align == b.top.stroke_align && b.right.stroke_align == b.top.stroke_align
+}
+
+/// `Border.isUniform`: all four sides are identical in color, width, style and
+/// stroke alignment.
+pub fn BoxBorder.is_uniform(b: BoxBorder) -> bool {
+    b.color_uniform() && b.width_uniform() && b.style_uniform() && b.stroke_align_uniform()
+}
+
+/// `Border.paint(canvas, rect, {shape: rectangle, borderRadius})`. Only uniform
+/// borders paint (a solid side drawn as a stroked rect/rrect). A `none`-style
+/// uniform border and any non-uniform border draw nothing (see the header for
+/// the documented deviation).
+pub fn BoxBorder.paint(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect: pulse_geometry.Rect, border_radius: Option<BorderRadius>) {
+    if !b.is_uniform() {
+        return
+    }
+    match b.top.style {
+        BorderStyle.None => return,
+        BorderStyle.Solid => {
+            match border_radius {
+                .Some(br) => {
+                    if br != BORDER_RADIUS_ZERO {
+                        canvas.draw_rrect(br.to_rrect(rect).inflate(b.top.stroke_offset() / 2.0), b.top.to_paint())
+                    } else {
+                        canvas.draw_rect(rect.inflate(b.top.stroke_offset() / 2.0), b.top.to_paint())
+                    }
+                },
+                .None => canvas.draw_rect(rect.inflate(b.top.stroke_offset() / 2.0), b.top.to_paint()),
+            }
+        },
+    }
+}
