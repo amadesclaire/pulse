@@ -41,25 +41,32 @@ Blood has no imports. Call sites use the package namespace. See
 | `pulse_gestures` | `gestures` | T-006, T-026 |
 | `pulse_display_list` | `dart:ui` painting/text, DisplayList | T-005 |
 | `pulse_painting` | `painting` BoxFit, borders, shadows, gradients | T-034 |
-| `pulse_rendering` | `rendering` | T-008, T-037 |
+| `pulse_rendering` | `rendering` | T-008, T-037, T-046 |
 | `pulse_semantics` | `semantics` | T-007 |
-| `pulse_services` | `services` codecs, channels, keyboard, text editing | T-013 |
-| `pulse_widgets` | `widgets` framework and basic widgets | T-009, T-037 |
+| `pulse_services` | `services` codecs, channels, keyboard, text editing, assets, clipboard, haptics, chrome, restoration | T-013, T-042 |
+| `pulse_widgets` | `widgets` framework and basic widgets | T-009, T-037, T-046 |
 | `pulse_navigation` | `widgets/navigator.dart` | T-019 |
-| `pulse_scrolling` | `widgets` scrollable / sliver / ListView | T-022 |
+| `pulse_scrolling` | `widgets` scrollable / sliver / ListView / GridView | T-022, T-046 |
 | `pulse_text_input` | `widgets` focus / editable text | T-023 |
-| `pulse_material` | `material` | T-020, T-038 |
-| `pulse_cupertino` | `cupertino` | T-021, T-038 |
+| `pulse_material` | `material` | T-020, T-038, T-047 |
+| `pulse_cupertino` | `cupertino` | T-021, T-038, T-047 |
 | `pulse_localizations` | `flutter_localizations` | T-016 |
 | `pulse_text` | `txt` / `TextPainter` | T-033 |
 | `pulse_ui` | remaining `dart:ui` Path, Image, filters | T-041 |
 | `pulse_compositor` | engine `flow` | T-014 |
-| `pulse_rasterizer` | software raster / goldens | T-018 |
+| `pulse_rasterizer` | software raster, gradients, shadows, RRect clips, goldens | T-018, T-043 |
+| `embedders/pulse_metal` | Impeller role: GPU rasterization on Apple Metal | T-043 |
 | `pulse_engine` | engine shell, `PlatformDispatcher` | T-027 |
 | `pulse_test` | `flutter_test` | T-017 |
 | `pulse_driver` | `flutter_driver` | T-039 |
 | `tools/pulse_cli` | `flutter_tools` | T-015, T-039 |
 | `tools/pulse_vm_service` | VM service / inspector | T-039 |
+| `pulse_web_plugins` | `flutter_web_plugins`, `dart:ui_web` URL strategies | T-045 |
+| `pulse_widget_previews` | `widget_previews` (`@Preview`) | T-048 |
+| `pulse_benchmarks` | `dev/benchmarks` microbenchmark role | T-035 |
+| `pulse_parity_tests` | differential tests against pinned Flutter fixtures | T-040 |
+| `embedders/pulse_embedder_abi` | engine `shell/platform/embedder` C API | T-025 |
+| `embedders/pulse_{macos,ios,android,linux,windows,web}` | `shell/platform/*` embedders | T-010, T-024, T-029, T-030, T-031, T-036 |
 
 ## Foundation, geometry, scheduling
 
@@ -132,6 +139,37 @@ label against that filter applied to the light theme primary `0xFF6750A4`.
 | `TextField` / `EditableText` | `pulse_text_input.build_text_field_widget` | `/list_and_input` |
 | `FocusNode` / `FocusManager` | `pulse_text_input.FocusManager` | field mount/dispose |
 
+### Layout widgets added in T-046
+
+| Flutter | Pulse | Notes |
+| --- | --- | --- |
+| `Wrap` | `pulse_widgets.wrap` / `wrap_aligned` | LTR, vertical-down runs only |
+| `AspectRatio` | `aspect_ratio` | `RenderAspectRatio` sizing |
+| `FractionallySizedBox` | `fractionally_sized_box` | |
+| `FittedBox` / `applyBoxFit` | `fitted_box` / `pulse_rendering.apply_box_fit` | scale applied to recorded ops |
+| `IndexedStack` | `indexed_stack` | paints and hit-tests the visible child only |
+| `Image` | `image` | solid-colour placeholder, no decode |
+| `MediaQuery.of` / `maybeOf` | `WidgetsBinding.media_query_of` / `media_query_maybe_of` | data via `media_query(...)` |
+| `Hero` | `hero` + `HeroController.start_flight` / `flight_rect` / `end_flight` | linear rect tween |
+| `Draggable` / `DragTarget` | `DragManager.start_drag` / `update_drag` / `finish_drag` | `i64` payloads |
+| `GridView.count` / `SliverGridDelegate*` | `pulse_scrolling.grid_view_count`, `grid_layout_fixed`, `grid_layout_max_extent` | `SliverGridLayout.geometry_for_child_index` |
+
+`SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2,
+mainAxisSpacing: 10, crossAxisSpacing: 10)` in a 210px-wide viewport, from the
+test "GridView spacing places tiles on the regular tile stride"
+(`packages/pulse_scrolling/t046_tests.blood`):
+
+```blood
+let layout = pulse_scrolling.grid_layout_fixed(2, 10.0, 10.0, 1.0, .None, 210.0, false)
+// layout.child_cross_axis_extent == 100.0, layout.cross_axis_stride == 110.0
+// layout.geometry_for_child_index(1).cross_axis_offset == 110.0
+// layout.geometry_for_child_index(2).scroll_offset == 110.0
+```
+
+Arguments are cross-axis count, main spacing, cross spacing, child aspect
+ratio, optional `mainAxisExtent`, viewport cross extent and
+`reverseCrossAxis`.
+
 Pointer path used by the gallery:
 
 ```blood
@@ -163,6 +201,21 @@ state and rebuilds, matching the T-020/T-038 contract.
 | `Drawer` | `material_drawer` | `/material_kit` Gallery drawer |
 | `Slider` | `material_slider` | `/material_kit` Volume 25% → 50% |
 | `AlertDialog` | `material_alert_dialog` | `/material_kit` Confirm |
+
+Material builders added in T-047 (tests in `packages/pulse_material/material_tests.blood`;
+not yet placed on a gallery route):
+
+| Flutter | Pulse |
+| --- | --- |
+| `NavigationBar` | `material_navigation_bar(destinations, selected, theme)` |
+| `BottomSheet` | `material_bottom_sheet(child, show_drag_handle, theme)` |
+| `DropdownButton` / `PopupMenuButton` | `material_dropdown_button(value, items, open, action_id, theme)` / `material_popup_menu(items, theme)` |
+| `Radio` | `material_radio(selected, label, action_id, enabled, theme)` |
+| `Tooltip` | `material_tooltip(message, visible, child, theme)` |
+| `Badge` / `Badge.count` | `material_badge` / `material_badge_count` |
+| `ExpansionTile` | `material_expansion_tile(title, expanded, children, action_id, theme)` |
+| `Stepper` | `material_stepper(steps, current, continue_id, cancel_id, theme)` |
+| `DataTable` | `material_data_table(columns, rows, theme)` |
 
 Example from the gallery Controls tab:
 
@@ -200,6 +253,15 @@ absorbs taps on the page underneath. System back closes the dialog first. See
 | `CupertinoTextField` | `cupertino_text_field` | placeholder `Name` |
 | `CupertinoAlertDialog` | `cupertino_alert_dialog` | Delete item? / Cancel |
 
+Cupertino builders added in T-047 (tests in `packages/pulse_cupertino/cupertino_tests.blood`):
+
+| Flutter | Pulse |
+| --- | --- |
+| `CupertinoActionSheet` | `cupertino_action_sheet(title, message, actions, cancel, ...)` |
+| `CupertinoPicker` | `cupertino_picker(items, selected, item_extent, height, theme)` |
+| `CupertinoSegmentedControl` | `cupertino_segmented_control(segments, selected, theme)` |
+| `CupertinoSlidingSegmentedControl` | `cupertino_sliding_segmented_control(segments, selected, theme)` |
+
 `CupertinoSlider` ignores taps, matching
 `packages/flutter/test/cupertino/slider_test.dart` ("Slider does not move when
 tapped (LTR)"). The gallery test asserts the spoken value stays `40%`.
@@ -225,6 +287,84 @@ display-only and never takes focus.
 Hot reload in the gallery swaps a `HotReloadPatch` function pointer and keeps
 the counter `StatefulHost` value. CLI hot reload rebuilds a resident worker
 and restores `i64` state plus editor text (`docs/evidence/T-039.md`).
+
+## Services (T-013, T-042)
+
+| Flutter | Pulse |
+| --- | --- |
+| `StringCodec`, `BinaryCodec`, `JSONMessageCodec`, `JSONMethodCodec` | same names in `pulse_services` |
+| `BasicMessageChannel`, `EventChannel` | `BasicMessageChannel`, `EventChannel` (listen/cancel + envelope decode) |
+| `SystemChannels.platform` etc. | `SystemChannels.platform()`, `.restoration()`, `.navigation()`, `.lifecycle()`, `.key_event()`, `.system()` |
+| `Clipboard.setData` / `getData` / `hasStrings` | `Clipboard.set_data(mut router, data)` / `get_data` / `has_strings` |
+| `HapticFeedback.lightImpact` etc. | `HapticFeedback.light_impact` and siblings |
+| `SystemChrome.setPreferredOrientations` etc. | `SystemChrome.set_preferred_orientations`, `set_enabled_system_ui_mode`, `set_system_ui_overlay_style` |
+| `CachingAssetBundle` / `PlatformAssetBundle` | `MemoryAssetBundle` (`load`, `load_string`, `load_structured_json`, `evict`, `clear`), `PlatformAssetBundle` |
+| `RestorationManager` / `RestorationBucket` | `RestorationManager` with bucket `read` / `write` / `claim_child` / `flush_data` |
+
+Channels take the router explicitly because Blood handlers cannot capture
+it. From "Clipboard.setData sets text" in
+`packages/pulse_services/t042_tests.blood`:
+
+```blood
+match Clipboard.set_data(mut r, ClipboardData.new("Hello world")) {
+    .Success(_) => assert true,
+    _ => assert false,
+}
+// the platform channel receives method "Clipboard.setData" with {"text": "Hello world"}
+```
+
+## Web plugins (T-045)
+
+| Flutter | Pulse |
+| --- | --- |
+| `HashUrlStrategy` / `PathUrlStrategy` | `pulse_web_plugins.HashUrlStrategy` / `PathUrlStrategy` |
+| `setUrlStrategy` / `usePathUrlStrategy` | `UrlStrategyStore.set_url_strategy` / `use_path_url_strategy` |
+| `PlatformLocation` / `BrowserPlatformLocation` | `PlatformLocation` struct (`PlatformLocation.test()`, `from_browser`) |
+| `Registrar` / `PluginRegistry` | `Registrar`, `PluginRegistry.registrar_for` |
+| `extractPathname`, `checkBaseHref` | `extract_pathname`, `check_base_href` |
+
+`PathUrlStrategy.new(location, false)` fails when `base_href` is empty, as in
+the test "PathUrlStrategy: validates base href". The JS counterparts
+(`hashGetPath`, `pathGetPath`) in `embedders/pulse_web/web/pulse_host.js` are
+checked by `node embedders/pulse_web/web/host_verify.js`.
+
+## Widget previews (T-048)
+
+| Flutter | Pulse |
+| --- | --- |
+| `@Preview(...)` annotation | `Preview.new()` with fields set, turned into a `PreviewBuilder` and registered explicitly in a `PreviewRegistry` |
+| `MultiPreview` | `MultiPreview.new` / `transform` |
+| previewer rendering | `PreviewHost.render` / `render_all` → `PreviewSnapshot` (RGBA8888 + semantics JSON) |
+| previewer catalog | `catalog_json(...)` |
+| golden comparison | `compare_golden` |
+
+The test "Preview defaults match Flutter @Preview annotation" in
+`packages/pulse_widget_previews/previews_tests.blood` pins the defaults.
+
+## GPU rasterization (T-043)
+
+| Flutter / Impeller | Pulse |
+| --- | --- |
+| Impeller Metal backend | `pulse_metal.MetalRasterizer.rasterize_display_list` / `rasterize_scene` |
+| device query | `pulse_metal.is_available()`, `device_name()` |
+| gradient / shadow contents | `pulse_metal.fill_linear_gradient`, `fill_radial_gradient`, `fill_box_shadow`; software twins `pulse_rasterizer.draw_linear_gradient`, `draw_radial_gradient`, `draw_box_shadow` |
+
+Metal output is read back into a `pulse_rasterizer.Surface` and compared with
+the software rasterizer by `GoldenDiff` ("GPU linear gradient matches software
+GoldenDiff" in `embedders/pulse_metal`). There is no on-screen `CAMetalLayer`.
+
+## Verification, parity and benchmarks
+
+| Flutter | Pulse |
+| --- | --- |
+| `flutter test` reference behaviour | `reference/traces/generate_traces.sh --verify`: 9 JSON fixtures regenerated with the pinned Flutter SDK and compared byte for byte (T-004, T-040) |
+| differential tests | `pulse_parity_tests` reads those fixtures; tolerances `1e-9`, physics `1e-6` (T-040) |
+| `dev/benchmarks` microbenchmarks | `blood build pulse_benchmarks.main --release`, 6 checksummed kernels (T-035) |
+| `integration_test` | `apps/gallery` walkthrough binary (T-028, T-044) |
+| embedder C API host | `embedders/pulse_embedder_abi/verify_c_abi.sh` (T-025) |
+
+`bash scripts/verify_full.sh` runs all of these (see
+[release-workflow.md](release-workflow.md)).
 
 ## How to read a mapping from source
 

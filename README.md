@@ -21,8 +21,11 @@ The Flutter checkout used as the executable oracle on the founding Mac is
 
 - Blood 0.0.24 on `PATH` (`~/.blood/bin/blood` on the founding Mac)
 - A C/Clang compiler (Apple Clang 17 was used for the commands below)
-- macOS for the live AppKit counter window; other hosts can still run the
-  headless tests
+- macOS for the live AppKit counter window and the Metal GPU tests; other
+  hosts can still run the headless tests
+- Node.js for the web host check (v24.12.0 was used)
+- For `scripts/verify_full.sh` only: the pinned Flutter SDK at
+  `/opt/homebrew/share/flutter`, used to regenerate the reference fixtures
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -43,8 +46,56 @@ bash scripts/verify.sh
 
 `scripts/verify.sh` runs `blood --version`, `blood check`, `blood test`, smoke
 builds of `pulse_counter_app`, `pulse_gallery_app` and `pulse_cli`, then
-`blood lint`. On this tree it reported `picked=985 executed=985 passed=985`
-and `verify OK`. `blood lint` exits 0; remaining findings are advice-level.
+`blood lint`. On this tree (T-049) it reported
+`picked=1164 executed=1164 passed=1164 failed=0` and `verify OK`. `blood lint`
+exits 0; remaining findings are advice-level.
+
+### Full matrix
+
+```sh
+bash scripts/verify_full.sh
+```
+
+`scripts/verify_full.sh` is the release gate. It runs `scripts/verify.sh`,
+then each host and integration check below, and checks each one's own
+success line, not only its exit code. It stops at the first failure and
+prints the tail of that stage's log.
+
+| Stage | Command it runs | Must show |
+| --- | --- | --- |
+| `pins` | `blood --version`, `git -C /opt/homebrew/share/flutter rev-parse HEAD` | `blood 0.0.24`, `6655482e…` |
+| `workspace` | `scripts/verify.sh` | `failed=0 skipped=0 refused=0`, `verify OK` |
+| `c-abi` | `embedders/pulse_embedder_abi/verify_c_abi.sh` | `C ABI VERIFY OK`, no `FAIL` lines |
+| `linux-host` | `embedders/pulse_linux/native/verify_host.sh` | headless host run, GTK build or stub syntax check, `== verify OK` |
+| `web-host` | `node embedders/pulse_web/web/host_verify.js` | `N passed, 0 failed` |
+| `cli-resident` | `tools/pulse_cli/resident_test.sh` with a freshly built CLI | attach, tap, reload, edit, bad reload, exit |
+| `counter` | `pulse_counter_app --headless-check` | exit 0 (`frame=3 … AX=2`) |
+| `gallery` | `pulse_gallery_app` | `steps=61 failed=0` |
+| `benchmarks` | `pulse_benchmarks` built with `--release` | 6 checksummed kernels |
+| `traces` | `reference/traces/generate_traces.sh --verify` | `All 9 fixtures match byte-for-byte` |
+
+Observed on the founding Mac (2026-12-27, base `0e206bf`):
+
+```text
+pins          ok     0s
+workspace     ok    72s
+c-abi         ok     1s
+linux-host    ok     0s
+web-host      ok     0s
+cli-resident  ok     4s
+counter       ok     1s
+gallery       ok     1s
+benchmarks    ok     0s
+traces        ok     4s
+blood tests:      picked=1164 executed=1164 passed=1164 failed=0
+gallery:          steps=61 failed=0
+trace fixtures:   9/9 byte-identical to Flutter 6655482ec06e547f90abf8ae7590466f4415978d
+==> verify_full OK
+```
+
+Set `PULSE_VERIFY_LOG_DIR=/some/dir` to keep every stage log. Linux GTK,
+Windows, iOS, Android and browser runs are not part of this matrix and stay
+untested on this host.
 
 The same checks without the script:
 
@@ -130,12 +181,17 @@ that succeed or refuse on this host.
 | Path | Role |
 | --- | --- |
 | `packages/pulse_*` | Framework, `dart:ui` equivalents, engine, text, driver |
-| `embedders/` | macOS, iOS, Android, Linux, Windows, web, C ABI, Metal scaffold |
+| `embedders/` | macOS, iOS, Android, Linux, Windows, web, C ABI, Metal GPU rasterizer |
 | `apps/counter` | Milestone 1 macOS counter |
 | `apps/gallery` | Full-stack showcase and headless walkthrough |
+| `packages/pulse_web_plugins` | URL strategies, `PlatformLocation`, plugin registry |
+| `packages/pulse_widget_previews` | `@Preview` equivalent: registry, snapshots, catalog JSON |
+| `packages/pulse_benchmarks` | Release-mode microbenchmarks |
+| `packages/pulse_parity_tests` | Differential tests against the pinned Flutter fixtures |
 | `tools/pulse_cli` | `doctor`, `create`, `test`, `build`, `run`, hot reload |
 | `tools/pulse_vm_service` | Inspector / driver JSON-RPC subset |
-| `reference/traces` | Pinned Flutter JSON fixtures |
+| `reference/traces` | Pinned Flutter JSON fixtures (9) and their generator |
+| `scripts/` | `verify.sh` workspace gate, `verify_full.sh` full matrix |
 | `docs/` | Architecture, inventory, API mapping, deviations, evidence |
 
 ## Documentation
@@ -157,24 +213,28 @@ gallery route that exercises each mapped widget.
 ## Coverage status
 
 `docs/inventory.md` is the coverage ledger. Framework foundations, Material 3
-and Cupertino subsets, scrolling, text input, navigation, localization, the
-software rasterizer, `pulse_ui` Path/Image/filters, the developer CLI, and
-platform embedder bridges are implemented to the status recorded there.
-Live device runs outside macOS, Impeller/Skia, and a published Pulse SDK
-archive are still open. Temporary C state stores in the web and C embedder
-ABIs are marked partial.
+and Cupertino subsets (including the T-047 additions), layout widgets
+(Wrap, grids, FittedBox, Hero, Draggable), scrolling, text input, navigation,
+localization, services (assets, clipboard, haptics, chrome, restoration), the
+software and Metal rasterizers, `pulse_ui` Path/Image/filters, web plugins,
+widget previews, the developer CLI, and the platform embedder bridges are
+implemented to the status recorded there. Still open: live device runs
+outside macOS, an on-screen Metal layer, Flutter/Impeller pixel goldens, and a
+published Pulse SDK archive. The temporary C state stores
+(`embedders/pulse_web/native/slot.c`, `embedders/pulse_embedder_abi/native/store.c`)
+are marked partial.
 
 ## License and attribution
 
 Pulse adapts Flutter sources under the BSD 3-Clause license. The copyright
 notice and disclaimer are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-Copies of the license are uneven. 15 of the 27 `packages/pulse_*` directories ship a
-`LICENSE.flutter` file. The other 12 do not: `pulse_benchmarks`, `pulse_compositor`,
+Copies of the license are uneven. 18 of the 29 `packages/pulse_*` directories ship a
+`LICENSE.flutter` file. The other 11 do not: `pulse_benchmarks`, `pulse_compositor`,
 `pulse_display_list`, `pulse_foundation`, `pulse_geometry`, `pulse_gestures`,
-`pulse_localizations`, `pulse_painting`, `pulse_rasterizer`, `pulse_semantics`,
-`pulse_services` and `pulse_text`. Several of these are direct ports, for example
+`pulse_localizations`, `pulse_painting`, `pulse_semantics`, `pulse_services` and
+`pulse_text`. Several of these are direct ports, for example
 `pulse_gestures/arena.blood` from `packages/flutter/lib/src/gestures/arena.dart`.
 Until each one carries its own copy, the repository-level
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) covers them. Adding the
 missing files is tracked as a coordinator follow-up, because those paths are
-outside T-044.
+outside T-044 and T-049.
