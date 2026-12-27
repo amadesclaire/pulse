@@ -1,15 +1,48 @@
 namespace pulse_benchmarks
 
-/// Placeholder marker replaced by T-035 (Reproducible Pulse performance & frame-time benchmark suite).
-pub fn benchmarks_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+struct Measurement {
+    name: str
+    iterations: u64
+    elapsed_ns: u64
+    checksum: u64
+    expected: u64
+}
+
+fn Measurement.valid(m: Measurement) -> bool {
+    m.iterations > 0 && m.elapsed_ns > 0 && m.checksum != 0 && m.checksum == m.expected
+}
+
+fn finish(move name: str, iterations: u64, start: u64, checksum: u64, expected: u64) -> Measurement {
+    Measurement { name, iterations, elapsed_ns: std.perf.now_ns() - start, checksum, expected }
+}
+
+priv fn run(quick: bool) -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pulse_foundation.FoundationError } {
+    let rows = Vec.new<Measurement>()
+    rows.push(bench_geometry_constraints(quick))
+    rows.push(bench_render_layout_paint(quick)?)
+    rows.push(bench_virtualized_listview_scroll(quick))
+    rows.push(bench_software_rasterizer(quick))
+    rows.push(bench_standard_codec(quick))
+    rows.push(bench_semantics_diff(quick)?)
+    let ok = true
+    for m in rows {
+        let line = "{\"name\":\"${m.name}\", \"iterations\":${m.iterations}, \"total_us\":${m.elapsed_ns / 1000}, \"per_iter_ns\":${m.elapsed_ns / m.iterations}, \"checksum\":${m.checksum}}\n"
+        std.sys.Stdio.write_out(std.bytes.of_str(line))?
+        if !m.valid() {
+            std.sys.Stdio.eprintln("${m.name} failed verification (expected ${m.expected})")
+            ok = false
+        }
+    }
+    ok
 }
 
 pub fn main() -> u8 {
-    if benchmarks_ready() { 0 } else { 1 }
-}
-
-test "pulse_benchmarks baseline smoke" {
-    assert benchmarks_ready()
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let quick = args.len() == 1 && args[0] == "--quick"
+        if args.len() > 0 && !quick {
+            std.sys.Stdio.eprintln("usage: pulse_benchmarks [--quick]")
+            2
+        } else if run(quick) ?? false { 0 } else { 1 }
+    }
 }

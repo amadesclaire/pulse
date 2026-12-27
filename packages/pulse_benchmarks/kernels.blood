@@ -1,0 +1,145 @@
+namespace pulse_benchmarks
+
+fn bench_geometry_constraints(quick: bool) -> Measurement {
+    let n: u64 = if quick { 1000 } else { 10000 }
+    let bounds = pulse_geometry.BoxConstraints.new(0.0, 100.0, 0.0, 100.0)
+    let rect = pulse_geometry.RRect.from_ltrbr(0.0, 0.0, 100.0, 50.0, pulse_geometry.Radius.circular(10.0))
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        let h = (100 + i.black_box()).to_f64()
+        let size = bounds.constrain_size_and_attempt_to_preserve_aspect_ratio(pulse_geometry.Size.new(h * 2.0, h))
+        let hit = rect.contains(pulse_geometry.Offset.new((i.black_box() % 2).to_f64() * 10.0, 0.0))
+        sum = sum + size.width.to_u64() + size.height.to_u64() + (if hit { 1 } else { 0 })
+    }
+    finish("bench_geometry_constraints", n, start, sum, 150 * n + n / 2)
+}
+
+fn bench_virtualized_listview_scroll(quick: bool) -> Measurement {
+    let n: u64 = if quick { 50 } else { 500 }
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        // Ten visible rows plus two cached on either side, even at frame 499.
+        let first = 20 * i + 1
+        let view = pulse_scrolling.build_list_view_widget(10000, 10.0, (first + 2).to_f64() * 10.0, 100.0, 20.0)
+        let column = pulse_widgets.widget_children(view)
+        if column.len() != 1 { break }
+        let rows = pulse_widgets.widget_children(column[0])
+        if rows.len() != 14 { break }
+        for j in 0..rows.len() {
+            if rows[j].key is .ValueInt(index) {
+                if index == (first + j).to_i64() { sum = sum + index.to_u64() }
+            }
+        }
+    }
+    finish("bench_virtualized_listview_scroll", n, start, sum, n * 105 + 140 * n * (n - 1))
+}
+
+fn bench_software_rasterizer(quick: bool) -> Measurement {
+    let n: u64 = if quick { 2 } else { 20 }
+    let canvas = pulse_display_list.Canvas.new()
+    let style = pulse_display_list.TextStyle.new().with_font_size(28.0)
+    let white = pulse_display_list.COLOR_WHITE
+    canvas.draw_text("0", pulse_geometry.Offset.new(146.0, 60.0), style)
+    canvas.draw_rect(pulse_geometry.Rect.from_ltwh(100.0, 140.0, 120.0, 48.0), pulse_display_list.Paint.fill(pulse_display_list.COLOR_BLACK))
+    canvas.draw_text("+", pulse_geometry.Offset.new(146.0, 150.0), style.with_color(white))
+    let list = canvas.build()
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        let surface = pulse_rasterizer.SoftwareRasterizer.rasterize_display_list(list, 320, 240, white)
+        let hash = surface.fnv1a_hash()
+        if hash != 0x7a349f094343e8a5 { break }
+        sum = sum.wrapping_add(hash)
+    }
+    finish("bench_software_rasterizer", n, start, sum, std.u64.wrapping_mul(n, 0x7a349f094343e8a5))
+}
+
+fn bench_standard_codec(quick: bool) -> Measurement {
+    let n: u64 = if quick { 100 } else { 1000 }
+    let codec = pulse_services.StandardMessageCodec.new()
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        let values = Vec.new<pulse_services.StandardValue>()
+        values.push(.Int64(4294967296 + i.to_i64()))
+        values.push(.Float64(i.to_f64() + 0.5))
+        let pairs = Vec.new<(pulse_services.StandardValue, pulse_services.StandardValue)>()
+        pairs.push((pulse_services.StandardValue.String("data"), pulse_services.StandardValue.List(values)))
+        let payload = pulse_services.StandardValue.Map(pairs)
+        let bytes = codec.encode(payload.clone())
+        let decoded = codec.decode(bytes) ?? pulse_services.StandardValue.Null
+        if !pulse_services.standard_value_eq(payload, decoded) || bytes.len() != 32 { break }
+        sum = sum + bytes.len() + bytes[11].to_u64()
+    }
+    // Byte 11 is the low byte of the little-endian Int64.
+    let rem = n % 256
+    finish("bench_standard_codec", n, start, sum, 32 * n + (n / 256) * 32640 + rem * (rem - 1) / 2)
+}
+
+priv fn viewport(frame: u64) -> pulse_rendering.RenderObjectKind {
+    .View { viewport_size: pulse_geometry.Size.new(320.0 + (frame % 2).to_f64(), 1800.0), device_pixel_ratio: 1.0 }
+}
+
+fn bench_render_layout_paint(quick: bool) -> Measurement fails { pulse_foundation.FoundationError } {
+    let n: u64 = if quick { 10 } else { 100 }
+    let owner = pulse_rendering.PipelineOwner.new()
+    let root = owner.create_node(viewport(1))
+    let column = owner.create_node(.Flex {
+        direction: .Vertical, main_axis_size: .Max, main_axis_alignment: .Start,
+        cross_axis_alignment: .Stretch, children_flex: Vec.new<u64>()
+    })
+    let children = Vec.new<pulse_foundation.NodeId>()
+    for i in 0..98u64 {
+        children.push(owner.create_node(.Paragraph {
+            text: "Row $i", style: pulse_display_list.TextStyle.new().with_font_size(16.0),
+            text_align: .Start, max_lines: .None
+        }))
+    }
+    owner.set_child(root, .Some(column))?
+    owner.set_children(column, children.clone())?
+    owner.set_root(.Some(root))?
+    let metrics = pulse_display_list.FixedMetricTextMeasurer.flutter_test()
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        // Alternating width changes the tight constraints of every stretched child.
+        owner.update_node(root, viewport(i))?
+        owner.flush_layout(metrics)
+        let row = i % 98
+        let hit = owner.hit_test(pulse_geometry.Offset.new(4.0, row.to_f64() * 16.0 + 4.0))
+        let list = owner.flush_paint()
+        if hit.path().len() != 3 || hit.path()[0].target != children[row] || list.op_count() != 98 { break }
+        let width = owner.global_rect(children[row]).width()
+        if width != 320.0 + (i % 2).to_f64() { break }
+        sum = sum + width.to_u64() + list.op_count() + hit.path().len()
+    }
+    finish("bench_render_layout_paint", n, start, sum, 421 * n + n / 2)
+}
+
+fn bench_semantics_diff(quick: bool) -> Measurement fails { pulse_foundation.FoundationError } {
+    let n: u64 = if quick { 20 } else { 200 }
+    let owner = pulse_semantics.SemanticsOwner.new()
+    let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 100.0, 20.0)
+    let root = owner.create_node(rect, pulse_semantics.SemanticsConfiguration { is_semantic_boundary: true, label: "Counters" })
+    let ids = Vec.new<pulse_foundation.NodeId>()
+    for i in 0..49u64 {
+        ids.push(owner.create_node(rect, pulse_semantics.SemanticsConfiguration { is_semantic_boundary: true, value: "0" }))
+    }
+    owner.set_children(root, ids)?
+    let initial = owner.send_semantics_update()
+    let sum = 0u64
+    let start = std.perf.now_ns()
+    for i in 0..n {
+        let id = ids[i % 49]
+        let value = "${i + 1}"
+        owner.update_node(id, rect, pulse_semantics.SemanticsConfiguration { is_semantic_boundary: true, value: value.clone() })?
+        let update = owner.send_semantics_update()
+        if initial.nodes.len() != 50 || update.nodes.len() != 50 || update.notifications.len() != 1 { break }
+        let old = if i < 49 { "0" } else { "${i - 48}" }
+        if update.notifications[0] != (pulse_semantics.SemanticsNotification.ValueChanged { id, old_value: old, new_value: value }) { break }
+        sum = sum + update.nodes.len() + update.notifications.len()
+    }
+    finish("bench_semantics_diff", n, start, sum, 51 * n)
+}
