@@ -20,7 +20,7 @@
 | `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
 | `widgets` | 186 / 387 | `packages/pulse_widgets`, `packages/pulse_navigation`, `packages/pulse_scrolling`, `packages/pulse_text_input` | T-009, T-019, T-022, T-023 | verified (`WidgetNode`/`Element`/`BuildOwner`/`WidgetsBinding`/`StatefulHost`, headless counter parity, `Navigator`/`Route`/`update_pages`, `ScrollPhysics`/`ScrollPosition`/`Sliver`/virtualized `ListView`, `FocusManager`/`TextEditingController`/`EditableText`/IME/`TextField`) | [T-009.md](evidence/T-009.md), [T-019.md](evidence/T-019.md), [T-022.md](evidence/T-022.md), [T-023.md](evidence/T-023.md) |
 | `material` | 198 / 195 | `packages/pulse_material` | T-020 | verified (core Material 3: `ThemeData`, `ColorScheme`, `MaterialColors`, `TextTheme`, `AppBar`, `Scaffold`, `ElevatedButton`, `TextButton`, `FloatingActionButton`, `Card`, `Checkbox`, `Switch`; remaining Material widgets pending) | [T-020.md](evidence/T-020.md) |
-| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | T-021 | queued (unblocked by T-009) | — |
+| `cupertino` | 52 / 55 | `packages/pulse_cupertino` | T-021 | verified (`CupertinoColors`, `CupertinoThemeData`, `CupertinoNavigationBar`, `CupertinoPageScaffold`, `CupertinoButton`, `CupertinoSwitch`; remaining Cupertino widgets pending) | [T-021.md](evidence/T-021.md) |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
 
 ## 2. Other Upstream Dart Packages (`packages/*`)
