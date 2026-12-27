@@ -1,0 +1,187 @@
+namespace pulse_rasterizer
+
+// Linear/radial gradient sampling adapted from Flutter:
+//   packages/flutter/lib/src/painting/gradient.dart  _sample, _impliedStops
+//   engine/src/flutter/lib/ui/painting.dart  TileMode, Gradient.linear/radial
+//   engine/src/flutter/impeller/entity/shaders/gradients/linear_gradient_fill.frag
+//     t = dot(p - start, end - start) / dot(end - start, end - start)
+// Flutter Authors, BSD-3-Clause, THIRD_PARTY_NOTICES.md.
+// Pixel coverage reuses the T-018 center-sample / half-open edge rule.
+
+/// `dart:ui` `TileMode`.
+@derive(Copy, Eq, Show)
+pub enum TileMode {
+    Clamp,
+    Repeat,
+    Mirror,
+    Decal,
+}
+
+/// Absolute-point linear gradient (`dart:ui` `Gradient.linear`).
+pub struct LinearGradient {
+    pub start: pulse_geometry.Offset
+    pub end: pulse_geometry.Offset
+    pub colors: Vec<pulse_display_list.Color>
+    pub stops: Vec<f64>
+    pub tile_mode: TileMode
+}
+
+/// Absolute-point radial gradient (`dart:ui` `Gradient.radial`).
+pub struct RadialGradient {
+    pub center: pulse_geometry.Offset
+    pub radius: f64
+    pub colors: Vec<pulse_display_list.Color>
+    pub stops: Vec<f64>
+    pub tile_mode: TileMode
+}
+
+priv fn copy_colors(src: [pulse_display_list.Color]) -> Vec<pulse_display_list.Color> {
+    let out = Vec.with_capacity<pulse_display_list.Color>(src.len())
+    for c in src {
+        out.push(c)
+    }
+    move out
+}
+
+priv fn copy_stops(src: [f64]) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(src.len())
+    for s in src {
+        out.push(s)
+    }
+    move out
+}
+
+/// Flutter `Gradient._impliedStops`: even spacing, or the caller-supplied stops.
+priv fn resolved_stops(colors: Vec<pulse_display_list.Color>, stops: Vec<f64>) -> Vec<f64> {
+    if stops.len() == colors.len() && stops.len() > 0 {
+        return stops.clone()
+    }
+    let out = Vec.new<f64>()
+    if colors.len() == 0 {
+        return out
+    }
+    if colors.len() == 1 {
+        out.push(0.0)
+        return out
+    }
+    let sep = 1.0 / (colors.len() - 1).to_f64()
+    for i in 0..colors.len() {
+        out.push(i.to_f64() * sep)
+    }
+    move out
+}
+
+pub fn LinearGradient.linear(start: pulse_geometry.Offset, end: pulse_geometry.Offset, colors: [pulse_display_list.Color], stops: [f64], tile_mode: TileMode) -> LinearGradient {
+    let cols = copy_colors(colors)
+    let resolved = resolved_stops(cols, copy_stops(stops))
+    LinearGradient { start, end, colors: cols, stops: resolved, tile_mode }
+}
+
+pub fn RadialGradient.radial(center: pulse_geometry.Offset, radius: f64, colors: [pulse_display_list.Color], stops: [f64], tile_mode: TileMode) -> RadialGradient {
+    let cols = copy_colors(colors)
+    let resolved = resolved_stops(cols, copy_stops(stops))
+    RadialGradient { center, radius, colors: cols, stops: resolved, tile_mode }
+}
+
+/// Map `t` through `TileMode`. `.None` means Decal rejected the sample.
+pub fn tile_parameter(t: f64, mode: TileMode) -> Option<f64> {
+    match mode {
+        .Clamp => {
+            if t < 0.0 { .Some(0.0) } else if t > 1.0 { .Some(1.0) } else { .Some(t) }
+        },
+        .Repeat => .Some(t - std.f64.floor(t)),
+        .Mirror => {
+            let u = t - std.f64.floor(t / 2.0) * 2.0
+            if u > 1.0 { .Some(2.0 - u) } else { .Some(u) }
+        },
+        .Decal => {
+            if t < 0.0 || t > 1.0 { .None } else { .Some(t) }
+        },
+    }
+}
+
+/// Flutter painting `_sample`: clamp to end stops, otherwise `Color.lerp`.
+pub fn sample_stops(colors: Vec<pulse_display_list.Color>, stops: Vec<f64>, t: f64) -> pulse_display_list.Color {
+    if colors.len() == 0 {
+        return pulse_display_list.COLOR_TRANSPARENT
+    }
+    if colors.len() == 1 || t <= stops[0] {
+        return colors[0]
+    }
+    let last = colors.len() - 1
+    if t >= stops[last] {
+        return colors[last]
+    }
+    let i: u64 = 0
+    while i + 1 < colors.len() {
+        if t <= stops[i + 1] {
+            let span = stops[i + 1] - stops[i]
+            let local = if span == 0.0 { 0.0 } else { (t - stops[i]) / span }
+            return pulse_display_list.Color.lerp(colors[i], colors[i + 1], local)
+        }
+        i = i + 1
+    }
+    colors[last]
+}
+
+pub fn LinearGradient.sample(g: LinearGradient, p: pulse_geometry.Offset) -> Option<pulse_display_list.Color> {
+    let dx = g.end.dx - g.start.dx
+    let dy = g.end.dy - g.start.dy
+    let denom = dx * dx + dy * dy
+    let t = if denom == 0.0 { 0.0 } else { ((p.dx - g.start.dx) * dx + (p.dy - g.start.dy) * dy) / denom }
+    match tile_parameter(t, g.tile_mode) {
+        .None => .None,
+        .Some(u) => .Some(sample_stops(g.colors, g.stops, u)),
+    }
+}
+
+pub fn RadialGradient.sample(g: RadialGradient, p: pulse_geometry.Offset) -> Option<pulse_display_list.Color> {
+    let d = p.sub(g.center).distance()
+    let t = if g.radius == 0.0 { 0.0 } else { d / g.radius }
+    match tile_parameter(t, g.tile_mode) {
+        .None => .None,
+        .Some(u) => .Some(sample_stops(g.colors, g.stops, u)),
+    }
+}
+
+priv fn pixel_edge(v: f64) -> u64 {
+    std.f64.ceil(v - 0.5).to_u64()
+}
+
+priv fn paint_bounds(s: Surface, rect: pulse_geometry.Rect) -> pulse_geometry.Rect {
+    rect.intersect(pulse_geometry.Rect.from_ltrb(0.0, 0.0, s.width.to_f64(), s.height.to_f64()))
+}
+
+/// Fill `rect` with a linear gradient, sampling pixel centers.
+pub fn draw_linear_gradient(mut s: Surface, rect: pulse_geometry.Rect, g: LinearGradient) {
+    let bounds = paint_bounds(s, rect)
+    if bounds.is_empty() || !bounds.is_finite() { return }
+    for y in pixel_edge(bounds.top)..pixel_edge(bounds.bottom) {
+        for x in pixel_edge(bounds.left)..pixel_edge(bounds.right) {
+            if x >= s.width.to_u64() || y >= s.height.to_u64() { continue }
+            let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if p.dx < rect.left || p.dx >= rect.right || p.dy < rect.top || p.dy >= rect.bottom { continue }
+            match g.sample(p) {
+                .None => {},
+                .Some(c) => s.blend_pixel(x.to_u32(), y.to_u32(), c),
+            }
+        }
+    }
+}
+
+/// Fill `rect` with a radial gradient, sampling pixel centers.
+pub fn draw_radial_gradient(mut s: Surface, rect: pulse_geometry.Rect, g: RadialGradient) {
+    let bounds = paint_bounds(s, rect)
+    if bounds.is_empty() || !bounds.is_finite() { return }
+    for y in pixel_edge(bounds.top)..pixel_edge(bounds.bottom) {
+        for x in pixel_edge(bounds.left)..pixel_edge(bounds.right) {
+            if x >= s.width.to_u64() || y >= s.height.to_u64() { continue }
+            let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if p.dx < rect.left || p.dx >= rect.right || p.dy < rect.top || p.dy >= rect.bottom { continue }
+            match g.sample(p) {
+                .None => {},
+                .Some(c) => s.blend_pixel(x.to_u32(), y.to_u32(), c),
+            }
+        }
+    }
+}

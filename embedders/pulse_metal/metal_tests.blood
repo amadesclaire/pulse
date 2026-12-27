@@ -1,0 +1,122 @@
+namespace pulse_metal
+
+priv const INK: pulse_display_list.Color = pulse_display_list.COLOR_BLACK
+priv const BG: pulse_display_list.Color = pulse_display_list.COLOR_WHITE
+
+test "Metal device is available and reports a non-empty name" {
+    provide { MetalHost } {
+        assert is_available()
+        let name = device_name()?
+        assert name.len() > 0
+    }
+}
+
+test "solid fill kernel paints a rect and increments shader runs" {
+    provide { MetalHost } {
+        let before = shader_runs()
+        let s = pulse_rasterizer.Surface.new(8, 8, BG)
+        fill_rect(mut s, pulse_geometry.Rect.from_ltwh(2.0, 2.0, 4.0, 4.0), INK)?
+        assert shader_runs() > before
+        assert s.get_pixel(0, 0) == BG
+        assert s.get_pixel(2, 2) == INK
+        assert s.get_pixel(5, 5) == INK
+        assert s.get_pixel(6, 6) == BG
+    }
+}
+
+test "GPU display list matches software for rect rrect clip and text" {
+    provide { MetalHost } {
+        let c = pulse_display_list.Canvas.new()
+        c.draw_rect(pulse_geometry.Rect.from_ltwh(1.0, 1.0, 6.0, 4.0), pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED))
+        c.draw_rrect(pulse_geometry.RRect.from_ltrb_xy(8.0, 2.0, 14.0, 10.0, 3.0, 3.0), pulse_display_list.Paint.fill(INK))
+        let _a = c.save()
+        c.clip_rrect(pulse_geometry.RRect.from_ltrb_xy(2.0, 8.0, 12.0, 15.0, 4.0, 4.0))
+        c.draw_color(pulse_display_list.COLOR_BLUE)
+        c.restore()
+        c.draw_text("A", pulse_geometry.Offset.new(0.0, 0.0), pulse_display_list.TextStyle.new().with_font_size(7.0).with_color(INK))
+        let dl = c.build()
+        let sw = pulse_rasterizer.SoftwareRasterizer.rasterize_display_list(dl, 16, 16, BG)
+        let gpu = MetalRasterizer.rasterize_display_list(dl, 16, 16, BG)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert diff.matches
+        assert shader_runs() > 0
+    }
+}
+
+test "GPU linear gradient matches software GoldenDiff" {
+    provide { MetalHost } {
+        let g = pulse_rasterizer.LinearGradient.linear(
+            pulse_geometry.Offset.new(0.0, 8.0),
+            pulse_geometry.Offset.new(16.0, 8.0),
+            [pulse_display_list.COLOR_RED, pulse_display_list.COLOR_BLUE],
+            [],
+            pulse_rasterizer.TileMode.Clamp)
+        let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 16.0, 16.0)
+        let sw = pulse_rasterizer.Surface.new(16, 16, BG)
+        pulse_rasterizer.draw_linear_gradient(mut sw, rect, g)
+        let gpu = pulse_rasterizer.Surface.new(16, 16, BG)
+        fill_linear_gradient(mut gpu, rect, g)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 1)
+        assert diff.matches
+        assert gpu.get_pixel(0, 8) != gpu.get_pixel(15, 8)
+    }
+}
+
+test "GPU radial gradient matches software GoldenDiff" {
+    provide { MetalHost } {
+        let g = pulse_rasterizer.RadialGradient.radial(
+            pulse_geometry.Offset.new(8.0, 8.0),
+            8.0,
+            [INK, BG],
+            [],
+            pulse_rasterizer.TileMode.Clamp)
+        let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 16.0, 16.0)
+        let sw = pulse_rasterizer.Surface.new(16, 16, BG)
+        pulse_rasterizer.draw_radial_gradient(mut sw, rect, g)
+        let gpu = pulse_rasterizer.Surface.new(16, 16, BG)
+        fill_radial_gradient(mut gpu, rect, g)?
+        assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0).matches
+        assert gpu.get_pixel(8, 8) != gpu.get_pixel(0, 0)
+    }
+}
+
+test "GPU hard shadow matches software GoldenDiff" {
+    provide { MetalHost } {
+        let box = pulse_geometry.RRect.from_rect_xy(pulse_geometry.Rect.from_ltwh(3.0, 3.0, 5.0, 5.0), 1.0, 1.0)
+        let shadow = pulse_rasterizer.BoxShadow.new(INK.with_alpha(180), pulse_geometry.Offset.new(2.0, 1.0), 0.0, 0.0)
+        let sw = pulse_rasterizer.Surface.new(16, 16, BG)
+        pulse_rasterizer.draw_box_shadow(mut sw, box, shadow)
+        let gpu = pulse_rasterizer.Surface.new(16, 16, BG)
+        fill_box_shadow(mut gpu, box, shadow)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert diff.matches
+    }
+}
+
+test "GPU blurred shadow stays within one channel of software" {
+    provide { MetalHost } {
+        let box = pulse_geometry.RRect.from_rect_xy(pulse_geometry.Rect.from_ltwh(4.0, 4.0, 6.0, 6.0), 2.0, 2.0)
+        let shadow = pulse_rasterizer.BoxShadow.new(INK, pulse_geometry.Offset.new(1.0, 1.0), 2.0, 1.0)
+        let sw = pulse_rasterizer.Surface.new(16, 16, BG)
+        pulse_rasterizer.draw_box_shadow(mut sw, box, shadow)
+        let gpu = pulse_rasterizer.Surface.new(16, 16, BG)
+        fill_box_shadow(mut gpu, box, shadow)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 1)
+        assert diff.matches
+        assert gpu.count_non_color_pixels(BG) > 0
+    }
+}
+
+test "GPU rounded clip rejects corner pixels like software" {
+    provide { MetalHost } {
+        let c = pulse_display_list.Canvas.new()
+        c.clip_rrect(pulse_geometry.RRect.from_ltrb_xy(2.0, 2.0, 12.0, 12.0, 5.0, 5.0))
+        c.draw_color(INK)
+        let dl = c.build()
+        let gpu = MetalRasterizer.rasterize_display_list(dl, 16, 16, BG)?
+        let sw = pulse_rasterizer.rasterize_display_list(dl, 16, 16, BG)
+        assert gpu.get_pixel(2, 2) == BG
+        assert gpu.get_pixel(7, 7) == INK
+        assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0).matches
+    }
+}

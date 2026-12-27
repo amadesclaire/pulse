@@ -169,3 +169,112 @@ test "seven pixel slashed zero golden on white" {
     let s = rasterize_display_list(c.build(), 7, 7, BG)
     assert s.fnv1a_hash() == 0x46815c353cdcdc58
 }
+
+test "linear gradient samples pixel centers with Color.lerp" {
+    let g = LinearGradient.linear(
+        pulse_geometry.Offset.new(0.0, 0.0),
+        pulse_geometry.Offset.new(2.0, 0.0),
+        [INK, BG],
+        [],
+        TileMode.Clamp)
+    let s = Surface.new(2, 1, BG)
+    draw_linear_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 2.0, 1.0), g)
+    assert s.get_pixel(0, 0) == pulse_display_list.Color.lerp(INK, BG, 0.25)
+    assert s.get_pixel(1, 0) == pulse_display_list.Color.lerp(INK, BG, 0.75)
+}
+
+test "linear gradient implied stops and clamp outside the axis" {
+    let colors = [pulse_display_list.COLOR_RED, pulse_display_list.COLOR_GREEN, pulse_display_list.COLOR_BLUE]
+    let g = LinearGradient.linear(
+        pulse_geometry.Offset.new(2.0, 0.5),
+        pulse_geometry.Offset.new(6.0, 0.5),
+        colors,
+        [],
+        TileMode.Clamp)
+    let s = Surface.new(8, 1, BG)
+    draw_linear_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 1.0), g)
+    assert s.get_pixel(0, 0) == pulse_display_list.COLOR_RED
+    assert s.get_pixel(2, 0) == pulse_display_list.Color.lerp(pulse_display_list.COLOR_RED, pulse_display_list.COLOR_GREEN, 0.25)
+    assert s.get_pixel(4, 0) == pulse_display_list.Color.lerp(pulse_display_list.COLOR_GREEN, pulse_display_list.COLOR_BLUE, 0.25)
+    assert s.get_pixel(7, 0) == pulse_display_list.COLOR_BLUE
+}
+
+test "linear gradient tile modes repeat mirror and decal" {
+    let start = pulse_geometry.Offset.new(2.0, 0.5)
+    let end = pulse_geometry.Offset.new(4.0, 0.5)
+    let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 6.0, 1.0)
+    let repeat = LinearGradient.linear(start, end, [INK, BG], [], TileMode.Repeat)
+    let mirror = LinearGradient.linear(start, end, [INK, BG], [], TileMode.Mirror)
+    let decal = LinearGradient.linear(start, end, [INK, BG], [], TileMode.Decal)
+    let r = Surface.new(6, 1, pulse_display_list.COLOR_RED)
+    let m = Surface.new(6, 1, pulse_display_list.COLOR_RED)
+    let d = Surface.new(6, 1, pulse_display_list.COLOR_RED)
+    draw_linear_gradient(mut r, rect, repeat)
+    draw_linear_gradient(mut m, rect, mirror)
+    draw_linear_gradient(mut d, rect, decal)
+    // Pixel 0 center 0.5 -> t = (0.5-2)/2 = -0.75
+    assert r.get_pixel(0, 0) == pulse_display_list.Color.lerp(INK, BG, 0.25)
+    assert m.get_pixel(0, 0) == pulse_display_list.Color.lerp(INK, BG, 0.75)
+    assert d.get_pixel(0, 0) == pulse_display_list.COLOR_RED
+    // Pixel 5 center 5.5 -> t = (5.5-2)/2 = 1.75
+    assert r.get_pixel(5, 0) == pulse_display_list.Color.lerp(INK, BG, 0.75)
+    assert m.get_pixel(5, 0) == pulse_display_list.Color.lerp(INK, BG, 0.25)
+    assert d.get_pixel(5, 0) == pulse_display_list.COLOR_RED
+}
+
+test "radial gradient is center color then rim color" {
+    let g = RadialGradient.radial(
+        pulse_geometry.Offset.new(4.0, 4.0),
+        4.0,
+        [INK, BG],
+        [],
+        TileMode.Clamp)
+    let s = Surface.new(8, 8, BG)
+    draw_radial_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 8.0), g)
+    assert s.get_pixel(4, 4) == pulse_display_list.Color.lerp(INK, BG, std.f64.hypot(0.5, 0.5) / 4.0)
+    assert s.get_pixel(0, 0) == BG
+}
+
+test "convertRadiusToSigma matches dart:ui Shadow" {
+    assert convert_radius_to_sigma(0.0) == 0.0
+    assert convert_radius_to_sigma(-3.0) == 0.0
+    assert convert_radius_to_sigma(1.0) == 1.0 * 0.57735 + 0.5
+}
+
+test "hard box shadow offsets the shape without blurring" {
+    let s = Surface.new(12, 12, BG)
+    let box = pulse_geometry.RRect.from_rect_xy(pulse_geometry.Rect.from_ltwh(2.0, 2.0, 4.0, 4.0), 0.0, 0.0)
+    let shadow = BoxShadow.new(INK, pulse_geometry.Offset.new(2.0, 2.0), 0.0, 0.0)
+    draw_box_shadow(mut s, box, shadow)
+    assert s.get_pixel(2, 2) == BG
+    assert s.get_pixel(4, 4) == INK
+    assert s.get_pixel(7, 7) == INK
+    assert s.get_pixel(8, 8) == BG
+}
+
+test "spread inflates a hard shadow and blur softens the edge" {
+    let box = pulse_geometry.RRect.from_rect_xy(pulse_geometry.Rect.from_ltwh(4.0, 4.0, 4.0, 4.0), 0.0, 0.0)
+    let hard = Surface.new(12, 12, BG)
+    draw_box_shadow(mut hard, box, BoxShadow.new(INK, pulse_geometry.OFFSET_ZERO, 0.0, 1.0))
+    assert hard.get_pixel(3, 6) == INK
+    assert hard.get_pixel(2, 6) == BG
+    let soft = Surface.new(12, 12, BG)
+    draw_box_shadow(mut soft, box, BoxShadow.new(INK, pulse_geometry.OFFSET_ZERO, 2.0, 0.0))
+    let edge = soft.get_pixel(3, 6)
+    assert edge != BG && edge != INK
+    assert soft.get_pixel(6, 6).red() < edge.red()
+}
+
+test "rounded clip golden still matches fill after restore" {
+    let c = pulse_display_list.Canvas.new()
+    let _a = c.save()
+    c.clip_rrect(circle())
+    c.draw_color(INK)
+    c.restore()
+    let s = render(move c)
+    let f = pulse_display_list.Canvas.new()
+    f.draw_rrect(circle(), pulse_display_list.Paint.new())
+    let filled = render(move f)
+    assert GoldenDiff.diff_surfaces(s, filled, 0).matches
+    assert s.fnv1a_hash() == filled.fnv1a_hash()
+}

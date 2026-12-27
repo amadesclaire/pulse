@@ -1,7 +1,7 @@
 namespace pulse_rasterizer
 
 // Original Pulse 5x7 printable ASCII. Seven rows, top to bottom.
-fn glyph(code: u32) -> u64 {
+pub fn glyph(code: u32) -> u64 {
     match code {
         32 => 0,
         33 => 0x04040404040004, // !

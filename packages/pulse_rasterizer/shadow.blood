@@ -1,0 +1,99 @@
+namespace pulse_rasterizer
+
+// Box shadow coverage adapted from Flutter:
+//   packages/flutter/lib/src/painting/box_shadow.dart  BoxShadow
+//   engine/src/flutter/lib/ui/painting.dart  Shadow.convertRadiusToSigma
+//     radius > 0 ? radius * 0.57735 + 0.5 : 0
+// Flutter Authors, BSD-3-Clause, THIRD_PARTY_NOTICES.md.
+// Blur is a separable Gaussian of the inflated, offset RRect mask so the
+// software and Metal paths can share one deterministic kernel.
+
+/// Port of `dart:ui` `Shadow` / Flutter `BoxShadow` (normal blur style).
+@derive(Copy, Eq, Show)
+pub struct BoxShadow {
+    pub color: pulse_display_list.Color
+    pub offset: pulse_geometry.Offset
+    pub blur_radius: f64
+    pub spread_radius: f64
+}
+
+pub fn BoxShadow.new(color: pulse_display_list.Color, offset: pulse_geometry.Offset, blur_radius: f64, spread_radius: f64) -> BoxShadow {
+    BoxShadow { color, offset, blur_radius, spread_radius }
+}
+
+/// `Shadow.convertRadiusToSigma`.
+pub fn convert_radius_to_sigma(radius: f64) -> f64 {
+    if radius > 0.0 { radius * 0.57735 + 0.5 } else { 0.0 }
+}
+
+priv fn gauss(x: f64, sigma: f64) -> f64 {
+    std.f64.exp(-(x * x) / (2.0 * sigma * sigma))
+}
+
+priv fn blur_mask(src: Vec<f64>, width: u32, height: u32, sigma: f64) -> Vec<f64> {
+    if sigma <= 0.0 { return src.clone() }
+    let radius = std.f64.ceil(sigma * 3.0).to_u64()
+    let kernel = Vec.new<f64>()
+    let sum: f64 = 0.0
+    for i in 0..(radius * 2 + 1) {
+        let w = gauss(i.to_f64() - radius.to_f64(), sigma)
+        kernel.push(w)
+        sum = sum + w
+    }
+    for i in 0..kernel.len() {
+        kernel[i] = kernel[i] / sum
+    }
+    let tmp = std.Vec.filled<f64>(src.len(), 0.0)
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            let acc: f64 = 0.0
+            for k in 0..kernel.len() {
+                let sx = x.to_i64() + k.to_i64() - radius.to_i64()
+                if sx >= 0 && sx < width.to_i64() {
+                    acc = acc + src[y * width.to_u64() + sx.to_u64()] * kernel[k]
+                }
+            }
+            tmp[y * width.to_u64() + x] = acc
+        }
+    }
+    let out = std.Vec.filled<f64>(src.len(), 0.0)
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            let acc: f64 = 0.0
+            for k in 0..kernel.len() {
+                let sy = y.to_i64() + k.to_i64() - radius.to_i64()
+                if sy >= 0 && sy < height.to_i64() {
+                    acc = acc + tmp[sy.to_u64() * width.to_u64() + x] * kernel[k]
+                }
+            }
+            out[y * width.to_u64() + x] = acc
+        }
+    }
+    move out
+}
+
+/// Paint `shadow` for `shape`: inflate by spread, shift by offset, optional blur.
+pub fn draw_box_shadow(mut s: Surface, shape: pulse_geometry.RRect, shadow: BoxShadow) {
+    if shadow.color.is_transparent() { return }
+    let caster = shape.inflate(shadow.spread_radius).shift(shadow.offset)
+    let mask = std.Vec.filled<f64>(s.width.to_u64() * s.height.to_u64(), 0.0)
+    for y in 0..s.height.to_u64() {
+        for x in 0..s.width.to_u64() {
+            let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if caster.contains(p) {
+                mask[y * s.width.to_u64() + x] = 1.0
+            }
+        }
+    }
+    let sigma = convert_radius_to_sigma(shadow.blur_radius)
+    let blurred = blur_mask(mask, s.width, s.height, sigma)
+    for y in 0..s.height.to_u64() {
+        for x in 0..s.width.to_u64() {
+            let cover = blurred[y * s.width.to_u64() + x]
+            if cover <= 0.0 { continue }
+            let a = pulse_display_list.float_to_int8(shadow.color.opacity() * cover)
+            if a == 0 { continue }
+            s.blend_pixel(x.to_u32(), y.to_u32(), shadow.color.with_alpha(a))
+        }
+    }
+}
