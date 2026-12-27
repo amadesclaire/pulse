@@ -2,14 +2,18 @@ namespace pulse_semantics
 
 // Behavioral tests for pulse_semantics.
 //
-// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
-// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md):
-//   packages/flutter/test/semantics/semantics_test.dart
-//   packages/flutter/test/semantics/semantics_owner_test.dart
+// Cases below pin T-007 contract behavior against flutter/flutter @
+// 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see
+// THIRD_PARTY_NOTICES.md):
 //   packages/flutter/lib/src/semantics/semantics.dart
+//       SemanticsConfiguration.hasBeenAnnotated / isCompatibleWith / absorb,
+//       SemanticsOwner.performAction
+//   packages/flutter/lib/src/rendering/object.dart
+//       _RenderObjectSemantics.shouldFormSemanticsNode, sibling conflict
 //   engine/src/flutter/lib/ui/semantics.dart
-// Each test names its upstream source test/behavior. The counter scenario is
-// verified against reference/traces/fixtures/counter_tap_trace.json.
+//       SemanticsAction, SemanticsFlags
+// The counter scenario is verified against
+// reference/traces/fixtures/counter_tap_trace.json.
 
 // ---------------------------------------------------------------------------
 // SemanticsFlags
@@ -135,7 +139,7 @@ test "SemanticsConfiguration: absorb preserves non-empty value/hint and merges f
     assert SemanticsConfiguration {}.absorb(SemanticsConfiguration { value: "9" }).value == "9"
 }
 
-test "SemanticsConfiguration: is_compatible_with rejects shared actions/flags" {
+test "SemanticsConfiguration: is_compatible_with rejects shared actions/flags and dual values" {
     let a_acts = Vec.new<SemanticsAction>()
     a_acts.push(SemanticsAction.Tap)
     let b_acts = Vec.new<SemanticsAction>()
@@ -158,6 +162,13 @@ test "SemanticsConfiguration: is_compatible_with rejects shared actions/flags" {
     // Shared action -> conflict even with disjoint flags.
     assert !button.is_compatible_with(SemanticsConfiguration { actions: b_acts.clone() })
     assert !button.is_compatible_with(SemanticsConfiguration { actions: b_acts.clone(), flags: SemanticsFlags { is_button: true } })
+
+    // Dual non-empty value is a conflict (semantics.dart isCompatibleWith).
+    assert !SemanticsConfiguration { value: "1" }.is_compatible_with(SemanticsConfiguration { value: "2" })
+    assert !SemanticsConfiguration { value: "0" }.is_compatible_with(SemanticsConfiguration { value: "0" })
+    // One empty value remains compatible when flags/actions do not conflict.
+    assert SemanticsConfiguration { value: "1" }.is_compatible_with(SemanticsConfiguration { label: "x" })
+    assert SemanticsConfiguration { label: "x" }.is_compatible_with(SemanticsConfiguration { value: "1" })
 }
 
 // ---------------------------------------------------------------------------
@@ -421,4 +432,252 @@ test "SemanticsOwner: emits LabelChanged and RectChanged notifications" {
     let u2 = o.send_semantics_update()
     assert u2.notifications.len() == 1
     assert u2.notifications[0] == SemanticsNotification.RectChanged { id: node, new_rect: new_rect }
+}
+
+// ---------------------------------------------------------------------------
+// Sibling / parent compatibility when forming nodes
+// ---------------------------------------------------------------------------
+
+test "SemanticsOwner: sibling dual values stay separate nodes (object.dart sibling conflict)" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    // Boundary parent without explicit_child_nodes: compatible children merge,
+    // conflicting children form their own nodes.
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "group",
+    })
+    let a = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { value: "a" })
+    let b = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { value: "b" })
+    let rkids = Vec.new<pulse_foundation.NodeId>()
+    rkids.push(parent)
+    o.set_children(root, rkids)?
+    let pkids = Vec.new<pulse_foundation.NodeId>()
+    pkids.push(a)
+    pkids.push(b)
+    o.set_children(parent, pkids)?
+
+    let u = o.send_semantics_update()
+    // root, parent, a, b — siblings with distinct values cannot merge.
+    assert u.nodes.len() == 4
+    assert u.nodes[0].id == root
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].label == "group"
+    assert u.nodes[1].value == ""
+    assert u.nodes[1].children_ids.len() == 2
+    assert u.nodes[1].children_ids[0] == a
+    assert u.nodes[1].children_ids[1] == b
+    assert u.nodes[2].id == a
+    assert u.nodes[2].value == "a"
+    assert u.nodes[3].id == b
+    assert u.nodes[3].value == "b"
+}
+
+test "SemanticsOwner: parent/child dual values keep the child as its own node" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        value: "parent",
+    })
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { value: "child" })
+    let rkids = Vec.new<pulse_foundation.NodeId>()
+    rkids.push(parent)
+    o.set_children(root, rkids)?
+    let pkids = Vec.new<pulse_foundation.NodeId>()
+    pkids.push(child)
+    o.set_children(parent, pkids)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 3
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].value == "parent"
+    assert u.nodes[1].children_ids.len() == 1
+    assert u.nodes[1].children_ids[0] == child
+    assert u.nodes[2].id == child
+    assert u.nodes[2].value == "child"
+}
+
+test "SemanticsOwner: compatible sibling labels still merge into the boundary parent" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "parent",
+    })
+    let a = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "a" })
+    let b = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "b" })
+    let rkids = Vec.new<pulse_foundation.NodeId>()
+    rkids.push(parent)
+    o.set_children(root, rkids)?
+    let pkids = Vec.new<pulse_foundation.NodeId>()
+    pkids.push(a)
+    pkids.push(b)
+    o.set_children(parent, pkids)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 2
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].label == "parent\na\nb"
+    assert u.nodes[1].children_ids.len() == 0
+}
+
+// ---------------------------------------------------------------------------
+// Merged action dispatch
+// ---------------------------------------------------------------------------
+
+test "SemanticsOwner: perform_action uses merged Tap absorbed from a descendant" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "Go",
+        flags: SemanticsFlags { is_button: true },
+    })
+    let tap_acts = Vec.new<SemanticsAction>()
+    tap_acts.push(SemanticsAction.Tap)
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { actions: tap_acts })
+    let rkids = Vec.new<pulse_foundation.NodeId>()
+    rkids.push(parent)
+    o.set_children(root, rkids)?
+    let pkids = Vec.new<pulse_foundation.NodeId>()
+    pkids.push(child)
+    o.set_children(parent, pkids)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 2
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].actions.contains(SemanticsAction.Tap)
+    // Dispatch must agree with SemanticsData.actions after absorb.
+    assert o.perform_action(parent, SemanticsAction.Tap)
+    assert !o.perform_action(parent, SemanticsAction.LongPress)
+}
+
+// ---------------------------------------------------------------------------
+// Full counter tree value update (counter_tap_trace.json)
+// ---------------------------------------------------------------------------
+
+test "SemanticsOwner: full counter tree emits ValueChanged only when the button value changes" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.Rect.from_ltrb(0.0, 0.0, 800.0, 600.0), SemanticsConfiguration {})
+    let text0 = o.create_node(pulse_geometry.Rect.from_ltrb(393.0, 269.0, 407.0, 283.0), SemanticsConfiguration { label: "0" })
+    let button = o.create_node(pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0), SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "Increment",
+        value: "0",
+        flags: SemanticsFlags { is_button: true },
+    })
+    let text_increment = o.create_node(pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0), SemanticsConfiguration { label: "Increment" })
+
+    let top_children = Vec.new<pulse_foundation.NodeId>()
+    top_children.push(text0)
+    top_children.push(button)
+    o.set_children(root, top_children)?
+    let button_children = Vec.new<pulse_foundation.NodeId>()
+    button_children.push(text_increment)
+    o.set_children(button, button_children)?
+
+    let u1 = o.send_semantics_update()
+    assert u1.nodes.len() == 3
+    assert u1.nodes[1].label == "0"
+    assert u1.nodes[2].label == "Increment\nIncrement"
+    assert u1.nodes[2].value == "0"
+    assert u1.nodes[2].flags.is_button
+
+    // Fixture tap-1: countText "1", button semanticsValue "1".
+    o.update_node(text0, pulse_geometry.Rect.from_ltrb(393.0, 269.0, 407.0, 283.0), SemanticsConfiguration { label: "1" })?
+    o.update_node(button, pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0), SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "Increment",
+        value: "1",
+        flags: SemanticsFlags { is_button: true },
+    })?
+    let u2 = o.send_semantics_update()
+    assert u2.nodes[1].label == "1"
+    assert u2.nodes[2].value == "1"
+    assert u2.nodes[2].label == "Increment\nIncrement"
+    let saw_value_1 = false
+    let saw_label_1 = false
+    let value_changed_count_1: u64 = 0
+    for n in u2.notifications {
+        if n == (SemanticsNotification.ValueChanged { id: button, old_value: "0", new_value: "1" }) {
+            saw_value_1 = true
+            value_changed_count_1 = value_changed_count_1 + 1
+        } else {
+            if n is .ValueChanged { id: _, old_value: _, new_value: _ } {
+                value_changed_count_1 = value_changed_count_1 + 1
+            }
+        }
+        if n == (SemanticsNotification.LabelChanged { id: text0, old_label: "0", new_label: "1" }) {
+            saw_label_1 = true
+        }
+    }
+    assert saw_value_1
+    assert saw_label_1
+    assert value_changed_count_1 == 1
+
+    // Re-send the same tree: no ValueChanged.
+    let u3 = o.send_semantics_update()
+    assert u3.notifications.len() == 0
+    assert u3.nodes[2].value == "1"
+
+    // Fixture tap-2: countText "2", button semanticsValue "2".
+    o.update_node(text0, pulse_geometry.Rect.from_ltrb(393.0, 269.0, 407.0, 283.0), SemanticsConfiguration { label: "2" })?
+    o.update_node(button, pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0), SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "Increment",
+        value: "2",
+        flags: SemanticsFlags { is_button: true },
+    })?
+    let u4 = o.send_semantics_update()
+    assert u4.nodes[1].label == "2"
+    assert u4.nodes[2].value == "2"
+    let saw_value_2 = false
+    let value_changed_count_2: u64 = 0
+    for n in u4.notifications {
+        if n == (SemanticsNotification.ValueChanged { id: button, old_value: "1", new_value: "2" }) {
+            saw_value_2 = true
+            value_changed_count_2 = value_changed_count_2 + 1
+        } else {
+            if n is .ValueChanged { id: _, old_value: _, new_value: _ } {
+                value_changed_count_2 = value_changed_count_2 + 1
+            }
+        }
+    }
+    assert saw_value_2
+    assert value_changed_count_2 == 1
+}
+
+test "SemanticsOwner: set_children replacement emits NodeRemoved for the detached child" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let a = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "a" })
+    let b = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "b" })
+    let first = Vec.new<pulse_foundation.NodeId>()
+    first.push(a)
+    o.set_children(root, first)?
+    let u1 = o.send_semantics_update()
+    assert u1.nodes.len() == 2
+    assert u1.nodes[1].id == a
+
+    let second = Vec.new<pulse_foundation.NodeId>()
+    second.push(b)
+    o.set_children(root, second)?
+    let u2 = o.send_semantics_update()
+    assert u2.nodes.len() == 2
+    assert u2.nodes[1].id == b
+    assert u2.nodes[0].children_ids.len() == 1
+    assert u2.nodes[0].children_ids[0] == b
+    let saw_removed = false
+    let saw_added = false
+    for n in u2.notifications {
+        if n == (SemanticsNotification.NodeRemoved { id: a }) {
+            saw_removed = true
+        }
+        if n == (SemanticsNotification.NodeAdded { id: b }) {
+            saw_added = true
+        }
+    }
+    assert saw_removed
+    assert saw_added
 }

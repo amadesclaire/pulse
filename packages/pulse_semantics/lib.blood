@@ -16,6 +16,10 @@ namespace pulse_semantics
 //   - `SemanticsOwner.sendSemanticsUpdate` becomes `send_semantics_update`, which emits
 //     a pre-order `SemanticsData` snapshot and diffs it against the previous snapshot to
 //     produce ValueChanged / LabelChanged / RectChanged / NodeAdded / NodeRemoved.
+//   - Node formation uses `is_compatible_with` (including dual non-empty `value`) so
+//     conflicting siblings stay separate nodes, matching `_hasSiblingConflict`.
+//   - `perform_action` consults the merged/absorbed action set so it agrees with
+//     `SemanticsData.actions`.
 //
 // Deviations (documented in docs/evidence/T-007.md):
 //   - Flags are all `bool` (Flutter models a few as tri-state/`Tristate`); a "conflict"
@@ -155,8 +159,9 @@ pub fn SemanticsConfiguration.has_been_annotated(c: SemanticsConfiguration) -> b
 
 /// True when this configuration may absorb `other` without conflict (Flutter's
 /// `SemanticsConfiguration.isCompatibleWith`, restricted to the fields Pulse
-/// models). Either side being un-annotated is always compatible; otherwise both
-/// sharing an action or a flag is a conflict.
+/// models). Either side being un-annotated is always compatible; otherwise
+/// sharing an action, sharing a flag, or both carrying a non-empty `value` is
+/// a conflict.
 pub fn SemanticsConfiguration.is_compatible_with(c: SemanticsConfiguration, other: SemanticsConfiguration) -> bool {
     if !other.has_been_annotated() {
         return true
@@ -167,7 +172,13 @@ pub fn SemanticsConfiguration.is_compatible_with(c: SemanticsConfiguration, othe
     if c.flags.has_conflicting_flags(other.flags) {
         return false
     }
-    !share_action(c.actions, other.actions)
+    if share_action(c.actions, other.actions) {
+        return false
+    }
+    if !c.value.is_empty() && !other.value.is_empty() {
+        return false
+    }
+    true
 }
 
 /// Absorbs `child` into `c` (Flutter's `SemanticsConfiguration.absorb`): labels
@@ -358,6 +369,20 @@ pub fn SemanticsOwner.set_children(mut o: SemanticsOwner, parent_id: pulse_found
             fail pulse_foundation.FoundationError.NotFound
         }
     }
+    // Detach children that are no longer listed so their parent pointer
+    // does not stay stale after replacement.
+    for old_child in existing_parent.children {
+        if !children.contains(old_child) {
+            let old = o.nodes.lookup(old_child)
+            if old is .Some(c) {
+                o.nodes.insert(old_child, SemanticsNode {
+                    parent: .None,
+                    is_dirty: true,
+                    ..c
+                })
+            }
+        }
+    }
     let new_children = Vec.new<pulse_foundation.NodeId>()
     for child in children {
         new_children.push(child)
@@ -372,8 +397,27 @@ pub fn SemanticsOwner.set_children(mut o: SemanticsOwner, parent_id: pulse_found
     })
     for child in children {
         let c = o.nodes.lookup(child).unwrap_or(SemanticsNode {})
+        if c.parent is .Some(old_pid) {
+            if old_pid != parent_id {
+                let old_parent = o.nodes.lookup(old_pid)
+                if old_parent is .Some(p) {
+                    let kept = Vec.new<pulse_foundation.NodeId>()
+                    for oc in p.children {
+                        if oc != child {
+                            kept.push(oc)
+                        }
+                    }
+                    o.nodes.insert(old_pid, SemanticsNode {
+                        children: kept,
+                        is_dirty: true,
+                        ..p
+                    })
+                }
+            }
+        }
         o.nodes.insert(child, SemanticsNode {
             parent: .Some(parent_id),
+            is_dirty: true,
             ..c
         })
     }
@@ -472,13 +516,16 @@ pub fn SemanticsOwner.send_semantics_update(mut o: SemanticsOwner) -> SemanticsU
     SemanticsUpdate { nodes, notifications }
 }
 
-/// Whether `id` exists and exposes `action` (i.e. the action is triggerable).
+/// Whether `id` exists and exposes `action` after merge/absorb (agrees with
+/// the `SemanticsData.actions` that `send_semantics_update` would emit).
 pub fn SemanticsOwner.perform_action(o: SemanticsOwner, id: pulse_foundation.NodeId, action: SemanticsAction) -> bool {
     let node = o.nodes.lookup(id)
-    let .Some(n) = node else {
+    let .Some(_) = node else {
         return false
     }
-    n.config.actions.contains(action)
+    let is_root = o.root is .Some(r) && r == id
+    let merged = subtree_merge(o, id, is_root)
+    merged.0.actions.contains(action)
 }
 
 // ---------------------------------------------------------------------------
@@ -502,9 +549,10 @@ priv fn subtree_ids(o: SemanticsOwner, id: pulse_foundation.NodeId) -> Vec<pulse
 }
 
 /// Merged configuration of the subtree rooted at `id` together with the list of
-/// descendant ids that form their own (unmerged) nodes. A node forms its own
-/// node when it is a boundary, has explicit child nodes, is merging, or an
-/// ancestor is the root / has explicit child nodes; otherwise it is absorbed.
+/// descendant ids that form their own (unmerged) nodes. A child forms its own
+/// node when it is a boundary, has explicit child nodes, is merging, the parent
+/// is the root / has explicit child nodes, or `is_compatible_with` reports a
+/// conflict with the parent or a sibling (Flutter `_hasSiblingConflict`).
 priv fn subtree_merge(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: bool) -> (SemanticsConfiguration, Vec<pulse_foundation.NodeId>) {
     let node = o.nodes.lookup(id)
     let .Some(n) = node else {
@@ -517,9 +565,12 @@ priv fn subtree_merge(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: b
         return (merged, Vec.new<pulse_foundation.NodeId>())
     }
 
-    let force_explicit = config.explicit_child_nodes
-    let acc = config
-    let emitted = Vec.new<pulse_foundation.NodeId>()
+    let force_explicit = is_root || config.explicit_child_nodes
+    let candidate_ids = Vec.new<pulse_foundation.NodeId>()
+    let candidate_configs = Vec.new<SemanticsConfiguration>()
+    let candidate_emitted = Vec.new<Vec<pulse_foundation.NodeId>>()
+    let structural_own = Vec.new<pulse_foundation.NodeId>()
+
     for child in n.children {
         let child_opt = o.nodes.lookup(child)
         let .Some(child_node) = child_opt else {
@@ -530,18 +581,69 @@ priv fn subtree_merge(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: b
             || child_config.is_semantic_boundary
             || child_config.explicit_child_nodes
             || force_explicit
-            || is_root
         if forms_own {
+            structural_own.push(child)
+        } else {
+            let frag = subtree_merge(o, child, false)
+            candidate_ids.push(child)
+            candidate_configs.push(frag.0)
+            candidate_emitted.push(frag.1)
+        }
+    }
+
+    let conflicted = Vec.new<pulse_foundation.NodeId>()
+    let n_cand = candidate_ids.len()
+    for i in 0..n_cand {
+        let child_id = candidate_ids[i]
+        let child_cfg = candidate_configs[i].clone()
+        if !config.is_compatible_with(child_cfg) {
+            if !conflicted.contains(child_id) {
+                conflicted.push(child_id)
+            }
+        }
+        for j in 0..i {
+            let sib_cfg = candidate_configs[j].clone()
+            if !child_cfg.is_compatible_with(sib_cfg) {
+                let sib_id = candidate_ids[j]
+                if !conflicted.contains(child_id) {
+                    conflicted.push(child_id)
+                }
+                if !conflicted.contains(sib_id) {
+                    conflicted.push(sib_id)
+                }
+            }
+        }
+    }
+
+    let acc = config
+    let emitted = Vec.new<pulse_foundation.NodeId>()
+    for child in n.children {
+        if structural_own.contains(child) || conflicted.contains(child) {
             emitted.push(child)
         } else {
-            let (child_merged, child_emitted) = subtree_merge(o, child, false)
-            acc = acc.absorb(child_merged)
-            for gc in child_emitted {
-                emitted.push(gc)
+            let idx = candidate_index(candidate_ids, child)
+            if idx is .Some(i) {
+                let child_merged = candidate_configs[i].clone()
+                acc = acc.absorb(child_merged)
+                let child_emitted = candidate_emitted[i].clone()
+                for gc in child_emitted {
+                    emitted.push(gc)
+                }
             }
         }
     }
     (acc, emitted)
+}
+
+/// Index of `id` in `ids`, if present.
+priv fn candidate_index(ids: Vec<pulse_foundation.NodeId>, id: pulse_foundation.NodeId) -> Option<u64> {
+    let n = ids.len()
+    for i in 0..n {
+        if ids[i] == id {
+            return .Some(i)
+        }
+    }
+    .None
 }
 
 /// Merged configuration of the subtree rooted at `id` absorbing every descendant.
