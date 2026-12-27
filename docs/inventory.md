@@ -19,7 +19,7 @@
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
 | `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
 | `widgets` | 186 / 387 | `packages/pulse_widgets`, `packages/pulse_navigation` | T-009, T-019 | verified (core `WidgetNode`/`Element`/`BuildOwner`/`WidgetsBinding`/`StatefulHost`, headless counter parity, plus `Navigator`/`Route`/`RouteSettings`/`NavigatorObserver`/`update_pages`; scrolling/text-field pending) | [T-009.md](evidence/T-009.md), [T-019.md](evidence/T-019.md) |
-| `material` | 198 / 195 | `packages/pulse_material` | T-020 | queued (unblocked by T-009) | — |
+| `material` | 198 / 195 | `packages/pulse_material` | T-020 | verified (core Material 3: `ThemeData`, `ColorScheme`, `MaterialColors`, `TextTheme`, `AppBar`, `Scaffold`, `ElevatedButton`, `TextButton`, `FloatingActionButton`, `Card`, `Checkbox`, `Switch`; remaining Material widgets pending) | [T-020.md](evidence/T-020.md) |
 | `cupertino` | 52 / 55 | `packages/pulse_cupertino` | T-021 | queued (unblocked by T-009) | — |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
 
