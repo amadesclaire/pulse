@@ -1,0 +1,11 @@
+namespace pulse_rasterizer
+
+/// Placeholder marker replaced by T-018 (Pure-Blood software RGBA8888 DisplayList & Scene rasterizer + pixel golden diff).
+pub fn package_ready() -> bool {
+    let _c = pulse_display_list.COLOR_BLACK
+    true
+}
+
+test "pulse_rasterizer baseline smoke" {
+    assert package_ready()
+}
