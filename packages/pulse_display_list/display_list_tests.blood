@@ -1,0 +1,727 @@
+namespace pulse_display_list
+
+// Behavioral tests for pulse_display_list (T-005).
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/lib/ui/painting.dart                  Color, Paint
+//   engine/src/flutter/testing/dart/color_test.dart          (Color scenarios)
+//   engine/src/flutter/display_list/dl_builder.cc            save/restore, clips, bounds
+//   engine/src/flutter/display_list/display_list_unittests.cc (scenarios mirrored below:
+//     BuilderBoundsTransformComparedToSkia-style bounds, SaveRestoreRestoreToCount,
+//     DrawSaveDrawCannotInheritOpacity-style deferred saves, ClipRect cull behavior)
+//   packages/flutter/lib/src/painting/text_painter.dart       TextPainter metrics
+// Differential fixtures (generated from the pinned SDK, never from Pulse):
+//   packages/pulse_display_list/reference/fixtures/color_cases.json
+//   packages/pulse_display_list/reference/fixtures/text_metrics_cases.json
+//   reference/traces/fixtures/geometry_constraints_cases.json (T-004)
+
+priv fn close_to(actual: f64, expected: f64, epsilon: f64) -> bool {
+    let d = actual - expected
+    let a = if d < 0.0 { -d } else { d }
+    a <= epsilon
+}
+
+priv fn rect(l: f64, t: f64, r: f64, b: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(l, t, r, b)
+}
+
+priv fn rounded(r: pulse_geometry.Rect, radius: f64) -> pulse_geometry.RRect {
+    pulse_geometry.RRect.from_rect_and_radius(r, pulse_geometry.Radius.circular(radius))
+}
+
+/// Reads a fixture by workspace-relative path (works from the workspace root or the
+/// package directory).
+priv fn read_fixture(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(rel)? {
+        std.sys.Fs.read_text(rel)?
+    } else {
+        let p = "../../"
+        p.push(rel)
+        std.sys.Fs.read_text(p)?
+    }
+}
+
+priv fn jnum(v: std.json.Value, key: str) -> f64 {
+    try { v.get(key)?.as_f64() ?? std.f64.NAN } catch { NotFound => std.f64.NAN }
+}
+
+priv fn jstr(v: std.json.Value, key: str) -> str {
+    try { v.get(key)?.as_str() ?? "" } catch { NotFound => "<missing>" }
+}
+
+priv fn jnum_or_inf(v: std.json.Value, key: str) -> f64 {
+    try {
+        let x = v.get(key)?
+        if x.is_null() { std.f64.INFINITY } else { x.as_f64() ?? std.f64.NAN }
+    } catch { NotFound => std.f64.NAN }
+}
+
+// ---------------------------------------------------------------------------------------
+// Color
+// ---------------------------------------------------------------------------------------
+
+test "color: constants are ARGB32 values" {
+    assert COLOR_TRANSPARENT.value == 0x00000000
+    assert COLOR_BLACK.value == 0xFF000000
+    assert COLOR_WHITE.value == 0xFFFFFFFF
+    assert COLOR_RED.value == 0xFFFF0000
+    assert COLOR_GREEN.value == 0xFF00FF00
+    assert COLOR_BLUE.value == 0xFF0000FF
+}
+
+test "color: from_argb packs channels and getters unpack them" {
+    let c = Color.from_argb(0x80, 0x12, 0x34, 0x56)
+    assert c.value == 0x80123456
+    assert c.alpha() == 0x80
+    assert c.red() == 0x12
+    assert c.green() == 0x34
+    assert c.blue() == 0x56
+    assert c == Color.new(0x80123456)
+    assert close_to(c.opacity(), 128.0 / 255.0, 1e-12)
+}
+
+test "color: from_rgbo rounds and clamps opacity" {
+    assert Color.from_rgbo(66, 165, 245, 0.5).value == 0x8042A5F5
+    assert Color.from_rgbo(1, 2, 3, 1.0).value == 0xFF010203
+    assert Color.from_rgbo(1, 2, 3, 0.0).value == 0x00010203
+    assert Color.from_rgbo(1, 2, 3, 2.0).alpha() == 255
+    assert Color.from_rgbo(1, 2, 3, -1.0).alpha() == 0
+    // Pulse edge case: NaN opacity (a Dart exception) quantizes to transparent.
+    assert Color.from_rgbo(1, 2, 3, std.f64.NAN).alpha() == 0
+}
+
+test "color: with_alpha / with_opacity / with_rgb replace one channel" {
+    let teal = Color.new(0xFF42A5F5)
+    assert teal.with_alpha(0x40).value == 0x4042A5F5
+    assert teal.with_opacity(0.5).value == 0x8042A5F5
+    assert teal.with_opacity(0.0).value == 0x0042A5F5
+    assert teal.with_red(0).value == 0xFF00A5F5
+    assert teal.with_green(0).value == 0xFF4200F5
+    assert teal.with_blue(0).value == 0xFF42A500
+}
+
+test "color: lerp endpoints, midpoint, extrapolation clamps" {
+    let red = Color.new(0xFFFF0000)
+    let blue = Color.new(0x800000FF)
+    assert Color.lerp(red, blue, 0.0) == red
+    assert Color.lerp(red, blue, 1.0) == blue
+    assert Color.lerp(red, blue, 0.5).value == 0xC0800080
+    assert Color.lerp(red, blue, 1.5).value == 0x410000FF
+    assert Color.lerp(red, blue, -0.5).value == 0xFFFF0000
+}
+
+test "color: lerp_optional fades from/to transparent copies" {
+    let c = Color.new(0xFF336699)
+    assert Color.lerp_optional(.None, .None, 0.5) == .None
+    assert Color.lerp_optional(.Some(c), .None, 0.5) == .Some(Color.new(0x80336699))
+    assert Color.lerp_optional(.None, .Some(c), 0.25) == .Some(Color.new(0x40336699))
+    assert Color.lerp_optional(.Some(c), .Some(COLOR_WHITE), 0.0) == .Some(c)
+}
+
+test "color: differential against pinned dart:ui color_cases.json" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("packages/pulse_display_list/reference/fixtures/color_cases.json")?)?
+        let cases = j.get("cases")?
+        assert cases.len() == 17
+        let teal = Color.new(0xFF42A5F5)
+        let red = Color.new(0xFFFF0000)
+        let blue_half = Color.new(0x800000FF)
+        let checked: u64 = 0
+        for i in 0..cases.len() {
+            let cs = cases.at(i)?
+            let name = jstr(cs, "name")
+            let got: Option<Color> = if name == "value_teal" { .Some(teal) }
+                else if name == "from_argb" { .Some(Color.from_argb(0x80, 0x12, 0x34, 0x56)) }
+                else if name == "from_rgbo_half" { .Some(Color.from_rgbo(66, 165, 245, 0.5)) }
+                else if name == "from_rgbo_one" { .Some(Color.from_rgbo(1, 2, 3, 1.0)) }
+                else if name == "from_rgbo_zero" { .Some(Color.from_rgbo(1, 2, 3, 0.0)) }
+                else if name == "from_rgbo_third" { .Some(Color.from_rgbo(10, 20, 30, 0.333)) }
+                else if name == "from_rgbo_over" { .Some(Color.from_rgbo(10, 20, 30, 1.5)) }
+                else if name == "with_alpha" { .Some(teal.with_alpha(0x40)) }
+                else if name == "with_opacity_half" { .Some(teal.with_opacity(0.5)) }
+                else if name == "with_opacity_quarter" { .Some(teal.with_opacity(0.25)) }
+                else if name == "lerp_0" { .Some(Color.lerp(red, blue_half, 0.0)) }
+                else if name == "lerp_quarter" { .Some(Color.lerp(red, blue_half, 0.25)) }
+                else if name == "lerp_half" { .Some(Color.lerp(red, blue_half, 0.5)) }
+                else if name == "lerp_1" { .Some(Color.lerp(red, blue_half, 1.0)) }
+                else if name == "lerp_extrapolate_high" { .Some(Color.lerp(red, blue_half, 1.5)) }
+                else if name == "lerp_extrapolate_low" { .Some(Color.lerp(red, blue_half, -0.5)) }
+                else if name == "lerp_teal_white_third" { .Some(Color.lerp(teal, COLOR_WHITE, 1.0 / 3.0)) }
+                else { .None }
+            let c = got ?? Color.new(0x12345678)
+            assert got.is_some()
+            assert c.value.to_f64() == jnum(cs, "argb32")
+            assert c.alpha().to_f64() == jnum(cs, "alpha")
+            assert c.red().to_f64() == jnum(cs, "red")
+            assert c.green().to_f64() == jnum(cs, "green")
+            assert c.blue().to_f64() == jnum(cs, "blue")
+            assert c.opacity() == jnum(cs, "opacity")
+            checked = checked + 1
+        }
+        assert checked == 17
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Paint / TextStyle defaults
+// ---------------------------------------------------------------------------------------
+
+test "paint: defaults match dart:ui Paint()" {
+    let p = Paint.new()
+    assert p.color == COLOR_BLACK
+    assert p.style == PaintingStyle.Fill
+    assert p.stroke_width == 0.0
+    assert p.is_anti_alias
+    assert Paint.fill(COLOR_RED).color == COLOR_RED
+    let s = Paint.stroke(COLOR_BLUE, 3.0)
+    assert s.style == PaintingStyle.Stroke
+    assert s.stroke_width == 3.0
+}
+
+test "text style: defaults and font weights" {
+    let s = TextStyle.new()
+    assert s.font_size == 14.0
+    assert s.font_weight == FONT_WEIGHT_NORMAL
+    assert s.height == 1.0
+    assert s.letter_spacing == 0.0
+    assert s.color == COLOR_BLACK
+    assert FONT_WEIGHT_NORMAL == FONT_WEIGHT_W400
+    assert FONT_WEIGHT_BOLD == FONT_WEIGHT_W700
+    assert FONT_WEIGHT_W100 < FONT_WEIGHT_W900
+    assert FONT_WEIGHT_W100.value == 100
+    assert FONT_WEIGHT_W900.value == 900
+    assert s.with_font_size(24.0).font_size == 24.0
+    assert s.with_color(COLOR_RED).color == COLOR_RED
+}
+
+// ---------------------------------------------------------------------------------------
+// TextMeasurer
+// ---------------------------------------------------------------------------------------
+
+priv fn style10() -> TextStyle {
+    TextStyle.new().with_font_size(10.0)
+}
+
+test "text measurer: single line Ahem metrics" {
+    let m = FixedMetricTextMeasurer.ahem().measure_text("Hello", style10(), std.f64.INFINITY)
+    assert m == TextMetrics { width: 50.0, height: 10.0, ascent: 8.0, descent: 2.0 }
+}
+
+test "text measurer: FlutterTest default font metrics and empty text" {
+    let ft = FixedMetricTextMeasurer.flutter_test()
+    let m = ft.measure_text("Count: 3", TextStyle.new().with_font_size(24.0), std.f64.INFINITY)
+    assert m == TextMetrics { width: 192.0, height: 24.0, ascent: 18.0, descent: 6.0 }
+    let e = ft.layout_text("", style10(), std.f64.INFINITY)
+    assert e.lines.is_empty()
+    assert e.metrics.height == 10.0
+    assert e.metrics.width == 0.0
+}
+
+test "text measurer: wraps words and breaks long words" {
+    let ft = FixedMetricTextMeasurer.flutter_test()
+    let l = ft.layout_text("ab cd ef", style10(), 50.0)
+    assert l.lines.len() == 2
+    assert l.lines[0].width == 50.0
+    assert l.lines[1].width == 20.0
+    assert l.metrics.width == 50.0
+    assert l.metrics.height == 20.0
+    let w = ft.layout_text("abcdefgh", style10(), 35.0)
+    assert w.lines.len() == 3
+    assert w.lines[2].width == 20.0
+    assert w.metrics.width == 35.0
+    // Hanging trailing spaces: excluded from the line width, included in the intrinsic width.
+    let t = ft.layout_text("a ", style10(), std.f64.INFINITY)
+    assert t.lines[0].width == 10.0
+    assert t.max_intrinsic_width == 20.0
+    assert t.metrics.width == 20.0
+}
+
+test "text measurer: zero max width still places one glyph per line" {
+    let l = FixedMetricTextMeasurer.flutter_test().layout_text("ab", style10(), 0.0)
+    assert l.lines.len() == 2
+    assert l.metrics.width == 0.0
+    assert l.metrics.height == 20.0
+}
+
+test "text measurer: differential against pinned TextPainter text_metrics_cases.json" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("packages/pulse_display_list/reference/fixtures/text_metrics_cases.json")?)?
+        let cases = j.get("cases")?
+        assert cases.len() == 39
+        // Tolerance: Ahem metrics come from SkFont f32 math (8.000030517578125 for 0.8 * 10),
+        // so 1e-3 absolute; FlutterTest values are exact in the fixtures.
+        let eps = 1e-3
+        for i in 0..cases.len() {
+            let cs = cases.at(i)?
+            let name = jstr(cs, "name")
+            let family = jstr(cs, "font_family")
+            let measurer = if family == "Ahem" { FixedMetricTextMeasurer.ahem() } else { FixedMetricTextMeasurer.flutter_test() }
+            let style = TextStyle {
+                color: COLOR_BLACK,
+                font_size: jnum(cs, "font_size"),
+                font_weight: FontWeight { value: jnum(cs, "font_weight").to_u64().to_u16() },
+                height: jnum(cs, "height"),
+                letter_spacing: jnum(cs, "letter_spacing"),
+            }
+            let layout = measurer.layout_text(jstr(cs, "text"), style, jnum_or_inf(cs, "max_width"))
+            let ex = cs.get("expected")?
+            let ok_metrics = close_to(layout.metrics.width, jnum(ex, "width"), eps)
+                && close_to(layout.metrics.height, jnum(ex, "height"), eps)
+                && close_to(layout.max_intrinsic_width, jnum(ex, "max_intrinsic_width"), eps)
+                && close_to(layout.metrics.ascent, jnum(ex, "alphabetic_baseline"), eps)
+            if !ok_metrics {
+                let _ = dbg(name.clone())
+                let _ = dbg(layout.metrics)
+            }
+            assert ok_metrics
+            let lines = ex.get("lines")?
+            if lines.len() != layout.lines.len() {
+                let _ = dbg(name.clone())
+            }
+            assert lines.len() == layout.lines.len()
+            for k in 0..lines.len() {
+                let el = lines.at(k)?
+                let gl = layout.lines[k]
+                let ok_line = close_to(gl.width, jnum(el, "width"), eps)
+                    && close_to(gl.ascent, jnum(el, "ascent"), eps)
+                    && close_to(gl.descent, jnum(el, "descent"), eps)
+                    && close_to(gl.height, jnum(el, "height"), eps)
+                    && close_to(gl.baseline, jnum(el, "baseline"), eps)
+                if !ok_line {
+                    let _ = dbg(name.clone())
+                    let _ = dbg(gl)
+                }
+                assert ok_line
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Canvas: save / restore
+// ---------------------------------------------------------------------------------------
+
+test "canvas: save count starts at 1 and save returns the prior count" {
+    let c = Canvas.new()
+    assert c.save_count() == 1
+    assert c.save() == 1
+    assert c.save() == 2
+    assert c.save_count() == 3
+    c.restore()
+    assert c.save_count() == 2
+    c.restore()
+    c.restore()
+    // DlBuilder::Restore at count 1 is a no-op.
+    c.restore()
+    assert c.save_count() == 1
+}
+
+test "canvas: deferred save records nothing without a transform or clip" {
+    let c = Canvas.new()
+    c.save()
+    c.draw_rect(rect(0.0, 0.0, 10.0, 10.0), Paint.new())
+    c.restore()
+    let d = c.build()
+    assert d.ops.len() == 1
+    assert d.ops[0] == DisplayOp.DrawRect { rect: rect(0.0, 0.0, 10.0, 10.0), paint: Paint.new() }
+}
+
+test "canvas: save is materialized by translate and matched by restore" {
+    let c = Canvas.new()
+    c.save()
+    c.translate(5.0, 6.0)
+    c.restore()
+    let d = c.build()
+    assert d.ops.len() == 3
+    assert d.ops[0] == DisplayOp.Save
+    assert d.ops[1] == DisplayOp.Translate { dx: 5.0, dy: 6.0 }
+    assert d.ops[2] == DisplayOp.Restore
+    assert d.op_count() == 0
+}
+
+test "canvas: restore_to_count unwinds to the requested level" {
+    let c = Canvas.new()
+    let base = c.save()
+    c.translate(1.0, 0.0)
+    c.save()
+    c.translate(0.0, 1.0)
+    c.save()
+    assert c.save_count() == 4
+    c.restore_to_count(base)
+    assert c.save_count() == 1
+    assert c.translation() == pulse_geometry.Offset.new(0.0, 0.0)
+    // Counts at or above the current count, and 0, are harmless.
+    c.restore_to_count(7)
+    c.restore_to_count(0)
+    assert c.save_count() == 1
+    let d = c.build()
+    // Save T Save T (deferred third save) Restore Restore
+    assert d.ops.len() == 6
+    assert d.ops[4] == DisplayOp.Restore
+    assert d.ops[5] == DisplayOp.Restore
+}
+
+test "canvas: build balances unmatched saves like PictureRecorder" {
+    let c = Canvas.new()
+    c.save()
+    c.translate(10.0, 0.0)
+    c.save()
+    c.clip_rect(rect(0.0, 0.0, 50.0, 50.0))
+    c.draw_color(COLOR_RED)
+    let d = c.build()
+    assert d.ops.len() == 7
+    assert d.ops[5] == DisplayOp.Restore
+    assert d.ops[6] == DisplayOp.Restore
+}
+
+test "canvas: translate is scoped by save/restore" {
+    let c = Canvas.new()
+    c.translate(10.0, 20.0)
+    c.save()
+    c.translate(5.0, 5.0)
+    assert c.translation() == pulse_geometry.Offset.new(15.0, 25.0)
+    c.restore()
+    assert c.translation() == pulse_geometry.Offset.new(10.0, 20.0)
+}
+
+test "canvas: zero and non-finite translations record nothing" {
+    let c = Canvas.new()
+    c.translate(0.0, 0.0)
+    c.translate(std.f64.NAN, 1.0)
+    c.translate(1.0, std.f64.INFINITY)
+    assert c.build().ops.is_empty()
+}
+
+// ---------------------------------------------------------------------------------------
+// Canvas: bounds, clips, culling
+// ---------------------------------------------------------------------------------------
+
+test "canvas: empty recording has zero bounds and no ops" {
+    let d = Canvas.new().build()
+    assert d.ops.is_empty()
+    assert d.op_count() == 0
+    assert d.compute_bounds() == pulse_geometry.RECT_ZERO
+}
+
+test "canvas: bounds union respects translate" {
+    let c = Canvas.new()
+    c.draw_rect(rect(0.0, 0.0, 10.0, 10.0), Paint.new())
+    c.translate(100.0, 50.0)
+    c.draw_rect(rect(0.0, 0.0, 10.0, 10.0), Paint.new())
+    let d = c.build()
+    assert d.op_count() == 2
+    assert d.compute_bounds() == rect(0.0, 0.0, 110.0, 60.0)
+}
+
+test "canvas: inverted rects are normalized for bounds but recorded verbatim" {
+    let c = Canvas.new()
+    c.draw_rect(rect(10.0, 10.0, 0.0, 0.0), Paint.new())
+    let d = c.build()
+    assert d.compute_bounds() == rect(0.0, 0.0, 10.0, 10.0)
+    assert d.ops[0] == DisplayOp.DrawRect { rect: rect(10.0, 10.0, 0.0, 0.0), paint: Paint.new() }
+}
+
+test "canvas: stroke pads bounds by half the stroke width (hairline 0.01)" {
+    let c = Canvas.new()
+    c.draw_rect(rect(10.0, 10.0, 20.0, 20.0), Paint.stroke(COLOR_BLACK, 4.0))
+    assert c.build().compute_bounds() == rect(8.0, 8.0, 22.0, 22.0)
+    let h = Canvas.new()
+    h.draw_rect(rect(10.0, 10.0, 20.0, 20.0), Paint.stroke(COLOR_BLACK, 0.0))
+    assert h.build().compute_bounds() == rect(9.99, 9.99, 20.01, 20.01)
+    // A stroked zero-area rect still draws (padding makes it non-empty).
+    let z = Canvas.new()
+    z.draw_rect(rect(5.0, 5.0, 5.0, 15.0), Paint.stroke(COLOR_BLACK, 2.0))
+    let zd = z.build()
+    assert zd.op_count() == 1
+    assert zd.compute_bounds() == rect(4.0, 4.0, 6.0, 16.0)
+}
+
+test "canvas: clip limits bounds and is undone by restore" {
+    let c = Canvas.new()
+    c.save()
+    c.clip_rect(rect(0.0, 0.0, 50.0, 50.0))
+    c.draw_rect(rect(25.0, 25.0, 100.0, 100.0), Paint.new())
+    c.restore()
+    c.draw_rect(rect(200.0, 200.0, 210.0, 210.0), Paint.new())
+    let d = c.build()
+    assert d.compute_bounds() == rect(25.0, 25.0, 210.0, 210.0)
+    assert d.ops.len() == 5
+    assert d.ops[1] == DisplayOp.ClipRect { rect: rect(0.0, 0.0, 50.0, 50.0) }
+}
+
+test "canvas: clip is mapped through the current translation" {
+    let c = Canvas.new()
+    c.translate(100.0, 100.0)
+    c.clip_rect(rect(0.0, 0.0, 10.0, 10.0))
+    assert c.destination_clip_bounds() == rect(100.0, 100.0, 110.0, 110.0)
+    c.draw_rect(rect(-50.0, -50.0, 5.0, 50.0), Paint.new())
+    assert c.build().compute_bounds() == rect(100.0, 100.0, 105.0, 110.0)
+}
+
+test "canvas: anti-aliased clips round the device cull rect out" {
+    let c = Canvas.new()
+    c.clip_rect(rect(0.5, 0.5, 10.25, 10.75))
+    assert c.destination_clip_bounds() == rect(0.0, 0.0, 11.0, 11.0)
+    c.draw_color(COLOR_BLUE)
+    let d = c.build()
+    assert d.compute_bounds() == rect(0.0, 0.0, 11.0, 11.0)
+    // The recorded clip keeps the caller's exact rect.
+    assert d.ops[0] == DisplayOp.ClipRect { rect: rect(0.5, 0.5, 10.25, 10.75) }
+}
+
+test "canvas: draws fully outside the clip are culled" {
+    let c = Canvas.new()
+    c.clip_rect(rect(0.0, 0.0, 10.0, 10.0))
+    c.draw_rect(rect(20.0, 20.0, 30.0, 30.0), Paint.new())
+    // Touching edges have no positive-area intersection either.
+    c.draw_rect(rect(10.0, 0.0, 20.0, 10.0), Paint.new())
+    let d = c.build()
+    assert d.op_count() == 0
+    assert d.ops.len() == 1
+    assert d.compute_bounds() == pulse_geometry.RECT_ZERO
+}
+
+test "canvas: a clip that empties the cull rect turns later draws into no-ops" {
+    let c = Canvas.new()
+    c.save()
+    c.clip_rect(rect(0.0, 0.0, 10.0, 10.0))
+    c.clip_rect(rect(20.0, 20.0, 30.0, 30.0))
+    c.draw_color(COLOR_RED)
+    c.draw_rect(rect(0.0, 0.0, 5.0, 5.0), Paint.new())
+    c.restore()
+    c.draw_rect(rect(0.0, 0.0, 5.0, 5.0), Paint.new())
+    let d = c.build()
+    // Save Clip Restore DrawRect: the emptying clip and the no-op draws are not recorded.
+    assert d.ops.len() == 4
+    assert d.op_count() == 1
+    assert d.compute_bounds() == rect(0.0, 0.0, 5.0, 5.0)
+}
+
+test "canvas: a clip covering the existing clip is dropped" {
+    let c = Canvas.new()
+    c.clip_rect(rect(10.0, 10.0, 20.0, 20.0))
+    c.clip_rect(rect(0.0, 0.0, 100.0, 100.0))
+    c.clip_rrect(rounded(rect(0.0, 0.0, 100.0, 100.0), 5.0))
+    let d = c.build()
+    assert d.ops.len() == 1
+}
+
+test "canvas: non-finite clips are ignored" {
+    let c = Canvas.new()
+    c.clip_rect(rect(0.0, 0.0, std.f64.INFINITY, 10.0))
+    c.clip_rect(rect(std.f64.NAN, 0.0, 1.0, 1.0))
+    assert c.destination_clip_bounds() == pulse_geometry.RECT_LARGEST
+    assert c.build().ops.is_empty()
+}
+
+test "canvas: clip_rrect clips to the outer bounds; zero radii record ClipRect" {
+    let c = Canvas.new()
+    let rr = rounded(rect(0.0, 0.0, 40.0, 40.0), 8.0)
+    c.save()
+    c.clip_rrect(rr)
+    c.draw_color(COLOR_GREEN)
+    c.restore()
+    c.clip_rrect(rounded(rect(0.0, 0.0, 20.0, 20.0), 0.0))
+    let d = c.build()
+    assert d.ops[1] == DisplayOp.ClipRRect { rrect: rr }
+    assert d.ops[4] == DisplayOp.ClipRect { rect: rect(0.0, 0.0, 20.0, 20.0) }
+    assert d.compute_bounds() == rect(0.0, 0.0, 40.0, 40.0)
+}
+
+test "canvas: draw_color floods the cull rect (Rect.largest when unclipped)" {
+    let c = Canvas.new()
+    c.draw_color(COLOR_WHITE)
+    let d = c.build()
+    assert d.op_count() == 1
+    assert d.compute_bounds() == pulse_geometry.RECT_LARGEST
+    let k = Canvas.with_cull_rect(rect(0.0, 0.0, 800.0, 600.0))
+    k.draw_color(COLOR_WHITE)
+    assert k.build().compute_bounds() == rect(0.0, 0.0, 800.0, 600.0)
+}
+
+test "canvas: transparent paints and colors are dropped (srcOver no-op)" {
+    let c = Canvas.new()
+    c.draw_color(COLOR_TRANSPARENT)
+    c.draw_rect(rect(0.0, 0.0, 10.0, 10.0), Paint.fill(Color.new(0x00FF0000)))
+    c.draw_rrect(rounded(rect(0.0, 0.0, 10.0, 10.0), 2.0), Paint.fill(COLOR_TRANSPARENT))
+    c.draw_text("hi", pulse_geometry.OFFSET_ZERO, TextStyle.new().with_color(COLOR_TRANSPARENT))
+    let d = c.build()
+    assert d.ops.is_empty()
+    assert d.compute_bounds() == pulse_geometry.RECT_ZERO
+}
+
+test "canvas: empty cull rect records no draws" {
+    let c = Canvas.with_cull_rect(rect(0.0, 0.0, 0.0, 100.0))
+    c.draw_color(COLOR_RED)
+    c.draw_rect(rect(0.0, 0.0, 10.0, 10.0), Paint.new())
+    let d = c.build()
+    assert d.op_count() == 0
+}
+
+test "canvas: draw_rrect bounds and zero-radius conversion to DrawRect" {
+    let c = Canvas.new()
+    let rr = rounded(rect(10.0, 10.0, 30.0, 40.0), 4.0)
+    c.draw_rrect(rr, Paint.fill(COLOR_BLUE))
+    c.draw_rrect(rounded(rect(0.0, 0.0, 5.0, 5.0), 0.0), Paint.fill(COLOR_BLUE))
+    let d = c.build()
+    assert d.ops[0] == DisplayOp.DrawRRect { rrect: rr, paint: Paint.fill(COLOR_BLUE) }
+    assert d.ops[1] == DisplayOp.DrawRect { rect: rect(0.0, 0.0, 5.0, 5.0), paint: Paint.fill(COLOR_BLUE) }
+    assert d.compute_bounds() == rect(0.0, 0.0, 30.0, 40.0)
+}
+
+test "canvas: draw_text records text and uses fixed-metric bounds" {
+    let c = Canvas.new()
+    c.translate(10.0, 10.0)
+    let style = TextStyle.new().with_font_size(20.0)
+    c.draw_text("Count: 3", pulse_geometry.Offset.new(5.0, 0.0), style)
+    c.draw_text("", pulse_geometry.Offset.new(5.0, 0.0), style)
+    let d = c.build()
+    assert d.op_count() == 1
+    assert d.ops[1] == DisplayOp.DrawText { text: "Count: 3", offset: pulse_geometry.Offset.new(5.0, 0.0), style }
+    assert d.compute_bounds() == rect(15.0, 10.0, 175.0, 30.0)
+}
+
+test "canvas: NaN geometry is never recorded (adversarial)" {
+    let c = Canvas.new()
+    c.draw_rect(rect(std.f64.NAN, 0.0, 10.0, 10.0), Paint.new())
+    c.draw_rect(rect(0.0, 0.0, 10.0, 10.0), Paint.stroke(COLOR_BLACK, std.f64.NAN))
+    c.draw_text("x", pulse_geometry.Offset.new(std.f64.NAN, 0.0), TextStyle.new())
+    c.draw_text("x", pulse_geometry.OFFSET_ZERO, TextStyle.new().with_font_size(std.f64.NAN))
+    let d = c.build()
+    assert d.ops.is_empty()
+    // Hence equality stays reflexive for everything a Canvas can record.
+    assert d == Canvas.new().build()
+}
+
+// ---------------------------------------------------------------------------------------
+// DisplayList equality / op_count
+// ---------------------------------------------------------------------------------------
+
+priv fn counter_frame(count_text: str) -> DisplayList {
+    let c = Canvas.with_cull_rect(rect(0.0, 0.0, 800.0, 600.0))
+    c.draw_color(COLOR_WHITE)
+    c.save()
+    c.translate(350.0, 280.0)
+    c.clip_rrect(rounded(rect(0.0, 0.0, 100.0, 40.0), 8.0))
+    c.draw_rrect(rounded(rect(0.0, 0.0, 100.0, 40.0), 8.0), Paint.fill(COLOR_BLUE))
+    c.draw_text(count_text, pulse_geometry.Offset.new(10.0, 10.0), TextStyle.new().with_color(COLOR_WHITE))
+    c.restore()
+    c.build()
+}
+
+test "display list: identical recordings are structurally equal" {
+    let a = counter_frame("1")
+    let b = counter_frame("1")
+    assert a == b
+    assert a.op_count() == 3
+    // DrawColor Save Translate ClipRRect DrawRRect DrawText Restore
+    assert a.len() == 7
+    assert a.compute_bounds() == rect(0.0, 0.0, 800.0, 600.0)
+}
+
+test "display list: a changed op makes recordings unequal" {
+    assert counter_frame("1") != counter_frame("2")
+    let a = Canvas.new()
+    a.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.new())
+    let b = Canvas.new()
+    b.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.new())
+    b.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.new())
+    assert a.build() != b.build()
+}
+
+test "display list: op order matters for equality" {
+    let a = Canvas.new()
+    a.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.fill(COLOR_RED))
+    a.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.fill(COLOR_BLUE))
+    let b = Canvas.new()
+    b.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.fill(COLOR_BLUE))
+    b.draw_rect(rect(0.0, 0.0, 1.0, 1.0), Paint.fill(COLOR_RED))
+    let da = a.build()
+    let db = b.build()
+    assert da.compute_bounds() == db.compute_bounds()
+    assert da != db
+}
+
+// ---------------------------------------------------------------------------------------
+// pulse_geometry differential vs reference/traces/fixtures/geometry_constraints_cases.json
+// ---------------------------------------------------------------------------------------
+
+@derive(Copy)
+priv enum GeoResult {
+    SizeR(pulse_geometry.Size),
+    ConstraintsR(pulse_geometry.BoxConstraints),
+    RectR(pulse_geometry.Rect),
+    BoolR(bool),
+    Unknown,
+}
+
+priv fn bc(min_w: f64, max_w: f64, min_h: f64, max_h: f64) -> pulse_geometry.BoxConstraints {
+    pulse_geometry.BoxConstraints.new(min_w, max_w, min_h, max_h)
+}
+
+priv fn sz(w: f64, h: f64) -> pulse_geometry.Size {
+    pulse_geometry.Size.new(w, h)
+}
+
+priv fn geometry_case(name: str) -> GeoResult {
+    let inf = std.f64.INFINITY
+    let rr = rounded(rect(0.0, 0.0, 100.0, 100.0), 20.0)
+    let box200 = rect(0.0, 0.0, 200.0, 200.0)
+    if name == "constrain_loose" { .SizeR(bc(0.0, 800.0, 0.0, 600.0).constrain(sz(500.0, 400.0))) }
+    else if name == "constrain_loose_below_min" { .SizeR(bc(100.0, 800.0, 100.0, 600.0).constrain(sz(10.0, 10.0))) }
+    else if name == "constrain_tight" { .SizeR(pulse_geometry.BoxConstraints.tight(sz(100.0, 100.0)).constrain(sz(50.0, 50.0))) }
+    else if name == "constrain_unbounded_height_passthrough" { .SizeR(bc(0.0, 200.0, 0.0, inf).constrain(sz(1000.0, 1000.0))) }
+    else if name == "constrain_infinite_clamped" { .SizeR(bc(0.0, 300.0, 0.0, 200.0).constrain(sz(inf, inf))) }
+    else if name == "enforce_narrower" { .ConstraintsR(bc(0.0, 1000.0, 0.0, 1000.0).enforce(bc(100.0, 500.0, 50.0, 400.0))) }
+    else if name == "enforce_wider" { .ConstraintsR(bc(50.0, 400.0, 25.0, 300.0).enforce(bc(0.0, 1000.0, 0.0, 1000.0))) }
+    else if name == "deflate_symmetric" { .ConstraintsR(bc(0.0, 800.0, 0.0, 600.0).deflate(pulse_geometry.EdgeInsets.all(10.0))) }
+    else if name == "deflate_asymmetric" { .ConstraintsR(bc(0.0, 800.0, 0.0, 600.0).deflate(pulse_geometry.EdgeInsets.from_ltrb(10.0, 20.0, 30.0, 40.0))) }
+    else if name == "preserve_aspect_fit_width" { .SizeR(bc(0.0, 200.0, 0.0, 200.0).constrain_size_and_attempt_to_preserve_aspect_ratio(sz(400.0, 100.0))) }
+    else if name == "preserve_aspect_fit_height" { .SizeR(bc(0.0, 100.0, 0.0, 100.0).constrain_size_and_attempt_to_preserve_aspect_ratio(sz(100.0, 400.0))) }
+    else if name == "preserve_aspect_tight" { .SizeR(pulse_geometry.BoxConstraints.tight(sz(50.0, 50.0)).constrain_size_and_attempt_to_preserve_aspect_ratio(sz(999.0, 999.0))) }
+    else if name == "preserve_aspect_enlarge_to_min" { .SizeR(bc(100.0, 1000.0, 100.0, 1000.0).constrain_size_and_attempt_to_preserve_aspect_ratio(sz(10.0, 10.0))) }
+    else if name == "rect_intersect_overlap" { .RectR(rect(0.0, 0.0, 100.0, 100.0).intersect(rect(50.0, 50.0, 150.0, 150.0))) }
+    else if name == "rect_intersect_disjoint" { .RectR(rect(0.0, 0.0, 10.0, 10.0).intersect(rect(20.0, 20.0, 30.0, 30.0))) }
+    else if name == "rect_expand_include_overlapping" { .RectR(rect(0.0, 0.0, 100.0, 100.0).expand_to_include(rect(50.0, 50.0, 200.0, 200.0))) }
+    else if name == "rect_expand_include_disjoint" { .RectR(rect(0.0, 0.0, 10.0, 10.0).expand_to_include(rect(20.0, 20.0, 30.0, 30.0))) }
+    else if name == "rrect_contains_center" { .BoolR(rr.contains(pulse_geometry.Offset.new(50.0, 50.0))) }
+    else if name == "rrect_contains_corner_hit" { .BoolR(rr.contains(pulse_geometry.Offset.new(10.0, 10.0))) }
+    else if name == "rrect_contains_corner_miss" { .BoolR(rr.contains(pulse_geometry.Offset.new(2.0, 2.0))) }
+    else if name == "rrect_contains_edge_hit" { .BoolR(rr.contains(pulse_geometry.Offset.new(50.0, 0.0))) }
+    else if name == "align_inscribe_topLeft" { .RectR(pulse_geometry.ALIGNMENT_TOP_LEFT.inscribe(sz(100.0, 50.0), box200)) }
+    else if name == "align_inscribe_center" { .RectR(pulse_geometry.ALIGNMENT_CENTER.inscribe(sz(100.0, 50.0), box200)) }
+    else if name == "align_inscribe_bottomRight" { .RectR(pulse_geometry.ALIGNMENT_BOTTOM_RIGHT.inscribe(sz(100.0, 50.0), box200)) }
+    else if name == "edge_insets_deflate" { .RectR(pulse_geometry.EdgeInsets.from_ltrb(10.0, 20.0, 30.0, 40.0).deflate_rect(rect(0.0, 0.0, 200.0, 100.0))) }
+    else { .Unknown }
+}
+
+test "geometry: differential against pinned Flutter geometry_constraints_cases.json" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("reference/traces/fixtures/geometry_constraints_cases.json")?)?
+        assert jstr(j.get("flutter")?, "revision") == "6655482ec06e547f90abf8ae7590466f4415978d"
+        let cases = j.get("cases")?
+        assert cases.len() == 25
+        assert jnum(j, "case_count") == 25.0
+        let checked: u64 = 0
+        for i in 0..cases.len() {
+            let cs = cases.at(i)?
+            let name = jstr(cs, "name")
+            let ex = cs.get("expected")?
+            let ok = match geometry_case(name) {
+                GeoResult.SizeR(s) => s.width == jnum(ex, "width") && s.height == jnum(ex, "height"),
+                GeoResult.ConstraintsR(k) => k.min_width == jnum(ex, "minWidth") && k.max_width == jnum(ex, "maxWidth")
+                    && k.min_height == jnum(ex, "minHeight") && k.max_height == jnum(ex, "maxHeight"),
+                GeoResult.RectR(r) => r.left == jnum(ex, "left") && r.top == jnum(ex, "top")
+                    && r.right == jnum(ex, "right") && r.bottom == jnum(ex, "bottom"),
+                GeoResult.BoolR(b) => ex.as_bool() == .Some(b),
+                GeoResult.Unknown => false,
+            }
+            if !ok {
+                let _ = dbg(name.clone())
+            }
+            assert ok
+            checked = checked + 1
+        }
+        assert checked == 25
+    }
+}

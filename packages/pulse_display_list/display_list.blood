@@ -1,0 +1,473 @@
+namespace pulse_display_list
+
+// Port of the DisplayList recorder subset Pulse needs for Milestone 1.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause):
+//   engine/src/flutter/display_list/dl_builder.{h,cc}  DisplayListBuilder: Save, Restore,
+//     RestoreToCount, GetSaveCount, Translate, ClipRect, ClipRoundRect, DrawColor, DrawRect,
+//     DrawRoundRect, Build, checkForDeferredSave, PaintResult, AdjustBoundsForPaint,
+//     AccumulateUnbounded, AccumulateOpBounds, AccumulateBounds
+//   engine/src/flutter/display_list/utils/dl_matrix_clip_tracker.cc  adjustCullRect,
+//     mapAndClipRect, TransformedRectCoversBounds, TransformedRRectCoversBounds
+//   engine/src/flutter/impeller/geometry/rect.h  IsEmpty (NaN is empty), Intersection,
+//     RoundOut, GetPositive, Contains
+//   engine/src/flutter/lib/ui/painting.dart  Canvas / PictureRecorder (cullRect defaults to
+//     Rect.largest, clips default to doAntiAlias: true)
+//
+// Behavior preserved from DlBuilder:
+//   * save is deferred: a Save op is recorded only when a transform or clip follows it, and
+//     its Restore only if the Save was recorded.
+//   * restore at save count 1 is a no-op; restore_to_count(n) restores while n < count > 1;
+//     build() restores every unmatched save.
+//   * translate by (0, 0) or by non-finite values records nothing.
+//   * clips: non-finite rects are ignored; a clip that already covers the cull rect (once a
+//     clip exists) is dropped; anti-aliased clips round the device clip out to integers; a
+//     clip that empties the cull rect records nothing and turns later ops into no-ops.
+//   * draws: transparent paints (srcOver) are dropped; geometry bounds are normalized,
+//     padded by max(strokeWidth / 2, 0.01) when stroked, translated, and intersected with
+//     the cull rect; empty or fully clipped ops are not recorded.
+//   * draw_color floods the current cull rect (Rect.largest when unclipped).
+//   * an RRect with all-zero radii records DrawRect / ClipRect.
+//   * op_count counts rendering ops only (DisplayList::op_count(), kRenderOpInc).
+// Deviations: only translation transforms exist; blend mode is always srcOver; f64 instead
+// of the engine's f32; oval RRects record DrawRRect / ClipRRect instead of DrawOval /
+// ClipOval (same bounds); DrawText bounds come from FixedMetricTextMeasurer (unconstrained
+// width, square glyphs) because Pulse has no shaped text blobs yet; no RTree.
+
+/// One recorded display-list operation.
+@derive(Eq, Show)
+pub enum DisplayOp {
+    Save,
+    Restore,
+    Translate { dx: f64, dy: f64 },
+    ClipRect { rect: pulse_geometry.Rect },
+    ClipRRect { rrect: pulse_geometry.RRect },
+    DrawColor { color: Color },
+    DrawRect { rect: pulse_geometry.Rect, paint: Paint },
+    DrawRRect { rrect: pulse_geometry.RRect, paint: Paint },
+    DrawText { text: str, offset: pulse_geometry.Offset, style: TextStyle },
+}
+
+/// An immutable recording produced by `Canvas.build`.
+@derive(Eq, Show)
+pub struct DisplayList {
+    pub ops: Vec<DisplayOp>
+    render_op_count: u64
+    bounds: pulse_geometry.Rect
+}
+
+/// Number of rendering ops (draws); Save/Restore/Translate/Clip are not counted.
+pub fn DisplayList.op_count(d: DisplayList) -> u64 {
+    d.render_op_count
+}
+
+/// Total number of recorded ops, including state ops.
+pub fn DisplayList.len(d: DisplayList) -> u64 {
+    d.ops.len()
+}
+
+/// Device-space bounds of everything drawn, clipped by the clip stack at draw time.
+/// `RECT_ZERO` when nothing was drawn.
+pub fn DisplayList.compute_bounds(d: DisplayList) -> pulse_geometry.Rect {
+    d.bounds
+}
+
+/// Per-save-level state (DlBuilder SaveInfo + DisplayListMatrixClipState).
+@derive(Copy, Eq, Show)
+priv struct SaveState {
+    tx: f64
+    ty: f64
+    /// Device-space cull rect; an empty rect means nothing can draw.
+    cull: pulse_geometry.Rect
+    has_valid_clip: bool
+    is_nop: bool
+    deferred_save: bool
+}
+
+/// Records drawing commands into a `DisplayList` (`dart:ui` Canvas over a PictureRecorder,
+/// backed by `DisplayListBuilder`).
+@derive(Show)
+pub struct Canvas {
+    ops: Vec<DisplayOp>
+    saved: Vec<SaveState>
+    current: SaveState
+    render_op_count: u64
+    has_bounds: bool
+    bounds: pulse_geometry.Rect
+}
+
+/// `Canvas(PictureRecorder())`: cull rect `Rect.largest`.
+pub fn Canvas.new() -> Canvas {
+    Canvas.with_cull_rect(pulse_geometry.RECT_LARGEST)
+}
+
+/// `Canvas(recorder, cullRect)`. An empty (or NaN) cull rect records no draws
+/// (DlBuilder ProtectEmpty).
+pub fn Canvas.with_cull_rect(cull_rect: pulse_geometry.Rect) -> Canvas {
+    let empty = dl_is_empty(cull_rect)
+    Canvas {
+        ops: Vec.new<DisplayOp>(),
+        saved: Vec.new<SaveState>(),
+        current: SaveState {
+            tx: 0.0,
+            ty: 0.0,
+            cull: if empty { pulse_geometry.RECT_ZERO } else { cull_rect },
+            has_valid_clip: false,
+            is_nop: empty,
+            deferred_save: false,
+        },
+        render_op_count: 0,
+        has_bounds: false,
+        bounds: pulse_geometry.RECT_ZERO,
+    }
+}
+
+// --- impeller TRect helpers -------------------------------------------------------------
+
+/// `TRect::IsEmpty`: `!(left < right && top < bottom)`, so NaN rects are empty.
+pub fn dl_is_empty(r: pulse_geometry.Rect) -> bool {
+    !(r.left < r.right && r.top < r.bottom)
+}
+
+priv fn std_min(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+
+priv fn std_max(a: f64, b: f64) -> f64 {
+    if a < b { b } else { a }
+}
+
+/// `TRect::Intersection`: `.None` unless both are non-empty and overlap with positive area.
+pub fn dl_intersection(a: pulse_geometry.Rect, b: pulse_geometry.Rect) -> Option<pulse_geometry.Rect> {
+    if !dl_is_empty(a) && !dl_is_empty(b) && a.left < b.right && a.top < b.bottom && a.right > b.left && a.bottom > b.top {
+        .Some(pulse_geometry.Rect.from_ltrb(std_max(a.left, b.left), std_max(a.top, b.top), std_min(a.right, b.right), std_min(a.bottom, b.bottom)))
+    } else {
+        .None
+    }
+}
+
+/// `TRect::Contains(TRect)`.
+priv fn dl_contains(outer: pulse_geometry.Rect, o: pulse_geometry.Rect) -> bool {
+    !dl_is_empty(outer) && (dl_is_empty(o) || (o.left >= outer.left && o.top >= outer.top && o.right <= outer.right && o.bottom <= outer.bottom))
+}
+
+/// `TRect::GetPositive`.
+priv fn dl_positive(r: pulse_geometry.Rect) -> pulse_geometry.Rect {
+    if !dl_is_empty(r) {
+        r
+    } else {
+        pulse_geometry.Rect.from_ltrb(std_min(r.left, r.right), std_min(r.top, r.bottom), std_max(r.left, r.right), std_max(r.top, r.bottom))
+    }
+}
+
+/// `TRect::RoundOut`.
+priv fn dl_round_out(r: pulse_geometry.Rect) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(std.f64.floor(r.left), std.f64.floor(r.top), std.f64.ceil(r.right), std.f64.ceil(r.bottom))
+}
+
+priv fn radius_is_empty(r: pulse_geometry.Radius) -> bool {
+    !(r.x > 0.0) || !(r.y > 0.0)
+}
+
+/// `DlRoundRect::IsRect`: non-empty bounds and every corner radius empty.
+priv fn rrect_is_rect(r: pulse_geometry.RRect) -> bool {
+    !dl_is_empty(r.outer_rect()) && radius_is_empty(r.tl) && radius_is_empty(r.tr) && radius_is_empty(r.br) && radius_is_empty(r.bl)
+}
+
+// --- state queries ---------------------------------------------------------------------
+
+/// `Canvas.getSaveCount()`: 1 with no outstanding saves.
+pub fn Canvas.save_count(c: Canvas) -> u64 {
+    c.saved.len() + 1
+}
+
+/// Current translation as an Offset.
+pub fn Canvas.translation(c: Canvas) -> pulse_geometry.Offset {
+    pulse_geometry.Offset.new(c.current.tx, c.current.ty)
+}
+
+/// Current device-space clip bounds (`Canvas.getDestinationClipBounds`; Rect.largest
+/// before any clip, RECT_ZERO once a clip empties it).
+pub fn Canvas.destination_clip_bounds(c: Canvas) -> pulse_geometry.Rect {
+    c.current.cull
+}
+
+/// Number of rendering ops recorded so far.
+pub fn Canvas.op_count(c: Canvas) -> u64 {
+    c.render_op_count
+}
+
+// --- save / restore ----------------------------------------------------------------------
+
+/// `Canvas.save()`. Returns the save count *before* the save (SkCanvas convention), so
+/// `restore_to_count(c.save())` undoes it.
+pub fn Canvas.save(mut c: Canvas) -> u64 {
+    let before = c.save_count()
+    c.saved.push(c.current)
+    c.current.deferred_save = true
+    before
+}
+
+/// `Canvas.restore()`: no-op when nothing is saved.
+pub fn Canvas.restore(mut c: Canvas) {
+    if c.saved.is_empty() {
+        return
+    }
+    if !c.current.deferred_save {
+        c.ops.push(DisplayOp.Restore)
+    }
+    let parent = c.saved.pop() ?? c.current
+    c.current = parent
+}
+
+/// `Canvas.restoreToCount(count)`: restores while `count < save_count() > 1`.
+pub fn Canvas.restore_to_count(mut c: Canvas, count: u64) {
+    while count < c.save_count() && c.save_count() > 1 {
+        c.restore()
+    }
+}
+
+priv fn Canvas.check_for_deferred_save(mut c: Canvas) {
+    if c.current.deferred_save {
+        c.ops.push(DisplayOp.Save)
+        c.current.deferred_save = false
+    }
+}
+
+// --- transforms --------------------------------------------------------------------------
+
+/// `Canvas.translate(dx, dy)`.
+pub fn Canvas.translate(mut c: Canvas, dx: f64, dy: f64) {
+    if dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0) {
+        c.check_for_deferred_save()
+        c.ops.push(DisplayOp.Translate { dx, dy })
+        c.current.tx = c.current.tx + dx
+        c.current.ty = c.current.ty + dy
+    }
+}
+
+// --- clips -------------------------------------------------------------------------------
+
+/// `adjustCullRect(clip, kIntersect, is_aa: true)` under the current translation.
+priv fn Canvas.intersect_cull(mut c: Canvas, clip: pulse_geometry.Rect) {
+    if dl_is_empty(c.current.cull) {
+        return
+    }
+    if dl_is_empty(clip) {
+        c.current.cull = pulse_geometry.RECT_ZERO
+        return
+    }
+    let device = dl_round_out(clip.translate(c.current.tx, c.current.ty))
+    c.current.cull = dl_intersection(c.current.cull, device) ?? pulse_geometry.RECT_ZERO
+}
+
+priv fn Canvas.rect_covers_cull(c: Canvas, content: pulse_geometry.Rect) -> bool {
+    if dl_is_empty(content) {
+        return false
+    }
+    if dl_is_empty(c.current.cull) {
+        return true
+    }
+    dl_contains(content.translate(c.current.tx, c.current.ty), c.current.cull)
+}
+
+/// `TransformedRRectCoversBounds` for a translation-only matrix.
+priv fn Canvas.rrect_covers_cull(c: Canvas, rrect: pulse_geometry.RRect) -> bool {
+    let outer_local = rrect.outer_rect()
+    if dl_is_empty(outer_local) {
+        return false
+    }
+    if dl_is_empty(c.current.cull) {
+        return true
+    }
+    if rrect_is_rect(rrect) {
+        return c.rect_covers_cull(outer_local)
+    }
+    if !(rrect.tl == rrect.tr && rrect.tr == rrect.br && rrect.br == rrect.bl) {
+        return false
+    }
+    let outer = outer_local.translate(c.current.tx, c.current.ty)
+    let cx = (outer.left + outer.right) * 0.5
+    let cy = (outer.top + outer.bottom) * 0.5
+    let rx = rrect.tl.x
+    let ry = rrect.tl.y
+    let inner_x = outer.width() * 0.5 - rx
+    let inner_y = outer.height() * 0.5 - ry
+    let cull = c.current.cull
+    let xs = [cull.left, cull.right, cull.right, cull.left]
+    let ys = [cull.top, cull.top, cull.bottom, cull.bottom]
+    for k in 0..4 {
+        let px = xs[k]
+        let py = ys[k]
+        // TRect::Contains(TPoint): half-open on the right/bottom edges.
+        if !(px >= outer.left && px < outer.right && py >= outer.top && py < outer.bottom) {
+            return false
+        }
+        let relx = std.f64.abs(px - cx) - inner_x
+        let rely = std.f64.abs(py - cy) - inner_y
+        if relx > 0.0 && rely > 0.0 {
+            let sx = relx / rx
+            let sy = rely / ry
+            if sx * sx + sy * sy >= 1.0 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// `Canvas.clipRect(rect)` (clipOp intersect, doAntiAlias true).
+pub fn Canvas.clip_rect(mut c: Canvas, rect: pulse_geometry.Rect) {
+    if !rect.is_finite() {
+        return
+    }
+    if c.current.is_nop {
+        return
+    }
+    if c.current.has_valid_clip && c.rect_covers_cull(rect) {
+        return
+    }
+    c.intersect_cull(rect)
+    if dl_is_empty(c.current.cull) {
+        c.current.is_nop = true
+        return
+    }
+    c.current.has_valid_clip = true
+    c.check_for_deferred_save()
+    c.ops.push(DisplayOp.ClipRect { rect })
+}
+
+/// `Canvas.clipRRect(rrect)` (doAntiAlias true). All-zero radii clip as a rect.
+pub fn Canvas.clip_rrect(mut c: Canvas, rrect: pulse_geometry.RRect) {
+    if rrect_is_rect(rrect) {
+        c.clip_rect(rrect.outer_rect())
+        return
+    }
+    if c.current.is_nop {
+        return
+    }
+    if c.current.has_valid_clip && c.rrect_covers_cull(rrect) {
+        return
+    }
+    c.intersect_cull(rrect.outer_rect())
+    if dl_is_empty(c.current.cull) {
+        c.current.is_nop = true
+        return
+    }
+    c.current.has_valid_clip = true
+    c.check_for_deferred_save()
+    c.ops.push(DisplayOp.ClipRRect { rrect })
+}
+
+// --- draws -------------------------------------------------------------------------------
+
+priv fn Canvas.accumulate_device(mut c: Canvas, device: pulse_geometry.Rect) {
+    if c.has_bounds {
+        c.bounds = pulse_geometry.Rect.from_ltrb(
+            std_min(c.bounds.left, device.left),
+            std_min(c.bounds.top, device.top),
+            std_max(c.bounds.right, device.right),
+            std_max(c.bounds.bottom, device.bottom),
+        )
+    } else {
+        c.bounds = device
+        c.has_bounds = true
+    }
+}
+
+/// `AccumulateBounds`: false (op dropped) when empty or fully outside the cull rect.
+priv fn Canvas.accumulate_bounds(mut c: Canvas, local: pulse_geometry.Rect) -> bool {
+    if dl_is_empty(local) {
+        return false
+    }
+    let mapped = local.translate(c.current.tx, c.current.ty)
+    match dl_intersection(mapped, c.current.cull) {
+        .Some(device) => {
+            c.accumulate_device(device)
+            true
+        },
+        .None => false,
+    }
+}
+
+/// `AdjustBoundsForPaint` for rect-like geometry (no acute joins, butt caps).
+priv fn paint_adjusted_bounds(bounds: pulse_geometry.Rect, paint: Paint) -> pulse_geometry.Rect {
+    match paint.style {
+        PaintingStyle.Fill => bounds,
+        PaintingStyle.Stroke => {
+            let pad = std_max(paint.stroke_width * 0.5, 0.01)
+            pulse_geometry.Rect.from_ltrb(bounds.left - pad, bounds.top - pad, bounds.right + pad, bounds.bottom + pad)
+        },
+    }
+}
+
+/// `Canvas.drawColor(color, BlendMode.srcOver)`: floods the current clip.
+pub fn Canvas.draw_color(mut c: Canvas, color: Color) {
+    if c.current.is_nop || color.is_transparent() {
+        return
+    }
+    if dl_is_empty(c.current.cull) {
+        return
+    }
+    c.accumulate_device(c.current.cull)
+    c.ops.push(DisplayOp.DrawColor { color })
+    c.render_op_count = c.render_op_count + 1
+}
+
+/// `Canvas.drawRect(rect, paint)`.
+pub fn Canvas.draw_rect(mut c: Canvas, rect: pulse_geometry.Rect, paint: Paint) {
+    if c.current.is_nop || paint.color.is_transparent() {
+        return
+    }
+    if c.accumulate_bounds(paint_adjusted_bounds(dl_positive(rect), paint)) {
+        c.ops.push(DisplayOp.DrawRect { rect, paint })
+        c.render_op_count = c.render_op_count + 1
+    }
+}
+
+/// `Canvas.drawRRect(rrect, paint)`. All-zero radii record a DrawRect.
+pub fn Canvas.draw_rrect(mut c: Canvas, rrect: pulse_geometry.RRect, paint: Paint) {
+    if rrect_is_rect(rrect) {
+        c.draw_rect(rrect.outer_rect(), paint)
+        return
+    }
+    if c.current.is_nop || paint.color.is_transparent() {
+        return
+    }
+    if c.accumulate_bounds(paint_adjusted_bounds(rrect.outer_rect(), paint)) {
+        c.ops.push(DisplayOp.DrawRRect { rrect, paint })
+        c.render_op_count = c.render_op_count + 1
+    }
+}
+
+/// Local bounds DrawText uses: the unconstrained FixedMetricTextMeasurer layout box at
+/// `offset` (the top-left of the paragraph, like `Canvas.drawParagraph`).
+pub fn text_bounds(text: str, offset: pulse_geometry.Offset, style: TextStyle) -> pulse_geometry.Rect {
+    let m = FixedMetricTextMeasurer.flutter_test().measure_text(text, style, std.f64.INFINITY)
+    pulse_geometry.Rect.from_ltwh(offset.dx, offset.dy, m.width, m.height)
+}
+
+/// Records a paragraph of `text` laid out with `style` at `offset` (top-left).
+pub fn Canvas.draw_text(mut c: Canvas, text: str, offset: pulse_geometry.Offset, style: TextStyle) {
+    if c.current.is_nop || style.color.is_transparent() {
+        return
+    }
+    if c.accumulate_bounds(text_bounds(text, offset, style)) {
+        c.ops.push(DisplayOp.DrawText { text: text.clone(), offset, style })
+        c.render_op_count = c.render_op_count + 1
+    }
+}
+
+// --- build -------------------------------------------------------------------------------
+
+/// `PictureRecorder.endRecording()` / `DisplayListBuilder::Build()`: balances unmatched
+/// saves and returns the immutable list.
+pub fn Canvas.build(move c: Canvas) -> DisplayList {
+    while !c.saved.is_empty() {
+        c.restore()
+    }
+    let bounds = if c.has_bounds { c.bounds } else { pulse_geometry.RECT_ZERO }
+    let count = c.render_op_count
+    let ops = std.mem.take(mut c.ops)
+    DisplayList { ops, render_op_count: count, bounds }
+}

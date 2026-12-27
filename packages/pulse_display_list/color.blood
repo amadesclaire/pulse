@@ -1,0 +1,178 @@
+namespace pulse_display_list
+
+// Port of `Color` from engine/src/flutter/lib/ui/painting.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Deviation: dart:ui stores four f64 components plus a ColorSpace. Pulse stores the sRGB
+// ARGB32 value (`Color.toARGB32()`), so every constructor quantizes exactly like
+// `toARGB32` does (`(x * 255.0).round().clamp(0, 255)`). Wide-gamut (Display P3 /
+// extended sRGB) colors are not represented yet.
+
+/// An immutable sRGB color stored as 0xAARRGGBB (`dart:ui` `Color`).
+@derive(Copy, Eq, Hash, Show)
+pub struct Color {
+    pub value: u32
+}
+
+/// Fully transparent black, `Color(0x00000000)`.
+pub const COLOR_TRANSPARENT: Color = Color { value: 0x00000000 }
+/// Opaque black, `Color(0xFF000000)` (also dart:ui's default Paint color).
+pub const COLOR_BLACK: Color = Color { value: 0xFF000000 }
+/// Opaque white, `Color(0xFFFFFFFF)`.
+pub const COLOR_WHITE: Color = Color { value: 0xFFFFFFFF }
+/// Pure sRGB red `Color(0xFFFF0000)` (not Material `Colors.red`).
+pub const COLOR_RED: Color = Color { value: 0xFFFF0000 }
+/// Pure sRGB green `Color(0xFF00FF00)` (not Material `Colors.green`).
+pub const COLOR_GREEN: Color = Color { value: 0xFF00FF00 }
+/// Pure sRGB blue `Color(0xFF0000FF)` (not Material `Colors.blue`).
+pub const COLOR_BLUE: Color = Color { value: 0xFF0000FF }
+
+/// `Color(int value)`.
+pub fn Color.new(value: u32) -> Color {
+    Color { value }
+}
+
+/// `Color.fromARGB(a, r, g, b)`.
+pub fn Color.from_argb(a: u8, r: u8, g: u8, b: u8) -> Color {
+    Color { value: (a.to_u32() << 24) | (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32() }
+}
+
+/// `Color.fromRGBO(r, g, b, opacity)`: alpha becomes `(opacity * 255).round().clamp(0, 255)`.
+pub fn Color.from_rgbo(r: u8, g: u8, b: u8, opacity: f64) -> Color {
+    Color.from_argb(float_to_int8(opacity), r, g, b)
+}
+
+/// `Color._floatToInt8`: `(x * 255.0).round().clamp(0, 255)`. Dart's `round()` is half away
+/// from zero, as is `std.f64.round`. NaN (which throws in Dart) maps to 0.
+pub fn float_to_int8(x: f64) -> u8 {
+    let v = std.f64.round(x * 255.0)
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else if v >= 255.0 {
+        255
+    } else {
+        v.to_u8()
+    }
+}
+
+/// `Color.alpha` (0..255).
+pub fn Color.alpha(c: Color) -> u8 {
+    ((c.value >> 24) & 0xFF).to_u8()
+}
+
+/// `Color.red` (0..255).
+pub fn Color.red(c: Color) -> u8 {
+    ((c.value >> 16) & 0xFF).to_u8()
+}
+
+/// `Color.green` (0..255).
+pub fn Color.green(c: Color) -> u8 {
+    ((c.value >> 8) & 0xFF).to_u8()
+}
+
+/// `Color.blue` (0..255).
+pub fn Color.blue(c: Color) -> u8 {
+    (c.value & 0xFF).to_u8()
+}
+
+/// `Color.opacity`: `alpha / 0xFF`.
+pub fn Color.opacity(c: Color) -> f64 {
+    c.alpha().to_f64() / 255.0
+}
+
+/// `Color.a` (alpha component in 0.0..1.0, i.e. `alpha / 255`).
+pub fn Color.a(c: Color) -> f64 {
+    c.alpha().to_f64() / 255.0
+}
+
+pub fn Color.r(c: Color) -> f64 {
+    c.red().to_f64() / 255.0
+}
+
+pub fn Color.g(c: Color) -> f64 {
+    c.green().to_f64() / 255.0
+}
+
+pub fn Color.b(c: Color) -> f64 {
+    c.blue().to_f64() / 255.0
+}
+
+/// `Color.toARGB32()`.
+pub fn Color.to_argb32(c: Color) -> u32 {
+    c.value
+}
+
+/// `Color.withAlpha(a)`.
+pub fn Color.with_alpha(c: Color, a: u8) -> Color {
+    Color.from_argb(a, c.red(), c.green(), c.blue())
+}
+
+/// `Color.withOpacity(opacity)`: `withAlpha((255.0 * opacity).round())`. Flutter asserts
+/// `0.0 <= opacity <= 1.0`; Pulse states the same precondition as a contract.
+pub fn Color.with_opacity(c: Color, opacity: f64) -> Color requires opacity >= 0.0 && opacity <= 1.0 {
+    c.with_alpha(float_to_int8(opacity))
+}
+
+/// `Color.withRed(r)`.
+pub fn Color.with_red(c: Color, r: u8) -> Color {
+    Color.from_argb(c.alpha(), r, c.green(), c.blue())
+}
+
+/// `Color.withGreen(g)`.
+pub fn Color.with_green(c: Color, g: u8) -> Color {
+    Color.from_argb(c.alpha(), c.red(), g, c.blue())
+}
+
+/// `Color.withBlue(b)`.
+pub fn Color.with_blue(c: Color, b: u8) -> Color {
+    Color.from_argb(c.alpha(), c.red(), c.green(), b)
+}
+
+/// dart:ui `_lerpDouble` (lerp.dart): `a * (1.0 - t) + b * t`.
+priv fn color_lerp_double(a: f64, b: f64, t: f64) -> f64 {
+    a * (1.0 - t) + b * t
+}
+
+priv fn clamp_unit(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+/// `Color.lerp(x, y, t)` for two non-null colors: each normalized component is lerped with
+/// `_lerpDouble`, clamped to 0..1 and quantized by `toARGB32`. `t` may extrapolate.
+pub fn Color.lerp(x: Color, y: Color, t: f64) -> Color {
+    Color.from_argb(
+        float_to_int8(clamp_unit(color_lerp_double(x.a(), y.a(), t))),
+        float_to_int8(clamp_unit(color_lerp_double(x.r(), y.r(), t))),
+        float_to_int8(clamp_unit(color_lerp_double(x.g(), y.g(), t))),
+        float_to_int8(clamp_unit(color_lerp_double(x.b(), y.b(), t))),
+    )
+}
+
+/// dart:ui `_scaleAlpha(x, factor)`: `x.withValues(alpha: clampDouble(x.a * factor, 0, 1))`.
+priv fn scale_alpha(x: Color, factor: f64) -> Color {
+    x.with_alpha(float_to_int8(clamp_unit(x.a() * factor)))
+}
+
+/// Nullable `Color.lerp`: a missing side lerps from/to a transparent copy of the other.
+pub fn Color.lerp_optional(x: Option<Color>, y: Option<Color>, t: f64) -> Option<Color> {
+    match y {
+        .None => match x {
+            .None => .None,
+            .Some(a) => .Some(scale_alpha(a, 1.0 - t)),
+        },
+        .Some(b) => match x {
+            .None => .Some(scale_alpha(b, t)),
+            .Some(a) => .Some(Color.lerp(a, b, t)),
+        },
+    }
+}
+
+/// True when alpha is 0 (DlColor::isTransparent).
+pub fn Color.is_transparent(c: Color) -> bool {
+    c.alpha() == 0
+}
+
+/// True when alpha is 255 (DlColor::isOpaque).
+pub fn Color.is_opaque(c: Color) -> bool {
+    c.alpha() == 255
+}

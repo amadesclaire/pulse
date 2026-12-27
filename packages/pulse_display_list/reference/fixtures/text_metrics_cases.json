@@ -1,0 +1,1211 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_display_list_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d"
+  },
+  "case_count": 39,
+  "cases": [
+    {
+      "name": "empty",
+      "text": "",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 0.0,
+        "height": 10.0,
+        "min_intrinsic_width": 0.0,
+        "max_intrinsic_width": 0.0,
+        "alphabetic_baseline": 7.5,
+        "lines": []
+      }
+    },
+    {
+      "name": "single_char",
+      "text": "a",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 10.0,
+        "height": 10.0,
+        "min_intrinsic_width": 10.0,
+        "max_intrinsic_width": 10.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "hello",
+      "text": "Hello",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 50.0,
+        "height": 10.0,
+        "min_intrinsic_width": 50.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "hello_wrap_chars",
+      "text": "Hello",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 20.0,
+        "min_intrinsic_width": 40.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "trailing_space",
+      "text": "a ",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 20.0,
+        "height": 10.0,
+        "min_intrinsic_width": 10.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "two_words_fit",
+      "text": "ab cd",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 50.0,
+      "expected": {
+        "width": 50.0,
+        "height": 10.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "two_words_wrap",
+      "text": "ab cd",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "three_words_50",
+      "text": "ab cd ef",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 50.0,
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "three_words_35",
+      "text": "ab cd ef",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 30.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 27.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "long_word_50",
+      "text": "abcdefgh",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 50.0,
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "min_intrinsic_width": 70.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 30.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "long_word_35",
+      "text": "abcdefgh",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 30.0,
+        "min_intrinsic_width": 70.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 30.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 27.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "hard_newline",
+      "text": "a\nbc",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 20.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "non_ascii",
+      "text": "Été",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 30.0,
+        "height": 10.0,
+        "min_intrinsic_width": 30.0,
+        "max_intrinsic_width": 30.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_empty",
+      "text": "",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 0.0,
+        "height": 10.0,
+        "min_intrinsic_width": 0.0,
+        "max_intrinsic_width": 0.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": []
+      }
+    },
+    {
+      "name": "ahem_single_char",
+      "text": "a",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 10.0,
+        "height": 10.0,
+        "min_intrinsic_width": 10.0,
+        "max_intrinsic_width": 10.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_hello",
+      "text": "Hello",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 50.0,
+        "height": 10.0,
+        "min_intrinsic_width": 50.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_hello_wrap_chars",
+      "text": "Hello",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 20.0,
+        "min_intrinsic_width": 40.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_trailing_space",
+      "text": "a ",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 20.0,
+        "height": 10.0,
+        "min_intrinsic_width": 10.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_two_words_fit",
+      "text": "ab cd",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 50.0,
+      "expected": {
+        "width": 50.0,
+        "height": 10.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_two_words_wrap",
+      "text": "ab cd",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_three_words_50",
+      "text": "ab cd ef",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 50.0,
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_three_words_35",
+      "text": "ab cd ef",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 30.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 28.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_long_word_50",
+      "text": "abcdefgh",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 50.0,
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "min_intrinsic_width": 70.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 30.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_long_word_35",
+      "text": "abcdefgh",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 35.0,
+      "expected": {
+        "width": 35.0,
+        "height": 30.0,
+        "min_intrinsic_width": 70.0,
+        "max_intrinsic_width": 80.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 30.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 28.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_hard_newline",
+      "text": "a\nbc",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 20.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          },
+          {
+            "width": 20.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 18.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "ahem_non_ascii",
+      "text": "Été",
+      "font_family": "Ahem",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 30.0,
+        "height": 10.0,
+        "min_intrinsic_width": 30.0,
+        "max_intrinsic_width": 30.0,
+        "alphabetic_baseline": 8.000030517578125,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 8.000030517578125,
+            "descent": 1.999969482421875,
+            "height": 10.0,
+            "baseline": 8.000030517578125
+          }
+        ]
+      }
+    },
+    {
+      "name": "font_size_24",
+      "text": "Count: 3",
+      "font_family": "FlutterTest",
+      "font_size": 24.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 192.0,
+        "height": 24.0,
+        "min_intrinsic_width": 144.0,
+        "max_intrinsic_width": 192.0,
+        "alphabetic_baseline": 18.0,
+        "lines": [
+          {
+            "width": 192.0,
+            "ascent": 18.0,
+            "descent": 6.0,
+            "height": 24.0,
+            "baseline": 18.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "font_size_14_default",
+      "text": "You have pushed the button this many times:",
+      "font_family": "FlutterTest",
+      "font_size": 14.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 602.0,
+        "height": 14.0,
+        "min_intrinsic_width": 84.0,
+        "max_intrinsic_width": 602.0,
+        "alphabetic_baseline": 10.5,
+        "lines": [
+          {
+            "width": 602.0,
+            "ascent": 10.5,
+            "descent": 3.5,
+            "height": 14.0,
+            "baseline": 10.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "font_size_14_wrap_200",
+      "text": "You have pushed the button this many times:",
+      "font_family": "FlutterTest",
+      "font_size": 14.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 200.0,
+      "expected": {
+        "width": 200.0,
+        "height": 56.0,
+        "min_intrinsic_width": 84.0,
+        "max_intrinsic_width": 602.0,
+        "alphabetic_baseline": 10.5,
+        "lines": [
+          {
+            "width": 112.0,
+            "ascent": 10.5,
+            "descent": 3.5,
+            "height": 14.0,
+            "baseline": 10.5
+          },
+          {
+            "width": 140.0,
+            "ascent": 10.5,
+            "descent": 3.5,
+            "height": 14.0,
+            "baseline": 24.5
+          },
+          {
+            "width": 154.0,
+            "ascent": 10.5,
+            "descent": 3.5,
+            "height": 14.0,
+            "baseline": 38.5
+          },
+          {
+            "width": 154.0,
+            "ascent": 10.5,
+            "descent": 3.5,
+            "height": 14.0,
+            "baseline": 52.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "height_2",
+      "text": "ab",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 2.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 20.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 15.0,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 15.0,
+            "descent": 5.0,
+            "height": 20.0,
+            "baseline": 15.0
+          }
+        ]
+      }
+    },
+    {
+      "name": "height_1_5_wrap",
+      "text": "ab cd",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.5,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 30.0,
+      "expected": {
+        "width": 30.0,
+        "height": 30.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 50.0,
+        "alphabetic_baseline": 11.25,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 11.25,
+            "descent": 3.75,
+            "height": 15.0,
+            "baseline": 11.25
+          },
+          {
+            "width": 20.0,
+            "ascent": 11.25,
+            "descent": 3.75,
+            "height": 15.0,
+            "baseline": 26.25
+          }
+        ]
+      }
+    },
+    {
+      "name": "letter_spacing_2",
+      "text": "abc",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 2.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 36.0,
+        "height": 10.0,
+        "min_intrinsic_width": 36.0,
+        "max_intrinsic_width": 36.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 36.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "letter_spacing_wrap",
+      "text": "ab cd",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 2.0,
+      "font_weight": 400,
+      "max_width": 40.0,
+      "expected": {
+        "width": 40.0,
+        "height": 20.0,
+        "min_intrinsic_width": 24.0,
+        "max_intrinsic_width": 60.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 24.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 24.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "bold_weight",
+      "text": "abc",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 700,
+      "max_width": null,
+      "expected": {
+        "width": 30.0,
+        "height": 10.0,
+        "min_intrinsic_width": 30.0,
+        "max_intrinsic_width": 30.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 30.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "multiple_spaces_wrap",
+      "text": "ab   cd",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 30.0,
+      "expected": {
+        "width": 30.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 70.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "leading_space",
+      "text": " ab",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 25.0,
+      "expected": {
+        "width": 25.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 30.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 0.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "trailing_newline",
+      "text": "ab\n",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 20.0,
+        "height": 20.0,
+        "min_intrinsic_width": 20.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 0.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "blank_line",
+      "text": "a\n\nb",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": null,
+      "expected": {
+        "width": 10.0,
+        "height": 30.0,
+        "min_intrinsic_width": 10.0,
+        "max_intrinsic_width": 10.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 0.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          },
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 27.5
+          }
+        ]
+      }
+    },
+    {
+      "name": "zero_width",
+      "text": "ab",
+      "font_family": "FlutterTest",
+      "font_size": 10.0,
+      "height": 1.0,
+      "letter_spacing": 0.0,
+      "font_weight": 400,
+      "max_width": 0.0,
+      "expected": {
+        "width": 0.0,
+        "height": 20.0,
+        "min_intrinsic_width": 10.0,
+        "max_intrinsic_width": 20.0,
+        "alphabetic_baseline": 7.5,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5
+          },
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5
+          }
+        ]
+      }
+    }
+  ]
+}
