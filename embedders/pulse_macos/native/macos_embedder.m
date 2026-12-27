@@ -295,3 +295,15 @@ int pulse_embedder_matches(uint64_t key,int button,const char *label,const char 
             !NSIsEmptyRect(node.accessibilityFrame);
     }
 }
+
+int pulse_embedder_frame_matches(uint64_t key,double x,double y,double w,double h) {
+    @autoreleasepool {
+        PulseElement *node = (PulseElement*)elements[@(key)];
+        if (!node || ![surface.accessibilityChildren containsObject:node]) return 0;
+        NSRect actual = node.accessibilityFrame;
+        if (surface.window) {
+            actual = [surface convertRect:[surface.window convertRectFromScreen:actual] fromView:nil];
+        }
+        return NSEqualRects(actual, NSMakeRect(x,y,w,h));
+    }
+}

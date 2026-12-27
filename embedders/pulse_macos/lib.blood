@@ -48,6 +48,7 @@ pub extern service Host {
     fn node(key: u64, button: i32, label: std.ffi.CStr, value: std.ffi.CStr, x: f64, y: f64, w: f64, h: f64) = "pulse_embedder_node"
     fn end_ax() = "pulse_embedder_end_ax"
     fn notes() -> u64 = "pulse_embedder_notes"
+    fn frame_matches(key: u64, x: f64, y: f64, w: f64, h: f64) -> i32 = "pulse_embedder_frame_matches"
     fn matches(key: u64, button: i32, label: std.ffi.CStr, value: std.ffi.CStr) -> i32 = "pulse_embedder_matches"
 }
 
@@ -67,13 +68,6 @@ pub fn measure_text(s: str, style: pulse_display_list.TextStyle) -> Metrics need
     provide { std.mem.Arena } {
         Host.measure(std.ffi.CStr.from_str(s)?, style.font_size, style.font_weight.value.to_i32(), style.letter_spacing)
     }
-}
-
-// Single-line adapter for the current fixed-metric WidgetsBinding.
-pub fn measured_text(s: str, style: pulse_display_list.TextStyle) -> pulse_widgets.WidgetNode needs { Host } fails { std.Malformed } {
-    let m = measure_text(s, style)?
-    pulse_widgets.sized_box(.Some(std.f64.ceil(m.width)), .Some(std.f64.ceil(m.height)),
-        pulse_widgets.text_styled(s, style, .Left))
 }
 
 fn shape(raw: pulse_geometry.RRect, paint: pulse_display_list.Paint, clip: bool) needs { Host } {
@@ -120,6 +114,10 @@ pub fn sync(update: pulse_semantics.SemanticsUpdate) needs { Host } fails { std.
         }
         Host.end_ax()
     }
+}
+
+pub fn frame_matches(key: u64, r: pulse_geometry.Rect) -> bool needs { Host } {
+    Host.frame_matches(key, r.left, r.top, r.width(), r.height()) == 1
 }
 
 pub fn matches(key: u64, button: bool, label: str, value: str) -> bool needs { Host } fails { std.Malformed } {

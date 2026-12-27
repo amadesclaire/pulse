@@ -37,11 +37,15 @@ test "AX snapshot updates existing elements once and removes stale children" {
         sync(owner.send_semantics_update())?
         assert matches(id.raw, false, "État", "idle")?
         assert !matches(id.raw, true, "État", "idle")?
+        assert frame_matches(id.raw, rect)
+        let moved = pulse_geometry.Rect.from_ltwh(2.0, 2.0, 30.0, 20.0)
+        assert !frame_matches(id.raw, moved)
         config.value = "ready"
-        owner.update_node(id, rect, move config)?
+        owner.update_node(id, moved, move config)?
         sync(owner.send_semantics_update())?
         sync(owner.send_semantics_update())?
         assert matches(id.raw, false, "État", "ready")?
+        assert frame_matches(id.raw, moved)
         assert notes() == 1
         owner.remove_node(id)
         sync(owner.send_semantics_update())?
@@ -94,5 +98,27 @@ test "stroke leaves interior transparent and preserves sRGB channel order" {
         assert pixel(5, 12) == 0x123456ff
         assert pixel(12, 12) == 0
         assert pixel(1, 1) == 0
+    }
+}
+
+test "ring overflow cancels a pressed pointer and accepts the next tap" {
+    provide { Host } {
+        assert open(800, 600, false)
+        defer close()
+        let app = pulse_widgets.CounterApp.new()
+        app.attach()?
+        let _first = app.pump_frame(pulse_foundation.Duration.from_microseconds(0))?
+        let last = pulse_geometry.OFFSET_ZERO
+        send(400.0, 307.0, 1)
+        let _down = dispatch(mut app.binding, mut last)
+        for _i in 0..257 { send(400.0, 307.0, 2) }
+        send(400.0, 307.0, 3)
+        for action in dispatch(mut app.binding, mut last) { assert action.kind != .Tap }
+        assert app.count() == 0 && !app.has_scheduled_frame()
+        send(400.0, 307.0, 1)
+        send(400.0, 307.0, 3)
+        let taps = dispatch(mut app.binding, mut last)
+        assert taps.len() == 3 && taps[2].kind == .Tap
+        assert app.count() == 1 && app.has_scheduled_frame()
     }
 }
