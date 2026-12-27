@@ -86,7 +86,7 @@ Blood has no imports. Call sites use the package namespace. See
 | `BlendMode` | `pulse_ui.BlendMode` (Clear=0 … Luminosity=28) |
 | `blend_color` | `pulse_ui.blend_color(mode, src, dst)` |
 | `Path` | `pulse_ui.Path` (`add_rect`, `get_bounds`, `contains`, `combine`) |
-| `ColorFilter` / `ImageFilter` / `MaskFilter` | `pulse_ui.ColorFilter` and siblings |
+| `ColorFilter` / `ImageFilter` / `MaskFilter` | `pulse_ui.ColorFilter` and siblings; gallery `/layout` paints `Saturation` from `ColorFilter.saturation(0.0)` |
 | `Image`, `Codec`, `ImageDescriptor` | `pulse_ui.Image` + explicit `ImageStore` |
 | `Brightness` | `pulse_ui.Brightness` and engine `set_platform_brightness` |
 
@@ -99,7 +99,17 @@ let mixed = pulse_ui.blend_color(pulse_ui.BlendMode.Multiply,
     pulse_display_list.Color { value: 0xFFFF0000 },
     pulse_display_list.Color { value: 0xFF00FF00 })
 // mixed.to_argb32() == 0xFF000000
+let primary = pulse_display_list.Color { value: 0xFF6750A4 }
+let filtered = pulse_ui.ColorFilter.saturation(0.0).apply(primary) ?? primary
+// /layout paints "Saturation ${filtered.to_argb32()}"
 ```
+
+`ColorFilter.saturation` is the dart:ui factory at
+`engine/src/flutter/lib/ui/painting.dart:4170`. Pulse builds the same
+luminance matrix (`0.2126`, `0.7152`, `0.0722`) in
+`packages/pulse_ui/filters.blood`. The gallery test
+"Layout Demo renders the saturation ColorFilter result" checks the painted
+label against that filter applied to the light theme primary `0xFF6750A4`.
 
 ## Widgets and rendering
 

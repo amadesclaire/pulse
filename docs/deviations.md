@@ -87,8 +87,9 @@ gallery toggles those two and checks RTL plus `رجوع` / `بحث`.
 - Filters are CPU color math or recorded parameters.
 - `PlatformUi` is a local snapshot, not an OS callback.
 
-Gallery `/layout` shows Path bounds and `BlendMode.Multiply` of red over
-green (`0xFF000000`). It does not decode an image.
+Gallery `/layout` shows Path bounds, `BlendMode.Multiply` of red over
+green (`0xFF000000`), and `ColorFilter.saturation(0.0)` of the light theme
+primary. It does not decode an image.
 
 ## Text, raster, compositor
 

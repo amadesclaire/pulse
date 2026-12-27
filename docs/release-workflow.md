@@ -29,7 +29,7 @@ Observed on this tree after the T-044 gallery expansion:
 ```text
 blood 0.0.24 (store vintage #e480e909)
 ok: check
-ok listed=0 picked=980 executed=980 passed=980 failed=0 skipped=0 refused=0
+ok listed=0 picked=985 executed=985 passed=985 failed=0 skipped=0 refused=0
 ok: built pulse_counter_app.main -> /tmp/pulse_verify_counter_bin
 ok: built pulse_gallery_app.main -> /tmp/pulse_verify_gallery_bin
 ok: built pulse_cli.main -> /tmp/pulse_verify_cli_bin
@@ -47,7 +47,7 @@ blood check && blood test apps/gallery --show-output && \
   /tmp/pulse_t044_gallery && blood lint
 ```
 
-The gallery binary must print `steps=56 failed=0` and exit 0.
+The gallery binary must print `steps=61 failed=0` and exit 0.
 
 Counter headless gate:
 

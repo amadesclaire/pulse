@@ -43,7 +43,7 @@ bash scripts/verify.sh
 
 `scripts/verify.sh` runs `blood --version`, `blood check`, `blood test`, smoke
 builds of `pulse_counter_app`, `pulse_gallery_app` and `pulse_cli`, then
-`blood lint`. On this tree it reported `picked=980 executed=980 passed=980`
+`blood lint`. On this tree it reported `picked=985 executed=985 passed=985`
 and `verify OK`. `blood lint` exits 0; remaining findings are advice-level.
 
 The same checks without the script:
@@ -58,8 +58,8 @@ blood lint
 
 `apps/gallery` is the full-stack sample. One `GalleryApp` drives
 `pulse_engine.PulseEngine` through Material, Cupertino, navigation, scrolling,
-text input, localization, layout widgets, `dart:ui` Path/BlendMode, software
-rasterization and hot reload.
+text input, localization, layout widgets, `dart:ui` Path/BlendMode/ColorFilter,
+software rasterization and hot reload.
 
 ```sh
 blood test apps/gallery --show-output
@@ -67,7 +67,7 @@ blood build pulse_gallery_app.main -o /tmp/pulse_gallery
 /tmp/pulse_gallery
 ```
 
-The compiled binary prints `Pulse Gallery walkthrough` with `steps=56 failed=0`
+The compiled binary prints `Pulse Gallery walkthrough` with `steps=61 failed=0`
 and exits 0. Routes:
 
 | Route | What it exercises |
@@ -78,7 +78,7 @@ and exits 0. Routes:
 | `/list_and_input` | 10,000-row virtualized list, TextField, IME, en/ar RTL |
 | `/material_kit` | TabBar, ListTile, progress, SnackBar, Drawer, Slider, AlertDialog |
 | `/cupertino_kit` | TabScaffold, inert Slider, TextField, AlertDialog |
-| `/layout` | Stack/Positioned, Opacity, ClipRect, Transform.translate, Path bounds, BlendMode.Multiply |
+| `/layout` | Stack/Positioned, Opacity, ClipRect, Transform.translate, Path bounds, BlendMode.Multiply, ColorFilter.saturation |
 
 ## Run the macOS counter
 
