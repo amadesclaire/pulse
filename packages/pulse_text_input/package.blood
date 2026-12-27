@@ -1,0 +1,13 @@
+Package {
+    name: "pulse_text_input"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "pulse_foundation" }
+        Dep { name: "pulse_geometry" }
+        Dep { name: "pulse_display_list" }
+        Dep { name: "pulse_services" }
+        Dep { name: "pulse_semantics" }
+        Dep { name: "pulse_rendering" }
+        Dep { name: "pulse_widgets" }
+    ]
+}

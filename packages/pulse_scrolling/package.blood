@@ -1,0 +1,14 @@
+Package {
+    name: "pulse_scrolling"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "pulse_foundation" }
+        Dep { name: "pulse_geometry" }
+        Dep { name: "pulse_scheduler" }
+        Dep { name: "pulse_physics" }
+        Dep { name: "pulse_animation" }
+        Dep { name: "pulse_gestures" }
+        Dep { name: "pulse_rendering" }
+        Dep { name: "pulse_widgets" }
+    ]
+}

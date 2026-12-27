@@ -18,7 +18,7 @@
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | verified (`BoxConstraints`, `PipelineOwner`, `RenderView`, `PositionedBox`, `ConstrainedBox`, `Padding`, `Flex`, `Paragraph`, `DecoratedBox`, `PointerListener`, `SemanticsAnnotations`, hit test, paint, semantics flush; slivers/scrolling pending) | [T-001.md](evidence/T-001.md), [T-008.md](evidence/T-008.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
 | `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
-| `widgets` | 186 / 387 | `packages/pulse_widgets`, `packages/pulse_navigation` | T-009, T-019 | verified (core `WidgetNode`/`Element`/`BuildOwner`/`WidgetsBinding`/`StatefulHost`, headless counter parity, plus `Navigator`/`Route`/`RouteSettings`/`NavigatorObserver`/`update_pages`; scrolling/text-field pending) | [T-009.md](evidence/T-009.md), [T-019.md](evidence/T-019.md) |
+| `widgets` | 186 / 387 | `packages/pulse_widgets`, `packages/pulse_navigation`, `packages/pulse_scrolling`, `packages/pulse_text_input` | T-009, T-019, T-022, T-023 | verified (core `WidgetNode`/`Element`/`BuildOwner`/`WidgetsBinding`/`StatefulHost`, headless counter parity, `Navigator`/`Route`/`update_pages`; scrolling T-022 & editable text/IME T-023 queued) | [T-009.md](evidence/T-009.md), [T-019.md](evidence/T-019.md) |
 | `material` | 198 / 195 | `packages/pulse_material` | T-020 | verified (core Material 3: `ThemeData`, `ColorScheme`, `MaterialColors`, `TextTheme`, `AppBar`, `Scaffold`, `ElevatedButton`, `TextButton`, `FloatingActionButton`, `Card`, `Checkbox`, `Switch`; remaining Material widgets pending) | [T-020.md](evidence/T-020.md) |
 | `cupertino` | 52 / 55 | `packages/pulse_cupertino` | T-021 | queued (unblocked by T-009) | — |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
@@ -27,7 +27,7 @@
 
 | Upstream Package | Upstream Files (lib / test) | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
-| `flutter_test` | 40 / 51 | `packages/pulse_test` | T-017 | scaffolded (depends on T-009) | — |
+| `flutter_test` | 40 / 51 | `packages/pulse_test` | T-017 | verified (`WidgetTester`, `Finder`, `WidgetMatcher`, `tap`/`tap_at`/`drag`, `pump`/`pump_and_settle`) | [T-017.md](evidence/T-017.md) |
 | `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | T-016 | verified (`Locale`, BCP-47 parse/format, `basic_locale_list_resolution`, RTL detection, `WidgetsLocalizations` & `MaterialLocalizations` for 7 locales) | [T-016.md](evidence/T-016.md) |
 | `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | verified (`--version`, `--help`, `doctor`, `devices`, `create` with `--overwrite` & package-name validation, `analyze`, `test`, `build`, `run`; hot reload & multi-device pending) | [T-015.md](evidence/T-015.md) |
 | `flutter_driver` | 42 / 13 | `packages/pulse_driver` | TBD | missing | — |
@@ -53,7 +53,7 @@
 |---|---:|---|---|---|---|
 | macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe` -> `embedders/pulse_macos` | T-003 (probe) | verified (host feasibility probe: AppKit NSWindow/NSView, CoreGraphics/CoreText, pointer ring, NSAccessibility; full embedder pending) | [T-003.md](evidence/T-003.md) |
 | iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | TBD | missing | — |
-| Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | TBD | missing | — |
+| Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | T-024 | scaffolded | — |
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | TBD | missing | — |
 | Windows (`windows`) | 187 | `embedders/pulse_windows` | TBD | missing | — |
 | Android (`android`) | 367 | `embedders/pulse_android` | TBD | missing | — |

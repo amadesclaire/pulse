@@ -1,0 +1,11 @@
+namespace pulse_web
+
+/// Placeholder marker replaced by T-024 (WebAssembly embedder backed by pulse_widgets + pulse_rasterizer + Canvas2D/DOM bridge).
+pub fn embedder_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_web baseline smoke" {
+    assert embedder_ready()
+}

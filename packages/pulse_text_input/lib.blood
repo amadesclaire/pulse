@@ -1,0 +1,11 @@
+namespace pulse_text_input
+
+/// Placeholder marker replaced by T-023 (FocusNode, FocusManager, TextEditingController, EditableText, IME composing, TextField).
+pub fn package_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_text_input baseline smoke" {
+    assert package_ready()
+}
