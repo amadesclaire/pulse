@@ -13,4 +13,16 @@ Package {
         Dep { name: "pulse_compositor" }
         Dep { name: "pulse_rasterizer" }
     ]
+    ffi: Ffi {
+        symbols: ["pulse_web_*"]
+        common: Link {
+            c_sources: ["native/slot.c"]
+        }
+        macos: Link {
+            c_sources: ["native/slot.c"]
+        }
+        linux: Link {
+            c_sources: ["native/slot.c"]
+        }
+    }
 }

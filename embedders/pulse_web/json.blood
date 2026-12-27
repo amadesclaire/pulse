@@ -1,0 +1,110 @@
+namespace pulse_web
+
+// JSON snapshot of pulse_semantics.SemanticsUpdate for the browser DOM ARIA mirror.
+// Flutter web maps button nodes to role=button
+// (engine/src/flutter/lib/web_ui/lib/src/engine/semantics/tappable.dart
+// SemanticButton.setAriaRole('button') @ 6655482ec06e547f90abf8ae7590466f4415978d).
+
+priv fn hex_digit(n: u8) -> str {
+    let one = Vec.new<u8>()
+    if n < 10 {
+        one.push(48 + n)
+    } else {
+        one.push(87 + n)
+    }
+    std.text.from_utf8_lossy(std.Vec.view_of(one))
+}
+
+priv fn push_json_escaped(mut out: str, s: str) {
+    out.push("\"")
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34 {
+            out.push("\\\"")
+        } else if b == 92 {
+            out.push("\\\\")
+        } else if b == 10 {
+            out.push("\\n")
+        } else if b == 13 {
+            out.push("\\r")
+        } else if b == 9 {
+            out.push("\\t")
+        } else if b < 32 {
+            out.push("\\u00")
+            out.push(hex_digit(b / 16))
+            out.push(hex_digit(b % 16))
+        } else {
+            let one = Vec.new<u8>()
+            one.push(b)
+            out.push(std.text.from_utf8_lossy(std.Vec.view_of(one)))
+        }
+    }
+    out.push("\"")
+}
+
+priv fn push_f64(mut out: str, v: f64) {
+    if v == std.f64.floor(v) && std.f64.is_finite(v) {
+        std.text.push_i64(mut out, v.to_i64())
+    } else {
+        out.push("$v")
+    }
+}
+
+priv fn aria_label_for(node: pulse_semantics.SemanticsData) -> str {
+    if node.label.is_empty() {
+        node.value.clone()
+    } else if node.value.is_empty() {
+        node.label.clone()
+    } else {
+        let joined = node.label.clone()
+        joined.push(" ")
+        joined.push(node.value)
+        joined
+    }
+}
+
+pub fn semantics_to_json(update: pulse_semantics.SemanticsUpdate) -> str {
+    let out = "{\"nodes\":["
+    let i: u64 = 0
+    for node in update.nodes {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("{\"id\":")
+        std.text.push_u64(mut out, node.id.raw)
+        out.push(",\"label\":")
+        push_json_escaped(mut out, node.label)
+        out.push(",\"value\":")
+        push_json_escaped(mut out, node.value)
+        out.push(",\"hint\":")
+        push_json_escaped(mut out, node.hint)
+        out.push(",\"is_button\":")
+        if node.flags.is_button {
+            out.push("true")
+        } else {
+            out.push("false")
+        }
+        out.push(",\"role\":")
+        if node.flags.is_button {
+            out.push("\"button\"")
+        } else if node.flags.is_header {
+            out.push("\"heading\"")
+        } else {
+            out.push("\"text\"")
+        }
+        out.push(",\"aria_label\":")
+        push_json_escaped(mut out, aria_label_for(node))
+        out.push(",\"rect\":{\"left\":")
+        push_f64(mut out, node.rect.left)
+        out.push(",\"top\":")
+        push_f64(mut out, node.rect.top)
+        out.push(",\"right\":")
+        push_f64(mut out, node.rect.right)
+        out.push(",\"bottom\":")
+        push_f64(mut out, node.rect.bottom)
+        out.push("}}")
+        i = i + 1
+    }
+    out.push("]}")
+    out
+}
