@@ -1,0 +1,50 @@
+namespace pulse_material
+
+// Material Slider subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/slider.dart
+//     _SliderDefaultsM3 trackHeight 16, active primary, inactive secondaryContainer,
+//     thumb primary, thumbSize Size(4.0, 44.0), trackGap 6
+//     min preferred track width 144
+//
+// Deviation: Pulse GestureDetector is tap-only, so a tap reports `action_id`
+// and the caller supplies the next value. Drag, overlay and value indicator
+// are not modeled. Default width is 200.
+
+/// M3 slider track height.
+pub const K_SLIDER_TRACK_HEIGHT: f64 = 16.0
+/// M3 handle thumb width.
+pub const K_SLIDER_THUMB_WIDTH: f64 = 4.0
+/// M3 handle thumb height.
+pub const K_SLIDER_THUMB_HEIGHT: f64 = 44.0
+/// Default slider width used when the parent is loose.
+pub const K_SLIDER_WIDTH: f64 = 200.0
+
+/// `Slider` for a normalized `value` in 0..1.
+pub fn material_slider(value: f64, label: str, action_id: u64, enabled: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let v = clamp01(value)
+    let active_w = (K_SLIDER_WIDTH - K_SLIDER_THUMB_WIDTH) * v
+    let inactive_w = K_SLIDER_WIDTH - K_SLIDER_THUMB_WIDTH - active_w
+    let active_color = if enabled { theme.color_scheme.primary } else { theme.color_scheme.on_surface.with_opacity(0.38) }
+    let inactive_color = if enabled { theme.color_scheme.secondary_container } else { theme.color_scheme.on_surface.with_opacity(0.12) }
+    let thumb_color = active_color
+    let active = pulse_widgets.sized_box(.Some(active_w), .Some(K_SLIDER_TRACK_HEIGHT),
+        surface(active_color, 8.0, pulse_widgets.text("")))
+    let thumb = pulse_widgets.sized_box(.Some(K_SLIDER_THUMB_WIDTH), .Some(K_SLIDER_THUMB_HEIGHT),
+        surface(thumb_color, 2.0, pulse_widgets.text("")))
+    let inactive = pulse_widgets.sized_box(.Some(inactive_w), .Some(K_SLIDER_TRACK_HEIGHT),
+        surface(inactive_color, 8.0, pulse_widgets.text("")))
+    let row = pulse_widgets.row(.Min, .Start, .Center, [move active, move thumb, move inactive])
+    let box = pulse_widgets.sized_box(.Some(K_SLIDER_WIDTH), .Some(48.0), pulse_widgets.center(move row))
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: label.clone(), value: percent_label(v), hint: "Slider",
+        is_button: false, is_enabled: enabled, is_header: false,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move box),
+    })
+    if enabled {
+        pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move sem)
+    } else {
+        move sem
+    }
+}

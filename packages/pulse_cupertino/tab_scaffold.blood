@@ -1,0 +1,92 @@
+namespace pulse_cupertino
+
+// CupertinoTabScaffold / CupertinoTabBar subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/tab_scaffold.dart  CupertinoTabScaffold
+//   packages/flutter/lib/src/cupertino/bottom_tab_bar.dart
+//     _kTabBarHeight = 50.0, inactiveGray light 0xFF999999 / dark 0xFF757575
+//     activeColor defaults to theme primaryColor
+//
+// Deviation: no per-tab Navigator, blur or icon. The caller owns the index
+// and rebuilds after a tab tap. Inactive tabs use inactiveGray.
+
+/// Standard iOS tab bar height (`_kTabBarHeight`).
+pub const K_CUPERTINO_TAB_BAR_HEIGHT: f64 = 50.0
+
+/// One tab bar item.
+pub struct CupertinoTabSpec {
+    pub label: str
+    pub action_id: u64
+}
+
+priv fn inactive_tab_color(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0xFF757575 }
+    } else {
+        pulse_display_list.Color { value: 0xFF999999 }
+    }
+}
+
+priv fn cupertino_tab_item(spec: CupertinoTabSpec, selected: bool, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let color = if selected { theme.primary_color } else { inactive_tab_color(theme) }
+    let style = pulse_display_list.TextStyle {
+        color, font_size: 10.0, font_weight: pulse_display_list.FONT_WEIGHT_W500,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.center(pulse_widgets.text_styled(spec.label, style, .Center))
+    let box = pulse_widgets.sized_box(.None, .Some(K_CUPERTINO_TAB_BAR_HEIGHT), move text)
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "", value: if selected { "selected" } else { "" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, pulse_rendering.HitTestBehavior.Opaque, move sem)
+}
+
+/// `CupertinoTabBar` of text tabs.
+pub fn cupertino_tab_bar(move tabs: Vec<CupertinoTabSpec>, current_index: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for spec in tabs {
+        children.push(cupertino_tab_item(spec, i == current_index, theme))
+        i = i + 1
+    }
+    let row = pulse_widgets.row(
+        pulse_rendering.MainAxisSize.Max,
+        pulse_rendering.MainAxisAlignment.SpaceEvenly,
+        pulse_rendering.CrossAxisAlignment.Center,
+        move children,
+    )
+    let decorated = pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration { color: .Some(theme.bar_background_color) },
+        move row,
+    )
+    pulse_widgets.sized_box(.None, .Some(K_CUPERTINO_TAB_BAR_HEIGHT), move decorated)
+}
+
+/// `CupertinoTabScaffold`: selected child above a 50px tab bar.
+pub fn cupertino_tab_scaffold(current_index: u64, move tabs: Vec<CupertinoTabSpec>, move pages: Vec<pulse_widgets.WidgetNode>, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let body = pulse_widgets.text("")
+    let i: u64 = 0
+    for page in pages {
+        if i == current_index {
+            body = page.clone()
+        }
+        i = i + 1
+    }
+    let bar = cupertino_tab_bar(tabs, current_index, theme)
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move body)
+    children.push(move bar)
+    let column = pulse_widgets.column(
+        pulse_rendering.MainAxisSize.Max,
+        pulse_rendering.MainAxisAlignment.SpaceBetween,
+        pulse_rendering.CrossAxisAlignment.Stretch,
+        move children,
+    )
+    pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration { color: .Some(theme.scaffold_background_color) },
+        move column,
+    )
+}

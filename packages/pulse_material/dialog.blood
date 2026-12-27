@@ -1,0 +1,59 @@
+namespace pulse_material
+
+// Material Dialog / AlertDialog subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/dialog.dart
+//     _defaultInsetPadding horizontal 40 / vertical 24 (L32)
+//     Dialog minWidth 280 (L275)
+//     _DialogDefaultsM3 elevation 6, shape radius 28, background surfaceContainerHigh
+//     AlertDialog title padding LTRB 24,24,24,0; content 24,16,24,24 (M3)
+//     actionsPadding LTRB 24,0,24,24
+//
+// Deviation: Pulse has no Overlay/Stack yet (T-037). These builders produce the
+// dialog surface itself; the caller centers it. Barrier, route and animations
+// are not modeled.
+
+/// M3 dialog corner radius (`_DialogDefaultsM3.shape`).
+pub const K_DIALOG_CORNER_RADIUS: f64 = 28.0
+/// Default AlertDialog minimum width.
+pub const K_DIALOG_MIN_WIDTH: f64 = 280.0
+/// M3 dialog elevation.
+pub const K_DIALOG_ELEVATION: f64 = 6.0
+
+/// `Dialog` wrapping `child` with M3 surface, 28px corners and 280px min width.
+pub fn material_dialog(move child: pulse_widgets.WidgetNode, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(24.0), move child)
+    let body = surface(theme.color_scheme.surface_container_high, K_DIALOG_CORNER_RADIUS, move padded)
+    pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(K_DIALOG_MIN_WIDTH, std.f64.INFINITY, 0.0, std.f64.INFINITY),
+        move body,
+    )
+}
+
+/// `AlertDialog` with a title, content string and action widgets.
+pub fn material_alert_dialog(title: str, content: str, move actions: Vec<pulse_widgets.WidgetNode>, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let title_style = theme.text_theme.headline_small
+    let content_style = theme.text_theme.body_medium
+    let title_text = pulse_widgets.text_styled(title, title_style, .Start)
+    let title_pad = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(24.0, 24.0, 24.0, 0.0), move title_text)
+    let header = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "", value: "", hint: "",
+        is_button: false, is_enabled: true, is_header: true,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move title_pad),
+    })
+    let content_text = pulse_widgets.text_styled(content, content_style, .Start)
+    let content_pad = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(24.0, 16.0, 24.0, 24.0), move content_text)
+    let action_row = pulse_widgets.row(.Min, .End, .Center, move actions)
+    let action_pad = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(24.0, 0.0, 24.0, 24.0), move action_row)
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move header)
+    children.push(move content_pad)
+    children.push(move action_pad)
+    let column = pulse_widgets.column(.Min, .Start, .Stretch, move children)
+    let body = surface(theme.color_scheme.surface_container_high, K_DIALOG_CORNER_RADIUS, move column)
+    pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(K_DIALOG_MIN_WIDTH, std.f64.INFINITY, 0.0, std.f64.INFINITY),
+        move body,
+    )
+}

@@ -1,0 +1,42 @@
+namespace pulse_material
+
+// Material ListTile subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/list_tile.dart
+//     one-line 56, two-line 72 (L1507-1509)
+//     _LisTileDefaultsM3 contentPadding start 16 end 24, title bodyLarge onSurface,
+//     subtitle bodyMedium onSurfaceVariant
+//
+// Deviation: no leading/trailing slots, dense mode, selected state or icons.
+
+/// One-line ListTile height.
+pub const K_LIST_TILE_HEIGHT: f64 = 56.0
+/// Two-line ListTile height.
+pub const K_LIST_TILE_TWO_LINE_HEIGHT: f64 = 72.0
+
+/// `ListTile` with a title and optional subtitle (`subtitle` empty → one line).
+pub fn material_list_tile(title: str, subtitle: str, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let two_line = !subtitle.is_empty()
+    let height = if two_line { K_LIST_TILE_TWO_LINE_HEIGHT } else { K_LIST_TILE_HEIGHT }
+    let title_style = theme.text_theme.body_large
+    title_style.color = theme.color_scheme.on_surface
+    let title_text = pulse_widgets.text_styled(title, title_style, .Start)
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move title_text)
+    if two_line {
+        let sub_style = theme.text_theme.body_medium
+        sub_style.color = theme.color_scheme.on_surface_variant
+        children.push(pulse_widgets.text_styled(subtitle, sub_style, .Start))
+    }
+    let column = pulse_widgets.column(.Min, .Center, .Start, move children)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(16.0, 0.0, 24.0, 0.0), move column)
+    let box = pulse_widgets.sized_box(.None, .Some(height),
+        pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_LEFT, move padded))
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: title.clone(), value: subtitle.clone(), hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move sem)
+}

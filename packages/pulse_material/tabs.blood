@@ -1,0 +1,57 @@
+namespace pulse_material
+
+// Material Tab / TabBar subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/tabs.dart
+//     _kTabHeight = 46.0 (L30)
+//     _TabsPrimaryDefaultsM3 indicatorColor/labelColor = primary,
+//     unselectedLabelColor = onSurfaceVariant, indicatorWeight(label) = 3.0
+//
+// Deviation: no TabController animation, scrollable tabs or TabBarView.
+// The caller owns `selected` and rebuilds after a tab tap.
+
+/// Text-only tab height (`_kTabHeight`).
+pub const K_TAB_HEIGHT: f64 = 46.0
+/// M3 primary label indicator weight.
+pub const K_TAB_INDICATOR_WEIGHT: f64 = 3.0
+
+/// One text tab: spoken `label` and tap `action_id`.
+@derive(Eq, Show)
+pub struct TabSpec {
+    pub label: str
+    pub action_id: u64
+}
+
+priv fn material_tab(spec: TabSpec, selected: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let style = theme.text_theme.label_large
+    style.color = if selected { theme.color_scheme.primary } else { theme.color_scheme.on_surface_variant }
+    let label = pulse_widgets.text_styled(spec.label, style, .Center)
+    let indicator_color = if selected { theme.color_scheme.primary } else { theme.color_scheme.surface }
+    let indicator_w = spec.label.len().to_f64() * style.font_size
+    let indicator = pulse_widgets.sized_box(.Some(indicator_w), .Some(K_TAB_INDICATOR_WEIGHT),
+        surface(indicator_color, 0.0, pulse_widgets.text("")))
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.center(move label))
+    children.push(move indicator)
+    let column = pulse_widgets.column(.Min, .End, .Center, move children)
+    let box = pulse_widgets.sized_box(.None, .Some(K_TAB_HEIGHT), move column)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.symmetric(pulse_geometry.EdgeInsetsSymmetric { horizontal: 16.0 }), move box)
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "", value: if selected { "selected" } else { "" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move padded),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, .Opaque, move sem)
+}
+
+/// `TabBar` of text tabs. `selected` is the index of the current tab.
+pub fn material_tab_bar(move tabs: Vec<TabSpec>, selected: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for spec in tabs {
+        children.push(material_tab(spec, i == selected, theme))
+        i = i + 1
+    }
+    pulse_widgets.row(.Min, .Start, .Center, move children)
+}

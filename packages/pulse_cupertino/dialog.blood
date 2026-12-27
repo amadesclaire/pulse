@@ -1,0 +1,103 @@
+namespace pulse_cupertino
+
+// CupertinoAlertDialog subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/dialog.dart
+//     _kCornerRadius 14, _kCupertinoDialogWidth 270, _kDialogEdgePadding 20
+//     _kDialogMinButtonHeight 45
+//     _kDialogColor light 0xCCF2F2F2 / dark 0xCC2D2D2D
+//
+// Deviation: no blur backdrop, scrollable action sheets or pressed-state fill.
+// Actions are stacked vertically.
+
+/// Dialog corner radius (`_kCornerRadius`).
+pub const K_CUPERTINO_DIALOG_RADIUS: f64 = 14.0
+/// Dialog width (`_kCupertinoDialogWidth`).
+pub const K_CUPERTINO_DIALOG_WIDTH: f64 = 270.0
+/// Content edge padding (`_kDialogEdgePadding`).
+pub const K_CUPERTINO_DIALOG_EDGE_PADDING: f64 = 20.0
+/// Minimum action button height (`_kDialogMinButtonHeight`).
+pub const K_CUPERTINO_DIALOG_MIN_BUTTON_HEIGHT: f64 = 45.0
+
+/// One Cupertino dialog action.
+pub struct CupertinoDialogActionSpec {
+    pub label: str
+    pub action_id: u64
+    pub destructive: bool
+}
+
+priv fn dialog_fill(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0xCC2D2D2D }
+    } else {
+        pulse_display_list.Color { value: 0xCCF2F2F2 }
+    }
+}
+
+priv fn dialog_action(spec: CupertinoDialogActionSpec, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let fg = if spec.destructive { SYSTEM_RED } else { theme.primary_color }
+    let style = pulse_display_list.TextStyle {
+        color: fg, font_size: 17.0, font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.text_styled(spec.label, style, .Center)
+    let box = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, K_CUPERTINO_DIALOG_MIN_BUTTON_HEIGHT, std.f64.INFINITY),
+        pulse_widgets.center(move text),
+    )
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "", value: "", hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, pulse_rendering.HitTestBehavior.Opaque, move sem)
+}
+
+/// `CupertinoAlertDialog` with title, content and actions.
+pub fn cupertino_alert_dialog(title: str, content: str, move actions: Vec<CupertinoDialogActionSpec>, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let title_style = pulse_display_list.TextStyle {
+        color: theme.text_color, font_size: 17.0, font_weight: pulse_display_list.FONT_WEIGHT_W600,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let body_style = pulse_display_list.TextStyle {
+        color: theme.text_color, font_size: 13.0, font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let title_text = pulse_widgets.text_styled(title, title_style, .Center)
+    let title_pad = pulse_widgets.padding(
+        pulse_geometry.EdgeInsets.from_ltrb(K_CUPERTINO_DIALOG_EDGE_PADDING, K_CUPERTINO_DIALOG_EDGE_PADDING, K_CUPERTINO_DIALOG_EDGE_PADDING, 1.0),
+        move title_text,
+    )
+    let header = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "", value: "", hint: "",
+        is_button: false, is_enabled: true, is_header: true,
+        merge_descendants: false, explicit_child_nodes: false, container: true,
+        child: .Some(move title_pad),
+    })
+    let content_text = pulse_widgets.text_styled(content, body_style, .Center)
+    let content_pad = pulse_widgets.padding(
+        pulse_geometry.EdgeInsets.from_ltrb(K_CUPERTINO_DIALOG_EDGE_PADDING, 1.0, K_CUPERTINO_DIALOG_EDGE_PADDING, K_CUPERTINO_DIALOG_EDGE_PADDING),
+        move content_text,
+    )
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move header)
+    children.push(move content_pad)
+    for spec in actions {
+        children.push(dialog_action(spec, theme))
+    }
+    let column = pulse_widgets.column(
+        pulse_rendering.MainAxisSize.Min,
+        pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Stretch,
+        move children,
+    )
+    let decorated = pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration {
+            color: .Some(dialog_fill(theme)),
+            border_radius: .Some(pulse_geometry.Radius.circular(K_CUPERTINO_DIALOG_RADIUS)),
+        },
+        move column,
+    )
+    pulse_widgets.sized_box(.Some(K_CUPERTINO_DIALOG_WIDTH), .None, move decorated)
+}
