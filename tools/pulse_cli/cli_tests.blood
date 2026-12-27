@@ -1,0 +1,268 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Unit tests for the Pulse developer CLI (T-015).
+
+namespace pulse_cli
+
+// -----------------------------------------------------------------------------
+// Argument parsing
+// -----------------------------------------------------------------------------
+
+test "parse_args: empty falls back to help" {
+    assert parse_args([]) is .Help { topic: .None }
+}
+
+test "parse_args: version variants" {
+    assert parse_args(["--version"]) is .Version
+    assert parse_args(["-V"]) is .Version
+    assert parse_args(["version"]) is .Version
+}
+
+test "parse_args: help variants and topic" {
+    assert parse_args(["--help"]) is .Help { topic: .None }
+    assert parse_args(["-h"]) is .Help { topic: .None }
+    assert parse_args(["help"]) is .Help { topic: .None }
+    assert parse_args(["help", "doctor"]) is .Help { topic: .Some("doctor") }
+}
+
+test "parse_args: single-word commands" {
+    assert parse_args(["doctor"]) is .Doctor
+    assert parse_args(["devices"]) is .Devices
+    assert parse_args(["analyze"]) is .Analyze
+}
+
+test "parse_args: create with default and explicit name" {
+    assert parse_args(["create", "my_app"]) is .Create { dir: "my_app", name: .None }
+    assert parse_args(["create", "my_app", "--name", "pkg"]) is .Create { dir: "my_app", name: .Some("pkg") }
+    assert parse_args(["create", "./a/b", "--name", "other"]) is .Create { dir: "./a/b", name: .Some("other") }
+}
+
+test "parse_args: test forwards all args" {
+    let c = parse_args(["test", "-k", "filter", "--show-output"])
+    match c {
+        .Test { args } => assert args == ["-k", "filter", "--show-output"],
+        _ => assert false
+    }
+}
+
+test "parse_args: build forwards mode, output, entry" {
+    assert parse_args(["build"]) is .Build { release: false, out: .None, entry: .None }
+    assert parse_args(["build", "--release"]) is .Build { release: true, out: .None, entry: .None }
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
+    assert parse_args(["build", "app.main"]) is .Build { release: false, out: .None, entry: .Some("app.main") }
+    assert parse_args(["build", "--release", "-o", "out.bin", "app.main"]) is .Build { release: true, out: .Some("out.bin"), entry: .Some("app.main") }
+}
+
+test "parse_args: run forwards entry" {
+    assert parse_args(["run"]) is .Run { entry: .None }
+    assert parse_args(["run", "app.main"]) is .Run { entry: .Some("app.main") }
+}
+
+test "parse_args: unknown command is an error" {
+    let c = parse_args(["bogus"])
+    match c {
+        .Error { message } => assert message.contains("bogus"),
+        _ => assert false
+    }
+}
+
+test "parse_args: unknown flag is an error" {
+    let c = parse_args(["--bogus"])
+    match c {
+        .Error { message } => assert message.contains("--bogus"),
+        _ => assert false
+    }
+    let d = parse_args(["build", "--frobnicate"])
+    match d {
+        .Error { message } => assert message.contains("--frobnicate"),
+        _ => assert false
+    }
+}
+
+test "parse_args: missing create directory is an error" {
+    assert parse_args(["create"]) is .Error { .. }
+}
+
+test "parse_args: missing flag values are errors" {
+    assert parse_args(["create", "x", "--name"]) is .Error { .. }
+    assert parse_args(["build", "-o"]) is .Error { .. }
+}
+
+test "parse_args: extra build/run positionals are errors" {
+    assert parse_args(["build", "a", "b"]) is .Error { .. }
+    assert parse_args(["run", "a", "b"]) is .Error { .. }
+}
+
+// -----------------------------------------------------------------------------
+// Help / version / devices formatting
+// -----------------------------------------------------------------------------
+
+test "help_text lists every command" {
+    let h = help_text()
+    assert h.contains("Usage: pulse")
+    assert h.contains("doctor")
+    assert h.contains("devices")
+    assert h.contains("create")
+    assert h.contains("analyze")
+    assert h.contains("test")
+    assert h.contains("build")
+    assert h.contains("run")
+    assert h.contains("version")
+    assert h.contains("help")
+}
+
+test "help_text_for gives command help and falls back" {
+    assert help_text_for("create").contains("pulse create <dir>")
+    assert help_text_for("doctor").contains("flutter doctor style")
+    assert help_text_for("nope").contains("Usage: pulse")
+}
+
+test "format_version combines pulse and blood info" {
+    let v = format_version("0.1.0-bootstrap", "blood 0.0.24 (store vintage #e480e909)")
+    assert v.contains("Pulse version: 0.1.0-bootstrap")
+    assert v.contains("Blood toolchain: blood 0.0.24 (store vintage #e480e909)")
+}
+
+test "host_target_name maps every OS" {
+    assert host_target_name(.MacOs) == "macos"
+    assert host_target_name(.Linux) == "linux"
+    assert host_target_name(.Windows) == "windows"
+    assert host_target_name(.Wasm) == "wasm"
+}
+
+test "devices_text lists host target and headless" {
+    let d = devices_text(.MacOs)
+    assert d.contains("macos")
+    assert d.contains("headless")
+    assert devices_text(.Linux).contains("linux")
+}
+
+// -----------------------------------------------------------------------------
+// Doctor formatting
+// -----------------------------------------------------------------------------
+
+test "format_doctor renders ok and missing checks" {
+    let checks = Vec.new<DoctorCheck>()
+    checks.push(DoctorCheck { name: "blood", status: .Ok, detail: "blood 0.0.24" })
+    checks.push(DoctorCheck { name: "clang", status: .Missing, detail: "not found" })
+    let out = format_doctor(checks)
+    assert out.contains("[✓] blood")
+    assert out.contains("[✗] clang")
+    assert out.contains("blood 0.0.24")
+    assert out.contains("not found")
+}
+
+// -----------------------------------------------------------------------------
+// Command construction (pure)
+// -----------------------------------------------------------------------------
+
+test "analyze_argv is check then lint" {
+    assert analyze_argv() == [["blood", "check"], ["blood", "lint"]]
+}
+
+test "test_argv forwards filter args" {
+    assert test_argv([]) == ["blood", "test"]
+    assert test_argv(["-k", "foo", "--show-output"]) == ["blood", "test", "-k", "foo", "--show-output"]
+}
+
+test "build_argv forwards mode, output, entry" {
+    assert build_argv(false, .None, .None) == ["blood", "build"]
+    assert build_argv(true, .None, .None) == ["blood", "build", "--release"]
+    assert build_argv(false, .Some("out.bin"), .None) == ["blood", "build", "-o", "out.bin"]
+    assert build_argv(true, .Some("out.bin"), .Some("app.main")) == ["blood", "build", "--release", "-o", "out.bin", "app.main"]
+}
+
+test "run_argv forwards entry" {
+    assert run_argv(.None) == ["blood", "run"]
+    assert run_argv(.Some("app.main")) == ["blood", "run", "app.main"]
+}
+
+test "command_from sets program and args" {
+    let cmd = command_from(["blood", "check"])
+    assert cmd.program == "blood"
+    assert cmd.args.len() == 1
+    assert cmd.args[0] == "check"
+}
+
+test "exit_zero and exit_code map statuses" {
+    assert exit_zero(.Code { code: 0 })
+    assert !exit_zero(.Code { code: 2 })
+    assert !exit_zero(.Signal { number: 9 })
+    assert exit_code(.Code { code: 3 }) == 3
+    assert exit_code(.Signal { number: 9 }) == 1
+    assert exit_code(.Unknown) == 1
+}
+
+// -----------------------------------------------------------------------------
+// create: pure file generation
+// -----------------------------------------------------------------------------
+
+test "default_name takes the last path component" {
+    assert default_name("my_app") == "my_app"
+    assert default_name("./a/b") == "b"
+    assert default_name("a/b/") == "b"
+    assert default_name("") == "pulse_app"
+    assert default_name("/") == "pulse_app"
+}
+
+test "package_file/lib_file/test_file contents" {
+    let pkg = package_file("my_app")
+    assert pkg.contains("name: \"my_app\"")
+    assert pkg.contains("version: \"0.1.0\"")
+    assert pkg.contains("entry: \"my_app.main\"")
+    let lib = lib_file("my_app")
+    assert lib.contains("namespace my_app")
+    assert lib.contains("pub fn main() -> u8")
+    let t = test_file("my_app")
+    assert t.contains("test \"starter smoke test\"")
+    assert t.contains("assert add(1, 1) == 2")
+}
+
+// -----------------------------------------------------------------------------
+// create: effectful (MemFs and real TempDir)
+// -----------------------------------------------------------------------------
+
+test "create_project writes a scaffold in MemFs" {
+    provide { std.sys.MemFs } {
+        let proj = create_project("app/hello", .None)?
+        assert proj.name == "hello"
+        assert proj.files.len() == 3
+        assert std.sys.Fs.exists("app/hello/package.blood")?
+        assert std.sys.Fs.exists("app/hello/lib.blood")?
+        assert std.sys.Fs.exists("app/hello/app_tests.blood")?
+        let pkg = std.sys.Fs.read_text("app/hello/package.blood")?
+        assert pkg.contains("name: \"hello\"")
+        assert pkg.contains("entry: \"hello.main\"")
+        let lib = std.sys.Fs.read_text("app/hello/lib.blood")?
+        assert lib.contains("namespace hello")
+        let t = std.sys.Fs.read_text("app/hello/app_tests.blood")?
+        assert t.contains("starter smoke test")
+    }
+}
+
+test "create_project honors --name in MemFs" {
+    provide { std.sys.MemFs } {
+        let proj = create_project("x", .Some("custom_pkg"))?
+        assert proj.name == "custom_pkg"
+        let pkg = std.sys.Fs.read_text("x/package.blood")?
+        assert pkg.contains("name: \"custom_pkg\"")
+        assert pkg.contains("entry: \"custom_pkg.main\"")
+    }
+}
+
+test "create_project writes a scaffold in a real temp directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pulse_cli_create")?
+        let dir = std.path.join(std.r#test.TempDir.path(tmp), "my_app")
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let proj = create_project(dir, .None)?
+        assert proj.name == "my_app"
+        let pkg = std.sys.Fs.read_text(std.path.join(dir, "package.blood"))?
+        assert pkg.contains("name: \"my_app\"")
+        assert pkg.contains("entry: \"my_app.main\"")
+        let lib = std.sys.Fs.read_text(std.path.join(dir, "lib.blood"))?
+        assert lib.contains("namespace my_app")
+        let t = std.sys.Fs.read_text(std.path.join(dir, "app_tests.blood"))?
+        assert t.contains("starter smoke test")
+    }
+}

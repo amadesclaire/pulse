@@ -1,0 +1,83 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Upstream reference: packages/flutter_tools/lib/src/commands/create.dart
+// (flutter create) and templates/*.tmpl scaffold generation.
+
+namespace pulse_cli
+
+/// The files a `pulse create` run produced.
+@derive(Eq, Show)
+pub struct CreatedProject {
+    pub dir: str,
+    pub name: str,
+    pub files: Vec<str>,
+}
+
+/// The package name implied by a directory path (its last non-empty component,
+/// with `\` normalised to `/`), or `"pulse_app"` when none exists.
+pub fn default_name(dir: str) -> str {
+    let name = "pulse_app"
+    let parts = dir.replace("\\", "/").split("/")
+    for p in parts {
+        if p.len() > 0 {
+            name = p.clone()
+        }
+    }
+    name
+}
+
+/// The generated `package.blood` contents for an app named `name`.
+pub fn package_file(name: str) -> str {
+    "Package {\n    name: \"${name}\"\n    version: \"0.1.0\"\n    entry: \"${name}.main\"\n}\n"
+}
+
+/// The generated `lib.blood` contents for an app named `name`.
+pub fn lib_file(name: str) -> str {
+    "namespace ${name}\n\n/// Starter Pulse app. Replace this with your own app.\npub fn main() -> u8 {\n    0\n}\n"
+}
+
+/// The generated starter test (`app_tests.blood`) contents for an app named `name`.
+pub fn test_file(name: str) -> str {
+    "namespace ${name}\n\ntest \"starter smoke test\" {\n    assert add(1, 1) == 2\n}\n\nfn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n"
+}
+
+/// Scaffolds a buildable Pulse app under `dir`, using `name` when given or the
+/// directory's basename otherwise. Writes `package.blood`, `lib.blood`, and
+/// `app_tests.blood` through `std.sys.Fs` (so it runs identically on
+/// `std.sys.Host` and `std.sys.MemFs`).
+pub fn create_project(dir: str, name: Option<str>) -> CreatedProject needs { std.sys.Fs } fails { std.sys.IoError } {
+    let pkg = match name {
+        .Some(n) => n.clone(),
+        .None => default_name(dir),
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    let package_path = std.path.join(dir, "package.blood")
+    let lib_path = std.path.join(dir, "lib.blood")
+    let test_path = std.path.join(dir, "app_tests.blood")
+    std.sys.write_text(package_path, package_file(pkg))?
+    std.sys.write_text(lib_path, lib_file(pkg))?
+    std.sys.write_text(test_path, test_file(pkg))?
+    let files = Vec.new<str>()
+    files.push(package_path.clone())
+    files.push(lib_path.clone())
+    files.push(test_path.clone())
+    CreatedProject { dir: dir.clone(), name: pkg, files }
+}
+
+/// The human-readable summary printed after a successful `pulse create`.
+pub fn create_summary(proj: CreatedProject) -> str {
+    let s = "Created Pulse app '"
+    s.push(proj.name)
+    s.push("' in ")
+    s.push(proj.dir)
+    s.push(":\n")
+    for f in proj.files {
+        s.push("  wrote ")
+        s.push(f)
+        s.push("\n")
+    }
+    s.push("Run `pulse run` inside ")
+    s.push(proj.dir)
+    s.push(" to build and run it.\n")
+    s
+}
