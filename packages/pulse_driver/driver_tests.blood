@@ -228,3 +228,67 @@ test "ByType finds Text widgets and Descendant scopes the match" {
 test "driver_scaffold_ready remains true" {
     assert driver_scaffold_ready()
 }
+
+test "zero sized text exists but cannot be tapped" {
+    let s = DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    s.mount_widget(pulse_widgets.center(pulse_widgets.sized_box(.Some(0.0), .Some(0.0), pulse_widgets.text("hidden"))))?
+    s.pump()?
+    s.wait_for(find_text("hidden"), 1)?
+    let cmd = Command.WaitForTappable { finder: find_text("hidden"), timeout_ms: .Some(16) }
+    assert s.handle_params(serialize_command(cmd)).is_error
+}
+
+test "enter text without focused input fails" {
+    let s = mounted_session()?
+    assert s.handle_params(serialize_command(Command.EnterText { text: "hello", timeout_ms: .None })).is_error
+}
+
+priv fn edited(move text: str) -> pulse_widgets.WidgetNode {
+    pulse_widgets.center(pulse_widgets.text(text))
+}
+
+test "focused editor receives driver text" {
+    let s = mounted_session()?
+    s.focus_editor(edited)
+    s.enter_text("updated")?
+    assert s.get_text(find_by_type("Text"))? == "updated"
+}
+
+priv fn text_field(value: str) -> pulse_widgets.WidgetNode {
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "Search",
+        value: value.clone(),
+        hint: "",
+        is_button: false,
+        is_enabled: true,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: true,
+        container: true,
+        child: .Some(pulse_widgets.gesture_detector(10, pulse_widgets.text(value))),
+    })
+}
+
+test "enter_text delivers to a mounted text field without an app callback" {
+    let s = DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    s.mount_widget(pulse_widgets.center(text_field("initial")))?
+    s.pump()?
+    assert s.get_text(find_text("initial"))? == "initial"
+    s.enter_text("edited")?
+    assert s.get_text(find_text("edited"))? == "edited"
+    let missing = try {
+        s.get_text(find_text("initial"))?
+        false
+    } catch {
+        DriverError.NotFound { .. } => true,
+        _ => ?,
+    }
+    assert missing
+}
+
+test "scroll schedules duration times frequency moves" {
+    let s = mounted_session()?
+    let before = s.frames_pumped
+    s.scroll(find_text("0"), 0.0, -300.0, 300000, 60)?
+    assert s.frames_pumped == before + 19
+}

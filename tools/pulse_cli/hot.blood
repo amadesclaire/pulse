@@ -1,76 +1,175 @@
 // Copyright 2014 The Flutter Authors. All rights reserved.
 // Adapted for Pulse under LICENSE.flutter.
-// Hot reload workflow. Upstream: packages/flutter_tools/lib/src/run_hot.dart
-// HotRunner._reloadSources: reloadSources then ext.flutter.reassemble.
-// Pulse architecture: hot reload via Blood `--emit dylib`.
+// packages/flutter_tools/lib/src/run_hot.dart: reloadSources, then reassemble.
 
 namespace pulse_cli
 
-/// `blood build --dev --emit dylib [entry]` — the reloadable artifact.
+priv const SOCKET: str = "build/pulse.sock"
+priv const WORKER: str = "build/pulse-worker"
+
 pub fn hot_reload_argv(entry: Option<str>) -> Vec<str> {
-    let v = Vec.new<str>()
-    v.push("blood")
-    v.push("build")
-    v.push("--dev")
-    v.push("--emit")
-    v.push("dylib")
-    match entry {
-        .Some(e) => v.push(e.clone()),
-        .None => {},
-    }
-    v
+    let args = build_argv(false, .Some("build/pulse-next"), entry)
+    args.push("--dev")
+    args
 }
 
-/// JSON-RPC messages HotRunner sends for a hot reload.
 pub fn hot_reload_messages(isolate_id: str) -> Vec<str> {
     pulse_vm_service.hot_reload_rpc_sequence(isolate_id)
 }
 
-/// Human-readable reload report, matching HotRunner's success line.
-pub fn hot_reload_success_text(elapsed_ms: u64) -> str {
-    let s = "Reloaded application in "
-    s.push("${elapsed_ms}")
-    s.push("ms.")
-    s
+fn receive(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() < 8388608 {
+        if std.sys.Net.recv(fd, mut buf)? == 0 {
+            break
+        }
+        if buf.view_of()[buf.len() - 1] == 10 {
+            return try { buf.to_str()? } catch { _ => fail std.sys.io(.Invalid, SOCKET) }
+        }
+    }
+    fail std.sys.io(.Invalid, SOCKET)
 }
 
-/// Runs a hot reload: rebuild the dylib, then apply the VM-service sequence
-/// against an in-process service (Pulse has no resident isolate yet).
-pub fn run_reload(entry: Option<str>) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let code = run_command(hot_reload_argv(entry))?
-    if code != 0 {
-        return code
-    }
-    let vm = pulse_vm_service.VmService.new()
+fn request(body: str) -> str needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(SOCKET)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, std.bytes.of_str("$body\n"))?
+    receive(fd)?
+}
+
+fn failed(body: str) -> bool {
+    let bytes = std.bytes.of_str(body)
+    let c = std.json.Cursor.new(bytes)
+    try { c.opt_field("error")?.is_some() } catch { std.json.Bad { .. } => true }
+}
+
+pub fn run_reload(entry: Option<str>) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Stdio } fails { std.sys.IoError } {
     let seq = hot_reload_messages("isolates/1")
+    if entry is .Some(name) {
+        let params = Map.new<str, str>()
+        params.insert("isolateId", "isolates/1")
+        params.insert("entry", name.clone())
+        seq[0] = pulse_vm_service.encode_rpc_request("reload", "reloadSources", params)
+    }
     for msg in seq {
-        let r = vm.handle_rpc(msg)
-        if r.is_error {
-            std.sys.Stdio.eprintln("pulse: hot reload failed")
+        let reply = request(msg)?
+        if failed(reply) {
+            std.sys.Stdio.eprintln(reply)
             return 1
         }
     }
-    write_line(hot_reload_success_text(0))?
+    write_line("Reloaded application.")?
     0
 }
 
-/// `pulse attach`: print the local VM service URL the inspector uses.
-pub fn attach_text() -> str {
-    "VM service listening on http://127.0.0.1:8181/\nAttach Debuggers and Pulse DevTools to this URI."
+pub fn run_inspect(rpc: Option<str>) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(body) = rpc else {
+        write_line(help_text_for("inspect"))?
+        return 0
+    }
+    if body.len() > 1048575 {
+        std.sys.Stdio.eprintln("pulse: RPC request exceeds 1 MiB")
+        return 2
+    }
+    let reply = request(body.replace("\n", " "))?
+    write_line(reply.trim())?
+    if failed(reply) { 1 } else { 0 }
 }
 
-/// `pulse inspect [--rpc JSON]`: handle one VM-service request, or print usage.
-pub fn run_inspect(rpc: Option<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
-    match rpc {
-        .None => {
-            write_line("Usage: pulse inspect [--rpc <json-rpc>]\n\nSends a VM service / inspector JSON-RPC request to an in-process Pulse VM.\nExamples:\n  pulse inspect --rpc '{\"jsonrpc\":\"2.0\",\"method\":\"getVM\",\"id\":\"1\"}'")?
-            0
-        },
-        .Some(body) => {
-            let vm = pulse_vm_service.VmService.new()
-            let r = vm.handle_rpc(body)
-            write_line(r.body)?
-            if r.is_error { 1 } else { 0 }
-        },
+fn worker_reply(mut child: std.sys.PipeChild) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() < 8388608 {
+        if child.read_within(mut buf, 5000000000)? == 0 {
+            break
+        }
+        if buf.view_of()[buf.len() - 1] == 10 {
+            let line = try { buf.to_str()? } catch { _ => fail std.sys.io(.Invalid, WORKER) }
+            return line.trim()
+        }
     }
+    fail std.sys.io(.Invalid, "worker closed before reply")
+}
+
+fn start_worker(entry: Option<str>, state: str) -> std.sys.PipeChild needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if run_command(hot_reload_argv(entry))? != 0 {
+        fail std.sys.io(.Invalid, "worker build")
+    }
+    std.sys.Fs.rename("build/pulse-next", WORKER)?
+    let cmd = std.sys.command(WORKER)
+    cmd.stderr = .Inherit
+    std.sys.arg(mut cmd, state)
+    let child = std.sys.spawn_stdin(cmd)?
+    errdefer std.sys.PipeChild.abort(move child)
+    if worker_reply(mut child)? != "pulse-ready" {
+        fail std.sys.io(.Invalid, "expected an app running VmService.serve")
+    }
+    move child
+}
+
+fn replace_worker(mut child: std.sys.PipeChild, entry: Option<str>) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    child.write_all(std.bytes.of_str("@snapshot\n"))?
+    let state = worker_reply(mut child)?
+    let next = start_worker(entry, state)?
+    let old = std.mem.replace(mut child, move next)
+    std.sys.PipeChild.abort(move old)
+}
+
+fn dispatch(mut child: std.sys.PipeChild, entry: Option<str>, line: str) -> str needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let req = try { pulse_vm_service.decode_rpc_request(line)? } catch {
+        pulse_driver.DriverError.Message { .. } | pulse_driver.DriverError.NotFound { .. } | pulse_driver.DriverError.Timeout { .. } | pulse_driver.DriverError.InvalidState { .. } => return pulse_vm_service.encode_rpc_error("", -32700, "parse error"),
+    }
+    if req.method == "reloadSources" {
+        if req.params.lookup("isolateId") != .Some("isolates/1") {
+            return pulse_vm_service.encode_rpc_error(req.id, -32602, "unknown isolate")
+        }
+        if req.params.lookup("entry") is .Some(name) && entry != .Some(name) {
+            return pulse_vm_service.encode_rpc_error(req.id, -32602, "entry mismatch")
+        }
+        try { replace_worker(mut child, entry)? } catch {
+            e => return pulse_vm_service.encode_rpc_error(req.id, 100, "reload failed: ${e}"),
+        }
+        return pulse_vm_service.encode_rpc_result(req.id, r#"{"type":"ReloadReport","success":true}"#)
+    }
+    if req.method == "pulse.exit" {
+        return pulse_vm_service.encode_rpc_result(req.id, r#"{"type":"Exit"}"#)
+    }
+    child.write_all(std.bytes.of_str(line))?
+    worker_reply(mut child)?
+}
+
+fn serve_client(mut child: std.sys.PipeChild, entry: Option<str>, fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let line = receive(fd)?
+    let reply = dispatch(mut child, entry, line)?
+    std.sys.Net.send(fd, std.bytes.of_str("$reply\n"))?
+    reply.contains(r#""result":{"type":"Exit"}"#)
+}
+
+fn listen(listener: std.os.Fd, mut child: std.sys.PipeChild, entry: Option<str>) needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    write_line("Pulse VM service listening on unix://build/pulse.sock")?
+    loop {
+        let fd = std.sys.Unix.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        let stop = try { serve_client(mut child, entry, fd)? } catch {
+            e => { std.sys.Stdio.eprintln("pulse: ${e}"); false },
+        }
+        if stop { return }
+    }
+}
+
+pub fn run_hot(entry: Option<str>) -> u8 needs { std.sys.Unix, std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("build")?
+    let listener = std.sys.Unix.listen_with_mode(SOCKET, 8, 384)?
+    defer std.sys.Net.close_quiet(move listener)
+    let code = try {
+        let child = start_worker(entry, "{\"states\":{},\"editor\":\"\"}")?
+        let result = try { listen(listener, mut child, entry)?; 0 } catch {
+            e => { std.sys.Stdio.eprintln("pulse: ${e}"); 1 },
+        }
+        std.sys.PipeChild.abort(move child)
+        result
+    } catch {
+        e => { std.sys.Stdio.eprintln("pulse: ${e}"); 1 },
+    }
+    std.sys.Fs.remove(SOCKET)?
+    code
 }

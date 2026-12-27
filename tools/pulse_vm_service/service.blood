@@ -8,14 +8,12 @@ namespace pulse_vm_service
 pub struct VmService {
     pub session: pulse_driver.DriverSession
     reassembles: u64
-    reload_generation: u64
 }
 
 pub fn VmService.new() -> VmService {
     VmService {
         session: pulse_driver.DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0),
         reassembles: 0,
-        reload_generation: 0,
     }
 }
 
@@ -35,14 +33,6 @@ fn isolate_json() -> str {
     "{\"type\":\"Isolate\",\"id\":\"isolates/1\",\"name\":\"PulseIsolate\"}"
 }
 
-fn reload_report_json(success: bool) -> str {
-    if success {
-        "{\"type\":\"ReloadReport\",\"success\":true}"
-    } else {
-        "{\"type\":\"ReloadReport\",\"success\":false}"
-    }
-}
-
 pub fn VmService.call_extension(mut vm: VmService, name: str, params: Map<str, str>) -> RpcResult {
     match name {
         "ext.flutter.inspector.isWidgetTreeReady" => {
@@ -56,7 +46,11 @@ pub fn VmService.call_extension(mut vm: VmService, name: str, params: Map<str, s
         },
         "ext.flutter.driver" => {
             let resp = vm.session.handle_params(params)
-            RpcResult { is_error: resp.is_error, body: resp.response_json }
+            let payload = if resp.is_error { std.json.encode(resp.response_json) } else { resp.response_json }
+            let body = if resp.is_error { r#"{"isError":true,"response":"# } else { r#"{"isError":false,"response":"# }
+            body.push(payload)
+            body.push("}")
+            RpcResult { is_error: false, body }
         },
         "ext.flutter.reassemble" => {
             let done = try { vm.session.reassemble()? } catch {
@@ -85,13 +79,15 @@ pub fn VmService.handle_rpc(mut vm: VmService, text: str) -> RpcResult {
             return RpcResult { is_error: true, body: encode_rpc_error("", -32700, "parse error") }
         },
     }
+    if req.params.lookup("isolateId") is .Some(id) && id != "isolates/1" {
+        return RpcResult { is_error: true, body: encode_rpc_error(req.id, -32602, "unknown isolate") }
+    }
     match req.method {
         "getVersion" => RpcResult { is_error: false, body: encode_rpc_result(req.id, version_json()) },
         "getVM" => RpcResult { is_error: false, body: encode_rpc_result(req.id, vm_json()) },
         "getIsolate" => RpcResult { is_error: false, body: encode_rpc_result(req.id, isolate_json()) },
         "reloadSources" => {
-            vm.reload_generation = vm.reload_generation + 1
-            RpcResult { is_error: false, body: encode_rpc_result(req.id, reload_report_json(true)) }
+            RpcResult { is_error: true, body: encode_rpc_error(req.id, 100, "reload requires resident launcher") }
         },
         "ext.flutter.driver" => {
             let r = vm.call_extension("ext.flutter.driver", req.params)

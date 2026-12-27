@@ -132,8 +132,8 @@ test "ext.flutter.reassemble keeps state and reports success" {
 test "reloadSources then reassemble is the hot-reload sequence" {
     let vm = live_service()?
     let reload = vm.handle_rpc(encode_rpc_request("4", "reloadSources", decode_params_iso()))
-    assert !reload.is_error
-    assert reload.body.contains("ReloadReport") || reload.body.contains("success")
+    assert reload.is_error
+    assert reload.body.contains("resident launcher")
     let seq = hot_reload_rpc_sequence("isolates/1")
     assert seq.len() == 2
     assert seq[0].contains("reloadSources")
@@ -142,4 +142,20 @@ test "reloadSources then reassemble is the hot-reload sequence" {
 
 test "vm_service_scaffold_ready remains true" {
     assert vm_service_scaffold_ready()
+}
+
+test "driver RPC preserves successful and failed extension envelopes" {
+    let vm = VmService.new()
+    let p = Map.new<str, str>()
+    p.insert("command", "get_health")
+    let ok = vm.handle_rpc(encode_rpc_request("a", "ext.flutter.driver", p))
+    assert ok.body.contains(r#""result":{"isError":false,"response":{"status":"ok"}"#)
+    let bad = vm.handle_rpc(encode_rpc_request("b", "ext.flutter.driver", Map.new<str, str>()))
+    assert !bad.is_error
+    assert bad.body.contains(r#""isError":true,"response":""#)
+}
+
+test "reload rejects missing isolate" {
+    let vm = live_service()?
+    assert vm.handle_rpc(hot_reload_rpc_sequence("absent")[0]).is_error
 }

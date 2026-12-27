@@ -535,13 +535,13 @@ test "help_text lists reload attach inspect" {
     assert help_text_for("build").contains("macos")
 }
 
-test "hot_reload_argv emits a dylib like the Pulse architecture note" {
-    assert hot_reload_argv(.None) == ["blood", "build", "--dev", "--emit", "dylib"]
-    assert hot_reload_argv(.Some("app.main")) == ["blood", "build", "--dev", "--emit", "dylib", "app.main"]
+test "hot_reload_argv stages a worker without overwriting the running image" {
+    assert hot_reload_argv(.None) == ["blood", "build", "-o", "build/pulse-next", "--dev"]
+    assert hot_reload_argv(.Some("app.main")) == ["blood", "build", "-o", "build/pulse-next", "app.main", "--dev"]
 }
 
 test "package_argv and artifact layout for macos apk web" {
-    assert package_build_argv("macos", true, .None, .Some("app.main")) == ["blood", "build", "--release", "app.main"]
+    assert package_build_argv("macos", true, .None, .Some("app.main")) == ["blood", "build", "--release", "-o", "build/macos/app", "app.main"]
     assert artifact_dir("macos", .None) == "build/macos"
     assert artifact_dir("apk", .Some("dist")) == "dist"
     assert artifact_binary_name("macos") == "app"
@@ -554,4 +554,67 @@ test "hot_reload_messages are reloadSources then ext.flutter.reassemble" {
     assert seq.len() == 2
     assert seq[0].contains("reloadSources")
     assert seq[1].contains("ext.flutter.reassemble")
+}
+
+fn workspace_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("workspace.blood")? {
+        return "."
+    }
+    if std.sys.Fs.exists("../../workspace.blood")? {
+        return "../.."
+    }
+    fail std.sys.io(.Invalid, "workspace.blood")
+}
+
+test "packaging writes real artifacts and resident reload replaces live code" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pulse_cli_pkg")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let entry = "pulse_cli.main"
+        let target = host_target_name(std.os.target())
+        let code = run_package(target, false, .Some(dir.clone()), .Some(entry.clone()))?
+        assert code == 0
+        let binary = std.path.join(dir, artifact_binary_name(target))
+        let info = std.sys.Fs.stat(binary)?
+        assert info.kind is .File
+        assert info.len > 0
+        let manifest = std.sys.Fs.read_text(std.path.join(dir, "pulse_package.json"))?
+        assert manifest.contains("\"binary\":")
+        let help = std.sys.command(binary)
+        std.sys.arg(mut help, "--help")
+        let out = std.sys.Process.run_status(help)?
+        assert exit_zero(out.status)
+        assert out.stdout.contains("Usage: pulse")
+
+        let apk = std.path.join(dir, "apk")
+        std.sys.Fs.make_dir_all(apk)?
+        assert run_package("apk", false, .Some(apk.clone()), .Some(entry.clone()))? != 0
+        assert !std.sys.Fs.exists(std.path.join(apk, "pulse_package.json"))?
+        assert !std.sys.Fs.exists(std.path.join(apk, "app.apk"))?
+
+        let web = std.path.join(dir, "web")
+        std.sys.Fs.make_dir_all(web)?
+        let web_code = run_package("web", false, .Some(web.clone()), .Some(entry.clone()))?
+        if web_code == 0 {
+            let wasm = std.sys.Fs.stat(std.path.join(web, "app.wasm"))?
+            assert wasm.kind is .File
+            assert wasm.len > 0
+            assert std.sys.Fs.exists(std.path.join(web, "pulse_package.json"))?
+        } else {
+            assert !std.sys.Fs.exists(std.path.join(web, "pulse_package.json"))?
+        }
+
+        let root = workspace_root()?
+        let cli = std.path.join(dir, "pulse")
+        assert run_command(build_argv(false, .Some(cli.clone()), .Some(entry)))? == 0
+        let script = std.path.join(root, "tools/pulse_cli/resident_test.sh")
+        let cmd = std.sys.command("sh")
+        std.sys.arg(mut cmd, script)
+        std.sys.arg(mut cmd, cli)
+        std.sys.in_dir(mut cmd, root)
+        cmd.stdout = std.sys.Stream.Inherit
+        cmd.stderr = std.sys.Stream.Inherit
+        assert exit_zero(std.sys.Process.run_status(cmd)?.status)
+    }
 }

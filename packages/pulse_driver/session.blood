@@ -13,6 +13,7 @@ namespace pulse_driver
 @derive(Eq, Show)
 pub struct FoundNode {
     pub widget: pulse_widgets.WidgetNode
+    pub hittable: bool
     pub rect: pulse_geometry.Rect
     pub parent: Option<u64>
     pub children: Vec<u64>
@@ -36,6 +37,7 @@ pub struct DriverSession {
     tree: Option<pulse_widgets.WidgetNode>
     builder: Option<fn(move pulse_engine.AppContext) -> pulse_widgets.WidgetNode>
     nodes: Vec<FoundNode>
+    editor: Option<fn(move str) -> pulse_widgets.WidgetNode>
     entered_text: str
     text_emulation: bool
     frames_pumped: u64
@@ -50,6 +52,7 @@ pub fn DriverSession.new(viewport: pulse_geometry.Size, dpr: f64) -> DriverSessi
         tree: .None,
         builder: .None,
         nodes: Vec.new<FoundNode>(),
+        editor: .None,
         entered_text: "",
         text_emulation: true,
         frames_pumped: 0,
@@ -209,6 +212,7 @@ fn project(mut index: Index, s: DriverSession, widget: pulse_widgets.WidgetNode,
     let slot = index.nodes.len()
     let node = FoundNode {
         widget: widget.clone(),
+        hittable: false,
         rect: pulse_geometry.RECT_ZERO,
         parent,
         children: Vec.new<u64>(),
@@ -260,6 +264,10 @@ fn semantics_of(widget: pulse_widgets.WidgetNode) -> Option<str> {
 }
 
 fn DriverSession.reindex(mut s: DriverSession) fails { DriverError, pulse_foundation.FoundationError } {
+    s.index_layout(false)?
+}
+
+fn DriverSession.index_layout(mut s: DriverSession, hit_test: bool) fails { DriverError, pulse_foundation.FoundationError } {
     let .Some(tree) = s.tree.clone() else {
         s.nodes = Vec.new<FoundNode>()
         return
@@ -279,6 +287,14 @@ fn DriverSession.reindex(mut s: DriverSession) fails { DriverError, pulse_founda
     index.pipeline.flush_layout(pulse_display_list.FixedMetricTextMeasurer.flutter_test())
     for i in 0..index.nodes.len() {
         index.nodes[i].rect = index.pipeline.global_rect(index.boxes[i])
+        if hit_test {
+            let hit = index.pipeline.hit_test(index.nodes[i].rect.center())
+            for entry in hit.path() {
+                if entry.target == index.boxes[i] {
+                    index.nodes[i].hittable = true
+                }
+            }
+        }
     }
     s.nodes = move index.nodes
 }
@@ -443,12 +459,18 @@ pub fn DriverSession.check_health(mut s: DriverSession) -> HealthStatus {
 }
 
 pub fn DriverSession.wait_for(mut s: DriverSession, finder: Finder, max_frames: u64) fails { DriverError, pulse_foundation.FoundationError } {
+    s.wait_for_match(finder, max_frames, false)?
+}
+
+fn DriverSession.wait_for_match(mut s: DriverSession, finder: Finder, max_frames: u64, tappable: bool) fails { DriverError, pulse_foundation.FoundationError } {
     require_root(s)?
     let n: u64 = 0
     while n <= max_frames {
-        s.reindex()?
-        if !s.find_all(finder)?.is_empty() {
-            return
+        s.index_layout(tappable)?
+        for i in s.find_all(finder)? {
+            if !tappable || s.nodes[i].hittable {
+                return
+            }
         }
         if n == max_frames {
             break
@@ -506,20 +528,206 @@ pub fn DriverSession.get_offset(mut s: DriverSession, finder: Finder, kind: Offs
 
 pub fn DriverSession.tap(mut s: DriverSession, finder: Finder) fails { DriverError, pulse_foundation.FoundationError } {
     require_root(s)?
-    s.reindex()?
+    s.index_layout(true)?
     let node = s.require_one_named(finder)?
+    if !node.hittable {
+        fail DriverError.NotFound { message: "widget is not hit-testable" }
+    }
     let center = node.rect.center()
     let _down = s.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, center))
     let _up = s.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, center))
     let _frame = s.pump()?
 }
 
-pub fn DriverSession.enter_text(mut s: DriverSession, text: str) fails { DriverError } {
+/// Register the focused input's root rebuild callback until focus is cleared.
+pub fn DriverSession.focus_editor(mut s: DriverSession, edit: fn(move str) -> pulse_widgets.WidgetNode) {
+    s.editor = .Some(edit)
+}
+
+pub fn DriverSession.clear_focus(mut s: DriverSession) {
+    s.editor = .None
+}
+
+pub fn DriverSession.editor_text(s: DriverSession) -> str {
+    s.entered_text.clone()
+}
+
+pub fn DriverSession.enter_text(mut s: DriverSession, text: str) fails { DriverError, pulse_foundation.FoundationError } {
     require_root(s)?
     if !s.text_emulation {
         fail DriverError.InvalidState { message: "text entry emulation is disabled" }
     }
+    match s.editor {
+        .Some(edit) => s.mount_widget(edit(text.clone()))?,
+        .None => {
+            let .Some(tree) = s.tree.clone() else {
+                fail DriverError.InvalidState { message: "no focused input" }
+            }
+            let delivered = false
+            let next = rewrite_text_field(tree, text, mut delivered)
+            if !delivered {
+                fail DriverError.InvalidState { message: "no focused input" }
+            }
+            s.mount_widget(next)?
+        },
+    }
     s.entered_text = text.clone()
+    let _ = s.pump()?
+}
+
+fn widget_contains_text(widget: pulse_widgets.WidgetNode) -> bool {
+    if widget.kind is .Text { .. } {
+        return true
+    }
+    for child in pulse_widgets.widget_children(widget) {
+        if widget_contains_text(child) {
+            return true
+        }
+    }
+    false
+}
+
+fn rewrite_opt_text(child: Option<pulse_widgets.WidgetNode>, text: str) -> Option<pulse_widgets.WidgetNode> {
+    match child {
+        .Some(w) => .Some(rewrite_texts(w.clone(), text)),
+        .None => .None,
+    }
+}
+
+fn rewrite_texts(move widget: pulse_widgets.WidgetNode, text: str) -> pulse_widgets.WidgetNode {
+    let key = widget.key.clone()
+    match widget.kind {
+        .Text { style, text_align, .. } => pulse_widgets.WidgetNode {
+            key,
+            kind: pulse_widgets.WidgetKind.Text { data: text.clone(), style, text_align },
+        },
+        .Center { child } => pulse_widgets.WidgetNode { key, kind: .Center { child: rewrite_opt_text(child, text) } },
+        .Align { alignment, child } => pulse_widgets.WidgetNode { key, kind: .Align { alignment, child: rewrite_opt_text(child, text) } },
+        .Padding { padding, child } => pulse_widgets.WidgetNode { key, kind: .Padding { padding, child: rewrite_opt_text(child, text) } },
+        .SizedBox { width, height, child } => pulse_widgets.WidgetNode { key, kind: .SizedBox { width, height, child: rewrite_opt_text(child, text) } },
+        .ConstrainedBox { constraints, child } => pulse_widgets.WidgetNode { key, kind: .ConstrainedBox { constraints, child: rewrite_opt_text(child, text) } },
+        .DecoratedBox { decoration, child } => pulse_widgets.WidgetNode { key, kind: .DecoratedBox { decoration, child: rewrite_opt_text(child, text) } },
+        .Container { padding, width, height, decoration, alignment, child } => pulse_widgets.WidgetNode {
+            key,
+            kind: .Container { padding, width, height, decoration, alignment, child: rewrite_opt_text(child, text) },
+        },
+        .GestureDetector { action_id, behavior, child } => pulse_widgets.WidgetNode {
+            key,
+            kind: .GestureDetector { action_id, behavior, child: rewrite_opt_text(child, text) },
+        },
+        .Semantics { label, hint, is_button, is_enabled, is_header, merge_descendants, explicit_child_nodes, container, child, .. } => pulse_widgets.WidgetNode {
+            key,
+            kind: .Semantics {
+                label,
+                value: text.clone(),
+                hint,
+                is_button,
+                is_enabled,
+                is_header,
+                merge_descendants,
+                explicit_child_nodes,
+                container,
+                child: rewrite_opt_text(child, text),
+            },
+        },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => {
+            let next = Vec.new<pulse_widgets.WidgetNode>()
+            for child in children {
+                next.push(rewrite_texts(child.clone(), text))
+            }
+            pulse_widgets.WidgetNode { key, kind: .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children: next } }
+        },
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => {
+            let next = Vec.new<pulse_widgets.WidgetNode>()
+            for child in children {
+                next.push(rewrite_texts(child.clone(), text))
+            }
+            pulse_widgets.WidgetNode { key, kind: .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children: next } }
+        },
+        other => pulse_widgets.WidgetNode { key, kind: other },
+    }
+}
+
+fn rewrite_opt_field(child: Option<pulse_widgets.WidgetNode>, text: str, mut delivered: bool) -> Option<pulse_widgets.WidgetNode> {
+    match child {
+        .Some(w) => .Some(rewrite_text_field(w.clone(), text, mut delivered)),
+        .None => .None,
+    }
+}
+
+fn rewrite_text_field(move widget: pulse_widgets.WidgetNode, text: str, mut delivered: bool) -> pulse_widgets.WidgetNode {
+    if delivered {
+        return widget
+    }
+    let key = widget.key.clone()
+    match widget.kind {
+        .Semantics { label, value, hint, is_button, is_enabled, is_header, merge_descendants, explicit_child_nodes, container, child } => {
+            if !is_button {
+                if child is .Some(inner) && widget_contains_text(inner) {
+                    delivered = true
+                    return pulse_widgets.WidgetNode {
+                        key,
+                        kind: .Semantics {
+                            label,
+                            value: text.clone(),
+                            hint,
+                            is_button,
+                            is_enabled,
+                            is_header,
+                            merge_descendants,
+                            explicit_child_nodes,
+                            container,
+                            child: .Some(rewrite_texts(inner.clone(), text)),
+                        },
+                    }
+                }
+            }
+            pulse_widgets.WidgetNode {
+                key,
+                kind: .Semantics {
+                    label,
+                    value,
+                    hint,
+                    is_button,
+                    is_enabled,
+                    is_header,
+                    merge_descendants,
+                    explicit_child_nodes,
+                    container,
+                    child: rewrite_opt_field(child, text, mut delivered),
+                },
+            }
+        },
+        .Center { child } => pulse_widgets.WidgetNode { key, kind: .Center { child: rewrite_opt_field(child, text, mut delivered) } },
+        .Align { alignment, child } => pulse_widgets.WidgetNode { key, kind: .Align { alignment, child: rewrite_opt_field(child, text, mut delivered) } },
+        .Padding { padding, child } => pulse_widgets.WidgetNode { key, kind: .Padding { padding, child: rewrite_opt_field(child, text, mut delivered) } },
+        .SizedBox { width, height, child } => pulse_widgets.WidgetNode { key, kind: .SizedBox { width, height, child: rewrite_opt_field(child, text, mut delivered) } },
+        .ConstrainedBox { constraints, child } => pulse_widgets.WidgetNode { key, kind: .ConstrainedBox { constraints, child: rewrite_opt_field(child, text, mut delivered) } },
+        .DecoratedBox { decoration, child } => pulse_widgets.WidgetNode { key, kind: .DecoratedBox { decoration, child: rewrite_opt_field(child, text, mut delivered) } },
+        .Container { padding, width, height, decoration, alignment, child } => pulse_widgets.WidgetNode {
+            key,
+            kind: .Container { padding, width, height, decoration, alignment, child: rewrite_opt_field(child, text, mut delivered) },
+        },
+        .GestureDetector { action_id, behavior, child } => pulse_widgets.WidgetNode {
+            key,
+            kind: .GestureDetector { action_id, behavior, child: rewrite_opt_field(child, text, mut delivered) },
+        },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => {
+            let next = Vec.new<pulse_widgets.WidgetNode>()
+            for child in children {
+                next.push(rewrite_text_field(child.clone(), text, mut delivered))
+            }
+            pulse_widgets.WidgetNode { key, kind: .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children: next } }
+        },
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children } => {
+            let next = Vec.new<pulse_widgets.WidgetNode>()
+            for child in children {
+                next.push(rewrite_text_field(child.clone(), text, mut delivered))
+            }
+            pulse_widgets.WidgetNode { key, kind: .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children: next } }
+        },
+        other => pulse_widgets.WidgetNode { key, kind: other },
+    }
 }
 
 fn render_tree_dump(s: DriverSession) -> str {
@@ -567,7 +775,7 @@ pub fn DriverSession.execute(mut s: DriverSession, command: Command) -> str fail
             "{}"
         },
         .WaitForTappable { finder, timeout_ms } => {
-            s.wait_for(finder, frames_for(timeout_ms))?
+            s.wait_for_match(finder, frames_for(timeout_ms), true)?
             "{}"
         },
         .GetText { finder, .. } => get_text_result_json(s.get_text(finder)?),
@@ -633,8 +841,15 @@ fn DriverSession.scroll(mut s: DriverSession, finder: Finder, dx: f64, dy: f64, 
     s.reindex()?
     let node = s.require_one_named(finder)?
     let start = node.rect.center()
-    let steps = if frequency <= 0 { 1 } else { frequency.to_u64() }
-    let _ = duration_us
+    if frequency <= 0 || duration_us <= 0 || duration_us > 9223372036854775807 / frequency {
+        fail DriverError.Message { message: "invalid scroll interval" }
+    }
+    let moves = duration_us * frequency / 1000000
+    if moves == 0 || moves > 100000 {
+        fail DriverError.Message { message: "scroll move count outside 1..100000" }
+    }
+    let steps = moves.to_u64()
+    let pause = pulse_foundation.Duration.from_microseconds(duration_us / moves)
     s.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, start))
     let last = start
     for i in 0..steps {
@@ -643,6 +858,8 @@ fn DriverSession.scroll(mut s: DriverSession, finder: Finder, dx: f64, dy: f64, 
         let delta = pos.sub(last)
         s.engine.dispatch_pointer(pulse_gestures.PointerEvent.move_ev(1, pos, delta))
         last = pos
+        s.engine.pump_frame(pause)?
+        s.frames_pumped = s.frames_pumped + 1
     }
     s.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, last))
     let _frame = s.pump()?

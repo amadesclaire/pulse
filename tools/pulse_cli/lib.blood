@@ -253,7 +253,7 @@ Commands:
   test       Run the test suite (forwards to `blood test`)
   build      Compile a binary (forwards to `blood build`)
   run        Build and run an app (hot reload enabled by default)
-  reload     Hot reload a running Pulse app (rebuild dylib + reassemble)
+  reload     Hot reload a running Pulse app (replace worker + reassemble)
   attach     Attach to a running app's VM service
   inspect    Send a VM service / inspector JSON-RPC request
   version    Print the Pulse version and Blood toolchain
@@ -274,10 +274,10 @@ pub fn help_text_for(topic: str) -> str {
         "create" => "Usage: pulse create <dir> [--name <pkg>] [--overwrite]\n\nScaffolds a buildable Pulse Blood app: package.blood, lib.blood, and app_tests.blood. Refuses to overwrite existing files unless --overwrite is given.\n",
         "analyze" => "Usage: pulse analyze\n\nRuns `blood check` then `blood lint`.\n",
         "test" => "Usage: pulse test [args...]\n\nRuns `blood test`, forwarding all arguments (filters, tags, seeds, ...).\n",
-        "build" => "Usage: pulse build [--release] [-o <out>] [macos|linux|windows|web|apk|bundle|ios] [entry]\n\nRuns `blood build`, forwarding mode and output. A packaging target writes build/<target>/.\n",
-        "run" => "Usage: pulse run [--hot|--no-hot] [entry]\n\nRuns the app. --hot (default) rebuilds a Blood dylib for hot reload.\n",
-        "reload" => "Usage: pulse reload [entry]\n\nPerforms a hot reload: rebuild `--emit dylib`, then reloadSources + ext.flutter.reassemble.\n",
-        "attach" => "Usage: pulse attach\n\nPrints the VM service URI used by the inspector and DevTools.\n",
+        "build" => "Usage: pulse build [--release] [-o <out>] [macos|linux|windows|web|apk|bundle|ios] [entry]\n\nHost desktop targets emit native executables. Web emits WASI when supported. With a target, -o names the output directory (default build/<target>). Mobile and cross-desktop packaging are unavailable.\n",
+        "run" => "Usage: pulse run [--hot|--no-hot] [entry]\n\nRuns the app. --hot (default) requires a VmService.serve app. Use --no-hot for ordinary programs.\n",
+        "reload" => "Usage: pulse reload [entry]\n\nPerforms a hot reload: reloadSources rebuilds the worker, then ext.flutter.reassemble runs.\n",
+        "attach" => "Usage: pulse attach\n\nQueries the running service at build/pulse.sock with getVM.\n",
         "inspect" => "Usage: pulse inspect [--rpc <json-rpc>]\n\nSends a VM service JSON-RPC request (getVM, inspector, driver).\n",
         "version" => "Usage: pulse version\n\nPrints the Pulse version and Blood toolchain info.\n",
         "help" => "Usage: pulse help [command]\n\nPrints this help or command-specific help.\n",
@@ -344,7 +344,7 @@ fn write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
 
 /// Dispatches a parsed command, returning the process exit code. Effectful:
 /// touches the file system (create), runs child processes, and writes output.
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Net, std.sys.Unix, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     match parse_args(args) {
         .Version => {
             write_line(format_version(cli_version(), blood_toolchain_info()))?
@@ -387,19 +387,10 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.St
             }
         }
         .Run { entry, hot } => {
-            if hot {
-                let built = run_command(hot_reload_argv(entry))?
-                if built != 0 {
-                    return built
-                }
-            }
-            run_app(entry)?
+            if hot { run_hot(entry)? } else { run_app(entry)? }
         }
         .Reload { entry } => run_reload(entry)?,
-        .Attach => {
-            write_line(attach_text())?
-            0
-        }
+        .Attach => run_inspect(.Some(pulse_vm_service.encode_rpc_request("attach", "getVM", Map.new<str, str>())))?,
         .Inspect { rpc } => run_inspect(rpc)?,
         .Error { message } => {
             std.sys.Stdio.eprintln("pulse: ${message}")

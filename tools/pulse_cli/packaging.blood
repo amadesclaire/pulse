@@ -16,12 +16,15 @@ pub fn unknown_target_message(name: str) -> str {
     m
 }
 
-/// Host compile used by every packaging target. Pulse currently emits a Blood
-/// binary; platform packaging wraps that artifact.
+/// Native executable or WASI module, with an explicit artifact path.
 pub fn package_build_argv(target: str, release: bool, out: Option<str>, entry: Option<str>) -> Vec<str> {
-    let _ = target
-    let _ = out
-    build_argv(release, .None, entry)
+    let path = std.path.join(artifact_dir(target, out), artifact_binary_name(target))
+    let args = build_argv(release, .Some(path), entry)
+    if target == "web" {
+        args.push("--target")
+        args.push("wasm32-wasip1")
+    }
+    args
 }
 
 pub fn artifact_dir(target: str, out: Option<str>) -> str {
@@ -58,12 +61,22 @@ pub fn package_summary(target: str, dir: str) -> str {
 
 /// Compile, then write a packaging manifest next to the artifact directory.
 pub fn run_package(target: str, release: bool, out: Option<str>, entry: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if target != "web" && target != host_target_name(std.os.target()) {
+        std.sys.Stdio.eprintln("pulse: no packager for ${target} on this host")
+        return 2
+    }
+    let dir = artifact_dir(target, out)
+    std.sys.Fs.make_dir_all(dir)?
     let code = run_command(package_build_argv(target, release, out, entry))?
     if code != 0 {
         return code
     }
-    let dir = artifact_dir(target, out)
-    std.sys.Fs.make_dir_all(dir)?
+    let binary = std.path.join(dir, artifact_binary_name(target))
+    let info = std.sys.Fs.stat(binary)?
+    if info.kind != .File || info.len == 0 {
+        std.sys.Stdio.eprintln("pulse: missing or empty build output")
+        return 1
+    }
     let manifest = std.path.join(dir, "pulse_package.json")
     let body = "{\"target\":\""
     body.push(target)

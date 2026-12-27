@@ -1,0 +1,58 @@
+namespace pulse_vm_service
+
+@derive(Eq, Show, std.Json)
+pub struct ResidentSnapshot {
+    pub states: Map<str, i64>
+    pub editor: str
+}
+
+/// Read the previous worker's StatefulHost values before registering specs.
+pub fn restored_snapshot() -> ResidentSnapshot needs { std.sys.Env } fails { std.sys.IoError } {
+    let raw = std.sys.Env.arg(0) ?? "{\"states\":{},\"editor\":\"\"}"
+    try { std.json.decode<ResidentSnapshot>(raw)? } catch {
+        std.json.Bad { .. } => {
+            let states = try { std.json.decode<Map<str, i64>>(raw)? } catch {
+                _ => fail std.sys.io(.Invalid, "state snapshot"),
+            }
+            ResidentSnapshot { states, editor: "" }
+        },
+    }
+}
+
+pub fn restored_states() -> Map<str, i64> needs { std.sys.Env } fails { std.sys.IoError } {
+    restored_snapshot()?.states
+}
+
+fn snapshot(vm: VmService) -> str {
+    let values = Map.new<str, i64>()
+    for node in vm.session.indexed_nodes() {
+        if node.widget.kind is .StatefulHost { state_id, .. } {
+            if vm.session.engine_state(state_id) is .Some(value) {
+                values.insert("$state_id", value)
+            }
+        }
+    }
+    std.json.encode(ResidentSnapshot { states: values, editor: vm.session.editor_text() })
+}
+
+/// Private, lockstep stdin/stdout protocol. Only the launcher requests snapshots.
+pub fn VmService.serve(mut vm: VmService) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !vm.session.is_attached() {
+        fail std.sys.io(.Invalid, "no mounted application")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str("pulse-ready\n"))?
+    loop {
+        let bytes = std.bytes.Bytes.new()
+        while bytes.len() < 1048576 {
+            if std.sys.Stdio.read_in(mut bytes)? == 0 {
+                return
+            }
+            if bytes.view_of()[bytes.len() - 1] == 10 {
+                break
+            }
+        }
+        let line = try { bytes.to_str()? } catch { _ => fail std.sys.io(.Invalid, "request") }
+        let body = if line == "@snapshot\n" { snapshot(vm) } else { vm.handle_rpc(line).body }
+        std.sys.Stdio.write_out(std.bytes.of_str("$body\n"))?
+    }
+}
