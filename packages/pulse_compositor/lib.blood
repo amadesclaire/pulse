@@ -1,11 +1,239 @@
 namespace pulse_compositor
 
-/// Placeholder marker replaced by T-014 (Layer tree, SceneBuilder, Scene, Compositor raster-cache & flattening).
-pub fn package_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    pulse_display_list.package_ready()
+// SceneBuilder and flow/layers, Flutter Authors (BSD-3-Clause).
+// Reference revision and mapping in docs/evidence/T-014.md.
+@derive(Copy, Eq, Show)
+pub enum Clip { None, HardEdge, AntiAlias, AntiAliasWithSaveLayer }
+
+@derive(Eq, Show)
+pub enum LayerKind {
+    Root,
+    Offset { dx: f64, dy: f64 },
+    ClipRect { clip_rect: pulse_geometry.Rect, clip_behavior: Clip },
+    ClipRRect { clip_rrect: pulse_geometry.RRect, clip_behavior: Clip },
+    Opacity { alpha: u8, offset: pulse_geometry.Offset },
+    Picture { offset: pulse_geometry.Offset, display_list: pulse_display_list.DisplayList },
 }
 
-test "pulse_compositor baseline smoke" {
-    assert package_ready()
+/// Nodes occupy contiguous preorder ranges [id.raw - 1, end).
+pub struct LayerNode {
+    pub kind: LayerKind
+    pub parent: pulse_foundation.NodeId
+    end: u64
+    bounds: pulse_geometry.Rect
+    opacity: f64
+}
+
+pub struct Scene {
+    priv nodes: Vec<LayerNode>
+}
+
+pub struct SceneBuilder {
+    priv nodes: Vec<LayerNode>
+    priv current: pulse_foundation.NodeId
+}
+
+priv fn node(move kind: LayerKind, parent: pulse_foundation.NodeId, end: u64) -> LayerNode {
+    LayerNode { kind: move kind, parent, end, bounds: pulse_geometry.RECT_ZERO, opacity: 1.0 }
+}
+
+pub fn SceneBuilder.new() -> SceneBuilder {
+    let nodes = Vec.new<LayerNode>()
+    nodes.push(node(.Root, pulse_foundation.NODE_ID_NONE, 1))
+    SceneBuilder { nodes: move nodes, current: pulse_foundation.NodeId.new(1) }
+}
+
+priv fn SceneBuilder.append(mut b: SceneBuilder, move kind: LayerKind, container: bool) -> pulse_foundation.NodeId {
+    let id = pulse_foundation.NodeId.new(b.nodes.len() + 1)
+    b.nodes.push(node(move kind, b.current, id.raw))
+    if container { b.current = id }
+    id
+}
+
+pub fn SceneBuilder.push_offset(mut b: SceneBuilder, dx: f64, dy: f64) -> pulse_foundation.NodeId {
+    b.append(.Offset { dx, dy }, true)
+}
+
+pub fn SceneBuilder.push_clip_rect(mut b: SceneBuilder, clip_rect: pulse_geometry.Rect, clip_behavior: Clip) -> pulse_foundation.NodeId {
+    b.append(.ClipRect { clip_rect, clip_behavior }, true)
+}
+
+pub fn SceneBuilder.push_clip_rrect(mut b: SceneBuilder, clip_rrect: pulse_geometry.RRect, clip_behavior: Clip) -> pulse_foundation.NodeId {
+    b.append(.ClipRRect { clip_rrect, clip_behavior }, true)
+}
+
+pub fn SceneBuilder.push_opacity(mut b: SceneBuilder, alpha: u8, offset: pulse_geometry.Offset) -> pulse_foundation.NodeId {
+    b.append(.Opacity { alpha, offset }, true)
+}
+
+pub fn SceneBuilder.add_picture(mut b: SceneBuilder, offset: pulse_geometry.Offset, move display_list: pulse_display_list.DisplayList) -> pulse_foundation.NodeId {
+    b.append(.Picture { offset, display_list: move display_list }, false)
+}
+
+priv fn SceneBuilder.close(mut b: SceneBuilder) {
+    let i = b.current.raw - 1
+    let end = b.nodes.len()
+    b.nodes[i].end = end
+    b.current = b.nodes[i].parent
+}
+
+pub fn SceneBuilder.pop(mut b: SceneBuilder) fails { pulse_foundation.FoundationError } {
+    if b.current.raw == 1 { fail pulse_foundation.FoundationError.InvalidState }
+    b.close()
+}
+
+pub fn Scene.layer_count(s: Scene) -> u64 { s.nodes.len() }
+pub fn Scene.root_id(s: Scene) -> pulse_foundation.NodeId { pulse_foundation.NodeId.new(1) }
+pub fn Scene.compute_paint_bounds(s: Scene) -> pulse_geometry.Rect { s.nodes[0].bounds }
+
+priv fn union(a: pulse_geometry.Rect, b: pulse_geometry.Rect) -> pulse_geometry.Rect {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    a.expand_to_include(b)
+}
+
+@derive(Copy)
+priv struct State {
+    origin: pulse_geometry.Offset
+    clip: pulse_geometry.Rect
+    opacity: f64
+}
+
+priv fn preroll(mut n: LayerNode, mut state: State) {
+    match n.kind {
+        .Root => {},
+        .Offset { dx, dy } => { state.origin = state.origin.translate(dx, dy) },
+        .Opacity { alpha, offset } => {
+            state.origin = state.origin.add(offset)
+            state.opacity = state.opacity * (alpha.to_f64() / 255.0)
+        },
+        .ClipRect { clip_rect, clip_behavior } => {
+            if clip_behavior != Clip.None { state.clip = state.clip.intersect(clip_rect.shift(state.origin)) }
+        },
+        .ClipRRect { clip_rrect, clip_behavior } => {
+            if clip_behavior != Clip.None { state.clip = state.clip.intersect(clip_rrect.outer_rect().shift(state.origin)) }
+        },
+        .Picture { offset, display_list } => {
+            if state.opacity > 0.0 {
+                let world = display_list.compute_bounds().shift(state.origin.add(offset))
+                n.bounds = pulse_display_list.dl_intersection(world, state.clip) ?? pulse_geometry.RECT_ZERO
+            }
+        },
+    }
+    n.opacity = state.opacity
+}
+
+/// Cache visible scene-space bounds, without recursion even for deep trees.
+pub fn SceneBuilder.build(move b: SceneBuilder) -> Scene {
+    while !b.current.is_none() { b.close() }
+    let states = Vec.new<State>()
+    let initial = State { origin: pulse_geometry.OFFSET_ZERO, clip: pulse_geometry.RECT_LARGEST, opacity: 1.0 }
+    for n in mut b.nodes {
+        let state = if n.parent.is_none() { initial } else { states[n.parent.raw - 1] }
+        preroll(mut n, mut state)
+        states.push(state)
+    }
+    let i = b.nodes.len()
+    while i > 1 {
+        i = i - 1
+        let p = b.nodes[i].parent.raw - 1
+        let bounds = union(b.nodes[p].bounds, b.nodes[i].bounds)
+        b.nodes[p].bounds = bounds
+    }
+    Scene { nodes: std.mem.take(mut b.nodes) }
+}
+
+/// Compare corresponding preorder slots. A changed ancestor covers both
+/// complete subtrees, including descendants whose own operations are equal.
+pub fn compute_damage_rect(prev: Scene, next: Scene) -> Option<pulse_geometry.Rect> {
+    let damage = pulse_geometry.RECT_ZERO
+    let i: u64 = 1
+    while i < prev.layer_count() || i < next.layer_count() {
+        if i >= prev.layer_count() {
+            damage = union(damage, next.nodes[i].bounds)
+        } else if i >= next.layer_count() {
+            damage = union(damage, prev.nodes[i].bounds)
+        } else {
+            let a = prev.nodes[i]
+            let b = next.nodes[i]
+            if a.parent != b.parent || a.kind != b.kind {
+                damage = union(damage, union(a.bounds, b.bounds))
+            }
+        }
+        i = i + 1
+    }
+    if damage.is_empty() { .None } else { .Some(damage) }
+}
+
+priv fn scaled(color: pulse_display_list.Color, opacity: f64) -> pulse_display_list.Color {
+    if opacity == 1.0 { return color }
+    color.with_opacity(color.opacity() * opacity)
+}
+
+priv fn replay(mut c: pulse_display_list.Canvas, dl: pulse_display_list.DisplayList, opacity: f64) {
+    for op in dl.ops {
+        match op {
+            .Save => { let _count = c.save() },
+            .Restore => c.restore(),
+            .Translate { dx, dy } => c.translate(dx, dy),
+            .ClipRect { rect } => c.clip_rect(rect),
+            .ClipRRect { rrect } => c.clip_rrect(rrect),
+            .DrawColor { color } => c.draw_color(scaled(color, opacity)),
+            .DrawRect { rect, paint } => {
+                let p = paint
+                p.color = scaled(p.color, opacity)
+                c.draw_rect(rect, p)
+            },
+            .DrawRRect { rrect, paint } => {
+                let p = paint
+                p.color = scaled(p.color, opacity)
+                c.draw_rrect(rrect, p)
+            },
+            .DrawText { text, offset, style } => c.draw_text(text, offset, style.with_color(scaled(style.color, opacity))),
+        }
+    }
+}
+
+/// Canvas defers unchanged saves and elides redundant transforms. Opacity
+/// is distributed to draws because DisplayOp has no offscreen saveLayer.
+pub fn Scene.flatten(s: Scene) -> pulse_display_list.DisplayList {
+    let c = pulse_display_list.Canvas.new()
+    let ends = Vec.new<u64>()
+    let i: u64 = 1
+    while i < s.layer_count() {
+        while !ends.is_empty() && ends[ends.len() - 1] == i {
+            c.restore()
+            ends.truncate(ends.len() - 1)
+        }
+        let n = s.nodes[i]
+        if n.bounds.is_empty() {
+            i = n.end
+            continue
+        }
+        let _count = c.save()
+        ends.push(n.end)
+        match n.kind {
+            .Root => {},
+            .Offset { dx, dy } => c.translate(dx, dy),
+            .Opacity { alpha: _, offset } => c.translate(offset.dx, offset.dy),
+            .ClipRect { clip_rect, clip_behavior } => {
+                if clip_behavior != Clip.None { c.clip_rect(clip_rect) }
+            },
+            .ClipRRect { clip_rrect, clip_behavior } => {
+                if clip_behavior != Clip.None { c.clip_rrect(clip_rrect) }
+            },
+            .Picture { offset, display_list } => {
+                c.translate(offset.dx, offset.dy)
+                replay(mut c, display_list, n.opacity)
+            },
+        }
+        i = i + 1
+    }
+    c.build()
+}
+
+/// IDs are local to one scene. Zero and out-of-range IDs have no layer.
+pub fn Scene.layer(s: Scene, id: pulse_foundation.NodeId) -> Option<view LayerNode> {
+    if id.is_none() { return .None }
+    s.nodes.get_view(id.raw - 1)
 }

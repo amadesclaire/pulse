@@ -1,0 +1,137 @@
+namespace pulse_compositor
+
+priv fn tile(alpha: u8) -> pulse_display_list.DisplayList {
+    let c = pulse_display_list.Canvas.new()
+    c.draw_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0),
+        pulse_display_list.Paint.fill(pulse_display_list.COLOR_BLACK.with_alpha(alpha)))
+    c.build()
+}
+
+test "nested transforms clips opacity and picture auto-close in paint order" {
+    let b = SceneBuilder.new()
+    let rect = pulse_geometry.Rect.from_ltrb(2.0, 1.0, 12.0, 12.0)
+    let rr = pulse_geometry.RRect.from_ltrb_xy(0.0, 3.0, 9.0, 15.0, 2.0, 2.0)
+    let first = b.push_offset(10.0, -4.0)
+    b.push_clip_rect(rect, .HardEdge)
+    b.push_clip_rrect(rr, .AntiAlias)
+    b.push_opacity(128, pulse_geometry.Offset.new(1.0, 2.0))
+    let last = b.add_picture(pulse_geometry.Offset.new(3.0, 2.0), tile(127))
+    let scene = b.build()
+    assert scene.layer_count() == 6
+    assert scene.root_id().raw == 1 && first.raw == 2 && last.raw == 6
+    assert scene.compute_paint_bounds() == pulse_geometry.Rect.from_ltrb(14.0, 0.0, 19.0, 8.0)
+    let dl = scene.flatten()
+    assert dl.compute_bounds() == scene.compute_paint_bounds()
+    assert dl.len() == 16 && dl.op_count() == 1
+    assert dl.ops[0] == pulse_display_list.DisplayOp.Save
+    assert dl.ops[1] == pulse_display_list.DisplayOp.Translate { dx: 10.0, dy: -4.0 }
+    assert dl.ops[3] == pulse_display_list.DisplayOp.ClipRect { rect }
+    assert dl.ops[5] == pulse_display_list.DisplayOp.ClipRRect { rrect: rr }
+    assert dl.ops[10] == tile(64).ops[0]
+    for i in 11..16 {
+        assert dl.ops[i] == pulse_display_list.DisplayOp.Restore
+    }
+}
+
+
+test "underflow leaves root usable and pictures do not push" {
+    let b = SceneBuilder.new()
+    b.add_picture(pulse_geometry.OFFSET_ZERO, tile(255))
+    let rejected = try { b.pop()?; false } catch { e => e == pulse_foundation.FoundationError.InvalidState }
+    assert rejected
+    b.push_offset(20.0, 0.0)
+    b.add_picture(pulse_geometry.OFFSET_ZERO, tile(100))
+    b.pop()?
+    b.add_picture(pulse_geometry.OFFSET_ZERO, tile(50))
+    let scene = b.build()
+    let dl = scene.flatten()
+    assert dl.ops[0] == tile(255).ops[0]
+    assert dl.ops[3] == tile(100).ops[0]
+    assert dl.ops[4] == pulse_display_list.DisplayOp.Restore
+    assert dl.ops[5] == tile(50).ops[0]
+    assert scene.compute_paint_bounds() == pulse_geometry.Rect.from_ltwh(0.0, 0.0, 30.0, 10.0)
+}
+
+test "empty disjoint and zero-opacity branches emit no state or damage" {
+    let b = SceneBuilder.new()
+    b.push_offset(100.0, 50.0)
+    b.add_picture(pulse_geometry.OFFSET_ZERO, pulse_display_list.Canvas.new().build())
+    b.push_opacity(0, pulse_geometry.OFFSET_ZERO)
+    b.add_picture(pulse_geometry.OFFSET_ZERO, tile(255))
+    b.pop()?
+    b.push_clip_rect(pulse_geometry.Rect.from_ltwh(10.0, 0.0, 5.0, 5.0), .HardEdge)
+    b.add_picture(pulse_geometry.OFFSET_ZERO, tile(255))
+    let scene = b.build()
+    let empty = SceneBuilder.new().build()
+    assert empty.layer_count() == 1
+    assert scene.compute_paint_bounds() == pulse_geometry.RECT_ZERO
+    assert scene.flatten().len() == 0
+    assert compute_damage_rect(empty, scene) == .None
+}
+
+priv fn mixed(alpha: u8) -> pulse_display_list.DisplayList {
+    let c = pulse_display_list.Canvas.new()
+    let color = pulse_display_list.Color.from_argb(alpha, 10, 24, 90)
+    let rr = pulse_geometry.RRect.from_ltrb_xy(0.0, 0.0, 80.0, 50.0, 3.0, 3.0)
+    c.save()
+    c.translate(2.0, 3.0)
+    c.clip_rect(rr.outer_rect())
+    c.clip_rrect(rr)
+    c.draw_color(color)
+    c.draw_rrect(rr, pulse_display_list.Paint.stroke(color, 3.0))
+    c.draw_text("Pulse", pulse_geometry.Offset.new(2.0, 2.0), pulse_display_list.TextStyle.new().with_color(color))
+    c.restore()
+    c.build()
+}
+
+test "nested alpha scales color stroke and text while preserving picture state" {
+    let b = SceneBuilder.new()
+    b.push_clip_rect(pulse_geometry.RECT_ZERO, .None)
+    b.push_opacity(128, pulse_geometry.OFFSET_ZERO)
+    b.push_opacity(128, pulse_geometry.OFFSET_ZERO)
+    b.add_picture(pulse_geometry.OFFSET_ZERO, mixed(255))
+    let scene = b.build()
+    let expected = mixed(64)
+    assert expected.op_count() == 3
+    assert scene.flatten() == expected
+    assert scene.flatten() == expected
+}
+
+priv fn frame(x: f64, opacity: u8, ink: u8) -> Scene {
+    let b = SceneBuilder.new()
+    b.add_picture(pulse_geometry.Offset.new(500.0, 500.0), tile(255))
+    b.push_clip_rect(pulse_geometry.Rect.from_ltrb(0.5, 1.0, 15.0, 20.0), .AntiAliasWithSaveLayer)
+    b.push_opacity(opacity, pulse_geometry.Offset.new(x, 0.0))
+    b.add_picture(pulse_geometry.OFFSET_ZERO, tile(ink))
+    b.build()
+}
+
+test "damage isolates changed content and unions clipped old and new positions" {
+    let prev = frame(0.0, 255, 255)
+    let old = pulse_geometry.Rect.from_ltrb(0.5, 1.0, 10.0, 10.0)
+    assert compute_damage_rect(prev, frame(0.0, 255, 255)) == .None
+    assert compute_damage_rect(prev, frame(0.0, 255, 100)) == .Some(old)
+    assert compute_damage_rect(prev, frame(0.0, 128, 255)) == .Some(old)
+    assert compute_damage_rect(prev, frame(0.0, 0, 255)) == .Some(old)
+    assert compute_damage_rect(prev, frame(8.0, 255, 255)) == .Some(pulse_geometry.Rect.from_ltrb(0.5, 1.0, 15.0, 10.0))
+    let empty = SceneBuilder.new().build()
+    assert compute_damage_rect(prev, empty) == .Some(prev.compute_paint_bounds())
+    assert compute_damage_rect(empty, prev) == .Some(prev.compute_paint_bounds())
+}
+
+test "deep auto-balance and scene-local layer lookup" {
+    let b = SceneBuilder.new()
+    for i in 0..1024 {
+        b.push_offset(1.0, 0.0)
+    }
+    let leaf = b.add_picture(pulse_geometry.OFFSET_ZERO, tile(255))
+    let s = b.build()
+    assert s.layer(pulse_foundation.NODE_ID_NONE).is_none()
+    assert s.layer(pulse_foundation.NodeId.new(leaf.raw + 1)).is_none()
+    match s.layer(leaf) {
+        .Some(n) => { assert n.parent.raw == 1025 },
+        .None => { assert false },
+    }
+    assert s.compute_paint_bounds() == pulse_geometry.Rect.from_ltwh(1024.0, 0.0, 10.0, 10.0)
+    assert s.flatten().len() == 3073
+}
