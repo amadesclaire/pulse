@@ -1,0 +1,138 @@
+namespace pulse_rendering
+
+// Semantics: PipelineOwner.flushSemantics into a pulse_semantics.SemanticsOwner.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/rendering/object.dart  PipelineOwner.flushSemantics,
+//       RenderObject.describeSemanticsConfiguration, _RenderObjectSemantics (the root render
+//       object always forms the root SemanticsNode)
+//   packages/flutter/lib/src/rendering/proxy_box.dart  RenderSemanticsAnnotations
+//   packages/flutter/lib/src/rendering/paragraph.dart  RenderParagraph.describeSemanticsConfiguration
+//       (label = plain text)
+//
+// Mapping: every render object that describes a semantics configuration (the root, every
+// SemanticsAnnotations and every Paragraph) is mirrored as one node in the SemanticsOwner,
+// parented to its nearest describing render ancestor, with its global rect. Node formation,
+// merging (absorb), and the diff notifications are the SemanticsOwner's (T-007) job, so
+// e.g. a Paragraph under a container Semantics is absorbed into it exactly like Flutter
+// ("Increment\nIncrement").
+//
+// Deviations: every flush re-syncs the whole attached tree (the needs_semantics_update
+// flags are tracked and cleared, but not yet used to prune the walk); rects are global
+// logical-pixel rects instead of parent-relative rects + transforms; the root rect is
+// the View's logical size (Flutter scales the root by devicePixelRatio).
+
+priv struct SemanticsEntry {
+    render: pulse_foundation.NodeId
+    parent_render: Option<pulse_foundation.NodeId>
+    rect: pulse_geometry.Rect
+    config: pulse_semantics.SemanticsConfiguration
+}
+
+/// `describeSemanticsConfiguration` for each kind (`.None` = contributes nothing).
+priv fn describe(kind: RenderObjectKind, is_root: bool) -> Option<pulse_semantics.SemanticsConfiguration> {
+    match kind {
+        .SemanticsAnnotations { config } => .Some(config.clone()),
+        .Paragraph { text, .. } => .Some(pulse_semantics.SemanticsConfiguration { label: text.clone() }),
+        _ => if is_root { .Some(pulse_semantics.SemanticsConfiguration {}) } else { .None },
+    }
+}
+
+priv fn collect_semantics(o: PipelineOwner, id: pulse_foundation.NodeId, parent_render: Option<pulse_foundation.NodeId>, origin: pulse_geometry.Offset, is_root: bool, mut out: Vec<SemanticsEntry>) {
+    let n = o.tree.nodes[ix(id)]
+    let global = origin.add(n.parent_data.offset)
+    let next_parent: Option<pulse_foundation.NodeId> = match describe(n.kind, is_root) {
+        .Some(config) => {
+            out.push(SemanticsEntry { render: id, parent_render, rect: global.and_size(n.size), config })
+            .Some(id)
+        },
+        .None => parent_render,
+    }
+    for child in n.children {
+        collect_semantics(o, child, next_parent, global, false, mut out)
+    }
+}
+
+/// Syncs the render tree's semantics into `sem` and returns `sem.send_semantics_update()`.
+/// `sem` must be dedicated to this PipelineOwner.
+pub fn PipelineOwner.flush_semantics(mut o: PipelineOwner, mut sem: pulse_semantics.SemanticsOwner) -> pulse_semantics.SemanticsUpdate {
+    let entries = Vec.new<SemanticsEntry>()
+    if o.tree.root is .Some(root) {
+        collect_semantics(o, root, .None, pulse_geometry.OFFSET_ZERO, true, mut entries)
+    }
+    let new_root: Option<pulse_foundation.NodeId> = if entries.is_empty() { .None } else { .Some(entries[0].render) }
+
+    // A different (or no) root render object tears the semantics tree down; the
+    // SemanticsOwner keeps its previous snapshot, so the diff reports the removals.
+    if o.semantics_root_render != new_root {
+        if sem.root_id() is .Some(sr) {
+            sem.remove_node(sr)
+        }
+        o.semantics_ids = Map.new<pulse_foundation.NodeId, pulse_foundation.NodeId>()
+        o.semantics_root_render = new_root
+    }
+
+    // Create or update nodes in pre-order, so the root is created first.
+    for e in entries {
+        match o.semantics_ids.lookup(e.render) {
+            .Some(sid) => {
+                let ok = try {
+                    sem.update_node(sid, e.rect, e.config.clone())?
+                    true
+                } catch {
+                    // Unreachable: mapped semantics ids are live in `sem`.
+                    pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+                }
+                assert ok
+            },
+            .None => {
+                let sid = sem.create_node(e.rect, e.config.clone())
+                o.semantics_ids.insert(e.render, sid)
+            },
+        }
+    }
+
+    // Children lists in render order.
+    for e in entries {
+        let kids = Vec.new<pulse_foundation.NodeId>()
+        for c in entries {
+            if c.parent_render is .Some(p) && p == e.render {
+                kids.push(o.semantics_ids.lookup(c.render) ?? pulse_foundation.NODE_ID_NONE)
+            }
+        }
+        let sid = o.semantics_ids.lookup(e.render) ?? pulse_foundation.NODE_ID_NONE
+        let ok = try {
+            sem.set_children(sid, kids)?
+            true
+        } catch {
+            // Unreachable: ids come from this owner's map and the lists mirror a tree.
+            pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+        }
+        assert ok
+    }
+
+    // Drop nodes whose render objects no longer describe semantics.
+    let stale = Vec.new<pulse_foundation.NodeId>()
+    for render in o.semantics_ids.keys_view() {
+        let live = entries.find_index { e => e.render == render }
+        if live.is_none() {
+            stale.push(render)
+        }
+    }
+    stale.sort()
+    for render in stale {
+        if o.semantics_ids.remove(render) is .Some(sid) {
+            sem.remove_node(sid)
+        }
+    }
+
+    for n in mut o.tree.nodes {
+        n.needs_semantics_update = false
+    }
+    sem.send_semantics_update()
+}
+
+/// The semantics node mirroring `render_id`, if it describes semantics.
+pub fn PipelineOwner.semantics_id(o: PipelineOwner, render_id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    o.semantics_ids.lookup(render_id)
+}

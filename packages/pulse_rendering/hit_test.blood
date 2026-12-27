@@ -1,0 +1,112 @@
+namespace pulse_rendering
+
+// Hit testing: RenderView.hitTest / RenderBox.hitTest into a pulse_gestures.HitTestResult.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/rendering/view.dart        RenderView.hitTest (child first, then
+//       the view itself, always true)
+//   packages/flutter/lib/src/rendering/box.dart         RenderBox.hitTest (size.contains, then
+//       hitTestChildren || hitTestSelf, entry added after children => child-before-parent),
+//       BoxHitTestResult.addWithPaintOffset (pushOffset(-offset)),
+//       RenderBoxContainerDefaultsMixin.defaultHitTestChildren (last child first, stop at hit)
+//   packages/flutter/lib/src/rendering/shifted_box.dart RenderShiftedBox.hitTestChildren
+//   packages/flutter/lib/src/rendering/proxy_box.dart   RenderProxyBox.hitTestChildren,
+//       RenderProxyBoxWithHitTestBehavior.hitTest / hitTestSelf, RenderDecoratedBox.hitTestSelf
+//   packages/flutter/lib/src/painting/box_decoration.dart BoxDecoration.hitTest
+//   packages/flutter/lib/src/rendering/paragraph.dart   RenderParagraph.hitTestSelf => true
+//       (inline-span hitTestChildren not ported: plain text has no span targets)
+
+priv fn entry(target: pulse_foundation.NodeId, local: pulse_geometry.Offset) -> pulse_gestures.HitTestEntry {
+    pulse_gestures.HitTestEntry { target, local_position: local }
+}
+
+/// `BoxHitTestResult.addWithPaintOffset`.
+priv fn hit_with_paint_offset(o: PipelineOwner, mut r: pulse_gestures.HitTestResult, child: pulse_foundation.NodeId, position: pulse_geometry.Offset) -> bool {
+    let off = o.tree.nodes[ix(child)].parent_data.offset
+    r.push_offset(off.neg())
+    let hit = hit_test_node(o, mut r, child, position.sub(off))
+    r.pop_offset()
+    hit
+}
+
+priv fn hit_test_children(o: PipelineOwner, mut r: pulse_gestures.HitTestResult, id: pulse_foundation.NodeId, position: pulse_geometry.Offset) -> bool {
+    let n = o.tree.nodes[ix(id)]
+    match n.kind {
+        .Paragraph { .. } => false,
+        .Flex { .. } => {
+            // defaultHitTestChildren: reverse paint order, first hit wins.
+            let k = n.children.len()
+            while k > 0 {
+                k = k - 1
+                if hit_with_paint_offset(o, mut r, n.children[k], position) {
+                    return true
+                }
+            }
+            false
+        },
+        .PositionedBox { .. } | .Padding { .. } | .View { .. } => {
+            if n.children.is_empty() { false } else { hit_with_paint_offset(o, mut r, n.children[0], position) }
+        },
+        // RenderProxyBox: the child shares the parent's origin; no offset is pushed.
+        .ConstrainedBox { .. } | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
+            if n.children.is_empty() { false } else { hit_test_node(o, mut r, n.children[0], position) }
+        },
+    }
+}
+
+priv fn hit_test_self(o: PipelineOwner, id: pulse_foundation.NodeId, position: pulse_geometry.Offset) -> bool {
+    let n = o.tree.nodes[ix(id)]
+    match n.kind {
+        .Paragraph { .. } => true,
+        .DecoratedBox { decoration } => {
+            match usable_radius(decoration.border_radius) {
+                .Some(rad) => pulse_geometry.RRect.from_rect_and_radius(pulse_geometry.OFFSET_ZERO.and_size(n.size), rad).contains(position),
+                .None => true,
+            }
+        },
+        .PointerListener { behavior, .. } => behavior == HitTestBehavior.Opaque,
+        _ => false,
+    }
+}
+
+priv fn hit_test_node(o: PipelineOwner, mut r: pulse_gestures.HitTestResult, id: pulse_foundation.NodeId, position: pulse_geometry.Offset) -> bool {
+    let n = o.tree.nodes[ix(id)]
+    match n.kind {
+        .View { .. } => {
+            if !n.children.is_empty() {
+                let _hit = hit_test_node(o, mut r, n.children[0], position)
+            }
+            r.add(entry(id, position))
+            true
+        },
+        .PointerListener { behavior, tap_target_id } => {
+            if !n.size.contains(position) {
+                return false
+            }
+            let hit = hit_test_children(o, mut r, id, position) || behavior == HitTestBehavior.Opaque
+            if hit || behavior == HitTestBehavior.Translucent {
+                r.add(entry(tap_target_id ?? id, position))
+            }
+            hit
+        },
+        _ => {
+            if n.size.contains(position) {
+                if hit_test_children(o, mut r, id, position) || hit_test_self(o, id, position) {
+                    r.add(entry(id, position))
+                    return true
+                }
+            }
+            false
+        },
+    }
+}
+
+/// Hit-tests the attached tree at `global_position` (logical pixels). Entries are
+/// ordered most-specific first, each with the position in that target's local space.
+pub fn PipelineOwner.hit_test(o: PipelineOwner, global_position: pulse_geometry.Offset) -> pulse_gestures.HitTestResult {
+    let r = pulse_gestures.HitTestResult.new()
+    if o.tree.root is .Some(root) {
+        let _hit = hit_test_node(o, mut r, root, global_position)
+    }
+    r
+}

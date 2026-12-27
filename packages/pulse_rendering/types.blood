@@ -1,0 +1,167 @@
+namespace pulse_rendering
+
+// Render-object data types for the Pulse RenderBox tree.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/painting/basic_types.dart   Axis
+//   packages/flutter/lib/src/rendering/flex.dart          MainAxisSize, MainAxisAlignment,
+//                                                         CrossAxisAlignment (minus baseline)
+//   packages/flutter/lib/src/rendering/proxy_box.dart     HitTestBehavior
+//   packages/flutter/lib/src/painting/box_decoration.dart BoxDecoration (color, uniform
+//                                                         Border.all, BorderRadius.all subset)
+//   packages/flutter/lib/src/rendering/box.dart           BoxParentData
+//
+// Polymorphism: Flutter's RenderObject subclasses become `RenderObjectKind` variants
+// (Blood has no `dyn`). Widgets-level aliases map as in Flutter:
+//   Center   = PositionedBox { alignment: ALIGNMENT_CENTER, .. }
+//   SizedBox = ConstrainedBox { additional_constraints: BoxConstraints.tight_for(w, h) }
+//   Column   = Flex { direction: Vertical, .. },  Row = Flex { direction: Horizontal, .. }
+//   Text     = Paragraph, GestureDetector/Listener = PointerListener, Semantics = SemanticsAnnotations
+
+/// `Axis` (basic_types.dart).
+@derive(Copy, Eq, Show)
+pub enum Axis {
+    Horizontal,
+    Vertical,
+}
+
+/// `MainAxisSize` (flex.dart).
+@derive(Copy, Eq, Show)
+pub enum MainAxisSize {
+    Min,
+    Max,
+}
+
+/// `MainAxisAlignment` (flex.dart).
+@derive(Copy, Eq, Show)
+pub enum MainAxisAlignment {
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// `CrossAxisAlignment` (flex.dart) without `baseline` (not ported yet).
+@derive(Copy, Eq, Show)
+pub enum CrossAxisAlignment {
+    Start,
+    End,
+    Center,
+    Stretch,
+}
+
+/// `HitTestBehavior` (proxy_box.dart).
+@derive(Copy, Eq, Show)
+pub enum HitTestBehavior {
+    DeferToChild,
+    Opaque,
+    Translucent,
+}
+
+/// Subset of `BoxDecoration`: optional background color, an optional uniform solid
+/// inside-aligned border (`Border.all(color:, width:)`) and an optional uniform
+/// `BorderRadius.all(radius)`. Shape is always `BoxShape.rectangle`.
+@derive(Copy, Eq, Show)
+pub struct BoxDecoration {
+    pub color: Option<pulse_display_list.Color> = .None
+    pub border_color: Option<pulse_display_list.Color> = .None
+    /// `BorderSide.width` (Flutter default 1.0); only used when `border_color` is set.
+    pub border_width: f64 = 1.0
+    pub border_radius: Option<pulse_geometry.Radius> = .None
+}
+
+/// `BoxParentData`: the child's offset in its parent's coordinate space.
+@derive(Copy, Eq, Show)
+pub struct BoxParentData {
+    pub offset: pulse_geometry.Offset = pulse_geometry.OFFSET_ZERO
+}
+
+/// The closed set of render objects Pulse supports (Milestone 1 + core layout).
+@derive(Eq, Show)
+pub enum RenderObjectKind {
+    /// `RenderView`: root; lays its child out with tight viewport constraints.
+    View { viewport_size: pulse_geometry.Size, device_pixel_ratio: f64 },
+    /// `RenderPositionedBox` (Center / Align).
+    PositionedBox { alignment: pulse_geometry.Alignment, width_factor: Option<f64>, height_factor: Option<f64> },
+    /// `RenderConstrainedBox` (SizedBox / ConstrainedBox).
+    ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints },
+    /// `RenderPadding`.
+    Padding { padding: pulse_geometry.EdgeInsets },
+    /// `RenderFlex` (Row / Column). `children_flex[i]` is the flex factor of child `i`
+    /// (missing entries are 0); flexible children use `FlexFit.tight` (the
+    /// `FlexParentData.fit` default, i.e. `Expanded`).
+    Flex { direction: Axis, main_axis_size: MainAxisSize, main_axis_alignment: MainAxisAlignment, cross_axis_alignment: CrossAxisAlignment, children_flex: Vec<u64> },
+    /// `RenderParagraph` for a single plain-text span.
+    Paragraph { text: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign, max_lines: Option<u64> },
+    /// `RenderDecoratedBox` (DecorationPosition.background).
+    DecoratedBox { decoration: BoxDecoration },
+    /// `RenderPointerListener` (RenderProxyBoxWithHitTestBehavior). When `tap_target_id`
+    /// is set, the hit-test entry reports that id (the gesture handler that
+    /// `RenderPointerListener.handleEvent` would forward to) instead of the render id.
+    PointerListener { behavior: HitTestBehavior, tap_target_id: Option<pulse_foundation.NodeId> },
+    /// `RenderSemanticsAnnotations`.
+    SemanticsAnnotations { config: pulse_semantics.SemanticsConfiguration },
+}
+
+/// Cached `TextPainter` results of the last `RenderParagraph.performLayout`.
+@derive(Copy, Eq, Show)
+pub struct ParagraphLayout {
+    /// `TextPainter.width`: clamp(maxIntrinsicWidth, minWidth, maxWidth).
+    pub content_width: f64
+    /// Height of the visible lines (`maxLines` applied).
+    pub text_height: f64
+    /// Widest visible line (used for the text-align paint offset).
+    pub longest_line: f64
+    /// `RenderParagraph._needsClipping` for the default `TextOverflow.clip`.
+    pub needs_clipping: bool
+}
+
+/// One slot of the render-tree slab.
+@derive(Eq, Show)
+pub struct RenderNode {
+    pub id: pulse_foundation.NodeId
+    pub kind: RenderObjectKind
+    pub parent: Option<pulse_foundation.NodeId> = .None
+    pub children: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+    pub parent_data: BoxParentData = BoxParentData {}
+    /// `RenderBox.size` from the last layout (`SIZE_ZERO` before the first layout).
+    pub size: pulse_geometry.Size = pulse_geometry.SIZE_ZERO
+    /// `RenderObject.constraints` from the last layout.
+    pub constraints: Option<pulse_geometry.BoxConstraints> = .None
+    pub needs_layout: bool = true
+    pub needs_paint: bool = true
+    pub needs_semantics_update: bool = true
+    /// `RenderObject._isRelayoutBoundary` (`.None` until first laid out).
+    pub is_relayout_boundary: Option<bool> = .None
+    pub paragraph: Option<ParagraphLayout> = .None
+    /// False once the slot has been disposed by `remove_node`.
+    pub alive: bool = true
+}
+
+/// Maximum number of children a kind accepts (RenderObjectWithChildMixin = 1,
+/// ContainerRenderObjectMixin = unbounded, RenderParagraph = 0 since inline widget
+/// children are not ported).
+pub fn RenderObjectKind.max_children(k: RenderObjectKind) -> u64 {
+    match k {
+        .Flex { .. } => std.u64.MAX,
+        .Paragraph { .. } => 0,
+        _ => 1,
+    }
+}
+
+/// Stable discriminant used to detect variant changes in `update_node`.
+pub fn RenderObjectKind.tag(k: RenderObjectKind) -> u64 {
+    match k {
+        .View { .. } => 0,
+        .PositionedBox { .. } => 1,
+        .ConstrainedBox { .. } => 2,
+        .Padding { .. } => 3,
+        .Flex { .. } => 4,
+        .Paragraph { .. } => 5,
+        .DecoratedBox { .. } => 6,
+        .PointerListener { .. } => 7,
+        .SemanticsAnnotations { .. } => 8,
+    }
+}
