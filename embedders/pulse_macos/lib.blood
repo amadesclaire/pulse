@@ -35,9 +35,9 @@ pub struct Metrics {
 
 @repr(C) @derive(Copy)
 pub struct Pointer {
-    x: f64
-    y: f64
-    phase: i32
+    pub x: f64
+    pub y: f64
+    pub phase: i32
 }
 
 /// One raw key event captured (or injected) by the host: the macOS virtual
@@ -135,6 +135,8 @@ pub extern service Host {
     fn ime_mark(handle: i32, text: std.ffi.CStr) = "pulse_embedder_ime_mark"
     fn ime_unmark(handle: i32) = "pulse_embedder_ime_unmark"
     fn ime_has_marked(handle: i32) -> i32 = "pulse_embedder_ime_has_marked"
+    fn blit(handle: i32, pixels: [u8], width: i32, height: i32) -> i32 = "pulse_embedder_blit"
+    fn has_window(handle: i32) -> i32 = "pulse_embedder_has_window"
 }
 
 fn bit(b: bool) -> i32 { if b { 1 } else { 0 } }
@@ -187,6 +189,47 @@ pub fn raster(handle: i32, list: pulse_display_list.DisplayList) -> u64 needs { 
         }
     }
     Host.present(handle)
+}
+
+/// True when the process can create a Metal device and compile the T-043 kernels.
+pub fn metal_available() -> bool needs { pulse_metal.MetalHost } {
+    pulse_metal.is_available()
+}
+
+/// Metal command-buffer submissions since process start (`pulse_metal.shader_runs`).
+pub fn metal_shader_runs() -> u64 needs { pulse_metal.MetalHost } {
+    pulse_metal.shader_runs()
+}
+
+pub fn metal_device_name() -> str needs { pulse_metal.MetalHost } fails { std.Malformed, pulse_metal.MetalError } {
+    pulse_metal.device_name()?
+}
+
+/// Rasterize `list` with the Apple Metal GPU backend and present the resulting
+/// RGBA8888 pixels on this AppKit surface. CoreGraphics `raster` stays the
+/// default path used by the counter embedder tests.
+pub fn raster_metal(handle: i32, list: pulse_display_list.DisplayList, bg: pulse_display_list.Color) -> u64 needs { Host, pulse_metal.MetalHost } fails { pulse_metal.MetalError } {
+    if !pulse_metal.is_available() { fail pulse_metal.MetalError.Unavailable }
+    let size = surface_size(handle)
+    let width = size.width.to_u32()
+    let height = size.height.to_u32()
+    if width == 0 || height == 0 { return 0 }
+    let surface = pulse_metal.MetalRasterizer.rasterize_display_list(list, width, height, bg)?
+    if Host.begin(handle) == 0 { return 0 }
+    if Host.blit(handle, surface.pixels, width.to_i32(), height.to_i32()) == 0 { return 0 }
+    Host.present(handle)
+}
+
+/// True when `open(..., visible: true)` created an `NSWindow` for this handle.
+pub fn has_window(handle: i32) -> bool needs { Host } {
+    Host.has_window(handle) == 1
+}
+
+/// Dequeue one pointer event, or `.None` when the queue is empty.
+pub fn poll_pointer(handle: i32) -> Option<Pointer> needs { Host } {
+    let p = Host.poll(handle)
+    if p.phase == 0 { return .None }
+    .Some(p)
 }
 
 pub fn sync(handle: i32, update: pulse_semantics.SemanticsUpdate) needs { Host } fails { std.Malformed } {

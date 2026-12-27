@@ -436,3 +436,73 @@ test "key burst beyond 256 retains the oldest release" {
         assert keys[0].kind == .Up && keys[0].logical_key == 97
     }
 }
+
+fn host_pixel(c: pulse_display_list.Color) -> u32 {
+    (c.red().to_u32() << 24) | (c.green().to_u32() << 16) | (c.blue().to_u32() << 8) | c.alpha().to_u32()
+}
+
+test "Metal GPU is available through the macOS embedder" {
+    provide { Host, pulse_metal.MetalHost } {
+        assert metal_available()
+        let name = metal_device_name()?
+        assert name.len() > 0
+        assert name == pulse_metal.device_name()?
+    }
+}
+
+test "Metal raster presents GPU pixels onto the macOS surface" {
+    provide { Host, pulse_metal.MetalHost } {
+        let h = open(32, 32, false)
+        assert h != 0
+        defer close(h)
+        assert !has_window(h)
+        let before = metal_shader_runs()
+        let c = pulse_display_list.Canvas.new()
+        c.draw_rect(pulse_geometry.Rect.from_ltwh(8.0, 8.0, 16.0, 16.0), pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED))
+        let list = c.build()
+        let gpu = pulse_metal.MetalRasterizer.rasterize_display_list(list, 32, 32, pulse_display_list.COLOR_WHITE)?
+        let hash = raster_metal(h, list, pulse_display_list.COLOR_WHITE)?
+        assert hash != 0
+        assert metal_shader_runs() > before
+        assert pixel(h, 0, 0) == host_pixel(pulse_display_list.COLOR_WHITE)
+        assert pixel(h, 16, 16) == host_pixel(pulse_display_list.COLOR_RED)
+        assert pixel(h, 16, 16) == host_pixel(gpu.get_pixel(16, 16))
+        assert pixel(h, 4, 4) == host_pixel(gpu.get_pixel(4, 4))
+        // CoreGraphics raster remains available and is a different backend.
+        let cg = raster(h, list)?
+        assert cg != 0
+    }
+}
+
+test "Metal present keeps NSAccessibility nodes on the surface" {
+    provide { Host, pulse_metal.MetalHost } {
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
+        let owner = pulse_semantics.SemanticsOwner.new()
+        let rect = pulse_geometry.Rect.from_ltwh(4.0, 6.0, 20.0, 12.0)
+        let id = owner.create_node(rect, pulse_semantics.SemanticsConfiguration { label: "Metal", value: "gpu", flags: pulse_semantics.SemanticsFlags { is_button: true } })
+        sync(h, owner.send_semantics_update())?
+        let c = pulse_display_list.Canvas.new()
+        c.draw_color(pulse_display_list.COLOR_BLUE)
+        assert raster_metal(h, c.build(), pulse_display_list.COLOR_WHITE)? != 0
+        assert matches(h, id.raw, true, "Metal", "gpu")?
+        assert frame_matches(h, id.raw, rect)
+        assert pixel(h, 8, 8) == host_pixel(pulse_display_list.COLOR_BLUE)
+    }
+}
+
+test "visible macOS window opens for Metal presentation" {
+    provide { Host, pulse_metal.MetalHost } {
+        let h = open(160, 120, true)
+        assert h != 0
+        defer close(h)
+        assert has_window(h)
+        assert surface_size(h) == pulse_geometry.Size.new(160.0, 120.0)
+        let c = pulse_display_list.Canvas.new()
+        c.draw_rect(pulse_geometry.Rect.from_ltwh(10.0, 10.0, 40.0, 30.0), pulse_display_list.Paint.fill(pulse_display_list.COLOR_GREEN))
+        assert raster_metal(h, c.build(), pulse_display_list.COLOR_WHITE)? != 0
+        assert pixel(h, 20, 20) == host_pixel(pulse_display_list.COLOR_GREEN)
+        assert pump(h)
+    }
+}

@@ -2,7 +2,9 @@
 #import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <limits.h>
+#import <math.h>
 #import <stdint.h>
+#import <string.h>
 
 // Device-dependent modifier bits from IOKit/hidsystem/IOLLEvent.h. Combined
 // NSEventModifierFlag* masks stay set while the other side of the same
@@ -420,6 +422,13 @@ uint64_t pulse_embedder_present(int32_t handle) {
         inst->painted = 0;
         if (inst->window) [inst->surface display];
         else [inst->surface drawRect:inst->surface.bounds];
+        if (!inst->painted && inst->ctx) {
+            uint8_t *bytes = CGBitmapContextGetData(inst->ctx);
+            size_t n = CGBitmapContextGetBytesPerRow(inst->ctx) * CGBitmapContextGetHeight(inst->ctx);
+            uint64_t h = 14695981039346656037ULL;
+            for (size_t i = 0; i < n; i++) h = (h ^ bytes[i]) * 1099511628211ULL;
+            inst->painted = h;
+        }
         return inst->painted;
     }
 }
@@ -589,7 +598,11 @@ int pulse_embedder_frame_matches(int32_t handle, uint64_t key,double x,double y,
         if (inst->surface.window) {
             actual = [inst->surface convertRect:[inst->surface.window convertRectFromScreen:actual] fromView:nil];
         }
-        return NSEqualRects(actual, NSMakeRect(x,y,w,h));
+        NSRect want = NSMakeRect(x,y,w,h);
+        return fabs(actual.origin.x - want.origin.x) < 0.01 &&
+            fabs(actual.origin.y - want.origin.y) < 0.01 &&
+            fabs(actual.size.width - want.size.width) < 0.01 &&
+            fabs(actual.size.height - want.size.height) < 0.01;
     }
 }
 
@@ -760,4 +773,32 @@ int pulse_embedder_ime_has_marked(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
     if (!inst || !inst->surface) return 0;
     return inst->surface.hasMarkedText ? 1 : 0;
+}
+
+// Copy a top-left RGBA8888 Metal/software surface into the current bitmap.
+// Flutter macOS presents GPU frames through FlutterSurfaceManager onto the
+// FlutterView layer; Pulse's Metal kernels write a CPU-readable RGBA buffer
+// (T-043), so the embedder blits that buffer into the AppKit surface that
+// drawRect: and pulse_embedder_pixel already read.
+int pulse_embedder_blit(int32_t handle, const uint8_t *pixels, size_t pixels_len,
+                        int width, int height) {
+    PulseInstance *inst = instance_for(handle);
+    if (!inst || !inst->ctx || !pixels || width <= 0 || height <= 0) return 0;
+    size_t need = (size_t)width * (size_t)height * 4;
+    if (pixels_len < need) return 0;
+    if ((int)CGBitmapContextGetWidth(inst->ctx) != width ||
+        (int)CGBitmapContextGetHeight(inst->ctx) != height) return 0;
+    uint8_t *dst = CGBitmapContextGetData(inst->ctx);
+    if (!dst) return 0;
+    size_t stride = CGBitmapContextGetBytesPerRow(inst->ctx);
+    for (int y = 0; y < height; y++) {
+        memcpy(dst + (size_t)y * stride, pixels + (size_t)y * (size_t)width * 4,
+               (size_t)width * 4);
+    }
+    return 1;
+}
+
+int pulse_embedder_has_window(int32_t handle) {
+    PulseInstance *inst = instance_for(handle);
+    return inst && inst->window ? 1 : 0;
 }
