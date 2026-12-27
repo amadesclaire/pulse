@@ -50,6 +50,7 @@ pub struct DragGestureRecognizer {
     priv pending_delta: pulse_geometry.Offset
     priv global_distance: f64
     priv tracker: VelocityTracker
+    priv device_kind: PointerDeviceKind
 }
 
 pub fn DragGestureRecognizer.new(target: pulse_foundation.NodeId, axis: DragAxis) -> DragGestureRecognizer {
@@ -67,6 +68,7 @@ pub fn DragGestureRecognizer.new(target: pulse_foundation.NodeId, axis: DragAxis
         pending_delta: pulse_geometry.OFFSET_ZERO,
         global_distance: 0.0,
         tracker: VelocityTracker.new(),
+        device_kind: .Touch,
     }
 }
 
@@ -158,14 +160,57 @@ priv fn DragGestureRecognizer.check_cancel(r: DragGestureRecognizer, move events
     events
 }
 
-/// `_checkEnd`: emit DragEnd with the tracked velocity (projected onto the
-/// primary axis for single-axis drags).
+/// `computeHitSlop`: the default `minFlingDistance`.
+priv fn compute_hit_slop(kind: PointerDeviceKind) -> f64 {
+    match kind {
+        .Mouse => K_PRECISE_POINTER_HIT_SLOP,
+        _ => K_TOUCH_SLOP,
+    }
+}
+
+/// `isFlingGesture` + `considerFling` for each axis subclass
+/// (monodrag.dart Vertical/Horizontal/PanGestureRecognizer). Single-axis
+/// drags judge and clamp only their own axis component; Pan judges the 2D
+/// magnitude and uses `Velocity.clampMagnitude`. Returns `None` when the
+/// estimate is not a fling.
+priv fn DragGestureRecognizer.consider_fling(r: DragGestureRecognizer, est: VelocityEstimate) -> Option<Velocity> {
+    let min_velocity = K_MIN_FLING_VELOCITY
+    let max_velocity = K_MAX_FLING_VELOCITY
+    let min_distance = compute_hit_slop(r.device_kind)
+    let v = est.pixels_per_second
+    match r.axis {
+        .Vertical => {
+            if std.f64.abs(v.dy) > min_velocity && std.f64.abs(est.offset.dy) > min_distance {
+                let dy = std.f64.clamp(v.dy, -max_velocity, max_velocity)
+                .Some(Velocity { pixels_per_second: pulse_geometry.Offset { dx: 0.0, dy } })
+            } else {
+                .None
+            }
+        },
+        .Horizontal => {
+            if std.f64.abs(v.dx) > min_velocity && std.f64.abs(est.offset.dx) > min_distance {
+                let dx = std.f64.clamp(v.dx, -max_velocity, max_velocity)
+                .Some(Velocity { pixels_per_second: pulse_geometry.Offset { dx, dy: 0.0 } })
+            } else {
+                .None
+            }
+        },
+        .Pan => {
+            if v.distance_squared() > min_velocity * min_velocity && est.offset.distance_squared() > min_distance * min_distance {
+                .Some(clamp_magnitude(Velocity { pixels_per_second: v }, min_velocity, max_velocity))
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+/// `_checkEnd`: emit DragEnd with the fling velocity from `considerFling`,
+/// or `Velocity.zero` when the release was not a fling.
 priv fn DragGestureRecognizer.check_end(mut r: DragGestureRecognizer, pointer: u64, move events: Vec<DragEvent>) -> Vec<DragEvent> {
-    let v = r.tracker.get_velocity()
-    let velocity = match r.axis {
-        .Vertical => Velocity { pixels_per_second: pulse_geometry.Offset { dx: 0.0, dy: v.pixels_per_second.dy } },
-        .Horizontal => Velocity { pixels_per_second: pulse_geometry.Offset { dx: v.pixels_per_second.dx, dy: 0.0 } },
-        .Pan => v,
+    let velocity = match r.tracker.get_velocity_estimate() {
+        .None => Velocity.zero(),
+        .Some(est) => r.consider_fling(est).unwrap_or(Velocity.zero()),
     }
     events.push(DragEvent.DragEnd { target: r.target, velocity, global_position: r.last_global })
     events
@@ -226,6 +271,7 @@ pub fn DragGestureRecognizer.add_pointer(mut r: DragGestureRecognizer, event: Po
         r.global_distance = 0.0
         r.tracker = VelocityTracker.new()
         r.tracker.add_position(event.timestamp, event.position)
+        r.device_kind = event.device_kind
         r.start_tracking(event.pointer, mut arena)
     }
     events

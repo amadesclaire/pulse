@@ -538,6 +538,9 @@ test "scale: two-finger rotation reports the atan2 angle delta" {
 
     evs = sc.add_pointer(PointerEvent.down(1, pt(0.0, -50.0)), move evs)
     evs = sc.add_pointer(PointerEvent.down(2, pt(0.0, 50.0)), move evs)
+    // A pure rotation never crosses kScaleSlop / kPanSlop; as the lone arena
+    // member the recognizer wins at arena close (acceptGesture).
+    evs = sc.accept(1, move evs)
     evs = sc.handle_event(PointerEvent.move_ev(1, pt(50.0, 0.0), pt(50.0, 50.0)), move evs)
     evs = sc.handle_event(PointerEvent.move_ev(2, pt(-50.0, 0.0), pt(-50.0, -50.0)), move evs)
 
@@ -550,4 +553,334 @@ test "scale: two-finger rotation reports the atan2 angle delta" {
         },
         _ => assert false,
     }
+}
+
+// ---------------------------------------------------------------------------
+// Review regressions (T-026 review round 1)
+// ---------------------------------------------------------------------------
+
+priv fn count_name(names: Vec<str>, want: str) -> u64 {
+    let n: u64 = 0
+    for s in names {
+        if s == want {
+            n = n + 1
+        }
+    }
+    n
+}
+
+priv fn scale_names(events: Vec<ScaleEvent>) -> Vec<str> {
+    let names = Vec.new<str>()
+    for e in events {
+        match e {
+            .ScaleStart { .. } => names.push("scaleStart"),
+            .ScaleUpdate { .. } => names.push("scaleUpdate"),
+            .ScaleEnd { .. } => names.push("scaleEnd"),
+        }
+    }
+    names
+}
+
+priv fn ms(v: i64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(v)
+}
+
+priv fn lp_down(pointer: u64, at: i64) -> PointerEvent {
+    let e = PointerEvent.down(pointer, pt(0.0, 0.0))
+    e.timestamp = ms(at)
+    e
+}
+
+priv fn lp_up(pointer: u64, at: i64) -> PointerEvent {
+    let e = PointerEvent.up(pointer, pt(0.0, 0.0))
+    e.timestamp = ms(at)
+    e
+}
+
+// Drive a single-pointer drag through the samples (index 0 is the down) and
+// return the DragEnd velocity.
+priv fn drag_end_velocity(axis: DragAxis, ts: Vec<i64>, xs: Vec<f64>, ys: Vec<f64>) -> Velocity {
+    let arena = GestureArenaManager.new()
+    let drag = DragGestureRecognizer.new(nd(1), axis)
+    let evs = Vec.new<DragEvent>()
+    let pending = Vec.new<ArenaAction>()
+    let down = PointerEvent.down(1, pt(xs[0], ys[0]))
+    down.timestamp = ms(ts[0])
+    evs = drag.add_pointer(down, pt(xs[0], ys[0]), mut arena, mut pending, move evs)
+    let closed = arena.close(1)
+    evs = drag_apply(mut drag, closed, move evs)
+    for i in 1..ts.len() {
+        let delta = pt(xs[i] - xs[i - 1], ys[i] - ys[i - 1])
+        let m = PointerEvent.move_ev(1, pt(xs[i], ys[i]), delta)
+        m.timestamp = ms(ts[i])
+        let p = Vec.new<ArenaAction>()
+        evs = drag.handle_event(m, mut arena, mut p, move evs)
+        evs = drag_apply(mut drag, p, move evs)
+    }
+    let last = ts.len() - 1
+    let up = PointerEvent.up(1, pt(xs[last], ys[last]))
+    up.timestamp = ms(ts[last])
+    let p2 = Vec.new<ArenaAction>()
+    evs = drag.handle_event(up, mut arena, mut p2, move evs)
+    let result = Velocity { pixels_per_second: pt(-1.0, -1.0) }
+    for e in evs {
+        match e {
+            .DragEnd { velocity, .. } => { result = velocity },
+            _ => {},
+        }
+    }
+    result
+}
+
+test "long press: early lift in a contested arena cancels exactly once and resets" {
+    let arena = GestureArenaManager.new()
+    let lp = LongPressGestureRecognizer.new(nd(1))
+    let evs = Vec.new<LongPressEvent>()
+    let pending = Vec.new<ArenaAction>()
+
+    evs = lp.add_pointer(lp_down(1, 0), pt(0.0, 0.0), mut arena, mut pending, move evs)
+    arena.add(1, nd(77))
+    let closed = arena.close(1)
+    evs = long_press_apply(mut lp, closed, move evs)
+    evs = lp.handle_event(lp_up(1, 200), mut arena, mut pending, move evs)
+    let names = long_press_names(evs)
+    assert count_name(names, "longPressDown") == 1
+    assert count_name(names, "longPressCancel") == 1
+
+    // No phantom long press after the finger lifted.
+    evs = lp.check_deadline(ms(600), mut arena, mut pending, move evs)
+    let names2 = long_press_names(evs)
+    assert count_name(names2, "longPressStart") == 0
+    assert count_name(names2, "longPress") == 0
+
+    // The recognizer is ready for a fresh press.
+    let arena2 = GestureArenaManager.new()
+    let evs2 = Vec.new<LongPressEvent>()
+    let pending2 = Vec.new<ArenaAction>()
+    evs2 = lp.add_pointer(lp_down(2, 1000), pt(0.0, 0.0), mut arena2, mut pending2, move evs2)
+    let closed2 = arena2.close(2)
+    evs2 = long_press_apply(mut lp, closed2, move evs2)
+    evs2 = lp.check_deadline(ms(1499), mut arena2, mut pending2, move evs2)
+    assert count_name(long_press_names(evs2), "longPressStart") == 0
+    evs2 = lp.check_deadline(ms(1500), mut arena2, mut pending2, move evs2)
+    evs2 = lp.handle_event(lp_up(2, 1600), mut arena2, mut pending2, move evs2)
+    let names3 = long_press_names(evs2)
+    assert count_name(names3, "longPressDown") == 1
+    assert count_name(names3, "longPressStart") == 1
+    assert count_name(names3, "longPress") == 1
+    assert count_name(names3, "longPressEnd") == 1
+    assert count_name(names3, "longPressUp") == 1
+    assert count_name(names3, "longPressCancel") == 0
+}
+
+test "long press: slop cancel in a contested arena cancels exactly once" {
+    let arena = GestureArenaManager.new()
+    let lp = LongPressGestureRecognizer.new(nd(1))
+    let evs = Vec.new<LongPressEvent>()
+    let pending = Vec.new<ArenaAction>()
+
+    evs = lp.add_pointer(lp_down(1, 0), pt(0.0, 0.0), mut arena, mut pending, move evs)
+    arena.add(1, nd(77))
+    let closed = arena.close(1)
+    evs = long_press_apply(mut lp, closed, move evs)
+    let mv = PointerEvent.move_ev(1, pt(30.0, 0.0), pt(30.0, 0.0))
+    mv.timestamp = ms(100)
+    evs = lp.handle_event(mv, mut arena, mut pending, move evs)
+    evs = lp.handle_event(lp_up(1, 200), mut arena, mut pending, move evs)
+    evs = lp.check_deadline(ms(600), mut arena, mut pending, move evs)
+    let names = long_press_names(evs)
+    assert count_name(names, "longPressCancel") == 1
+    assert count_name(names, "longPressStart") == 0
+    assert names.len() == 2
+}
+
+test "long press: losing the arena goes defunct without a phantom press" {
+    // Upstream PrimaryPointerGestureRecognizer.rejectGesture only marks the
+    // recognizer defunct; LongPressCancel is not emitted on arena loss.
+    let arena = GestureArenaManager.new()
+    let lp = LongPressGestureRecognizer.new(nd(1))
+    let evs = Vec.new<LongPressEvent>()
+    let pending = Vec.new<ArenaAction>()
+
+    evs = lp.add_pointer(lp_down(1, 0), pt(0.0, 0.0), mut arena, mut pending, move evs)
+    arena.add(1, nd(77))
+    let closed = arena.close(1)
+    evs = long_press_apply(mut lp, closed, move evs)
+    let won = arena.resolve(1, nd(77), GestureDisposition.Accepted)
+    evs = long_press_apply(mut lp, won, move evs)
+    evs = lp.check_deadline(ms(600), mut arena, mut pending, move evs)
+    evs = lp.handle_event(lp_up(1, 700), mut arena, mut pending, move evs)
+    let names = long_press_names(evs)
+    assert count_name(names, "longPressDown") == 1
+    assert names.len() == 1
+
+    // Next press works.
+    let arena2 = GestureArenaManager.new()
+    let evs2 = Vec.new<LongPressEvent>()
+    evs2 = lp.add_pointer(lp_down(2, 1000), pt(0.0, 0.0), mut arena2, mut pending, move evs2)
+    let closed2 = arena2.close(2)
+    evs2 = long_press_apply(mut lp, closed2, move evs2)
+    evs2 = lp.check_deadline(ms(1500), mut arena2, mut pending, move evs2)
+    assert count_name(long_press_names(evs2), "longPressStart") == 1
+}
+
+test "scale: up or cancel for an untracked pointer is ignored" {
+    let sc = ScaleGestureRecognizer.new(nd(1))
+    let evs = Vec.new<ScaleEvent>()
+    evs = sc.handle_event(PointerEvent.up(9, pt(0.0, 0.0)), move evs)
+    evs = sc.handle_event(PointerEvent.cancel(9, pt(0.0, 0.0)), move evs)
+    assert evs.len() == 0
+
+    evs = sc.add_pointer(PointerEvent.down(1, pt(0.0, 0.0)), move evs)
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(50.0, 0.0), pt(50.0, 0.0)), move evs)
+    evs = sc.handle_event(PointerEvent.up(1, pt(50.0, 0.0)), move evs)
+    assert count_name(scale_names(evs), "scaleEnd") == 1
+    evs = sc.handle_event(PointerEvent.up(9, pt(0.0, 0.0)), move evs)
+    evs = sc.handle_event(PointerEvent.up(1, pt(0.0, 0.0)), move evs)
+    assert count_name(scale_names(evs), "scaleEnd") == 1
+}
+
+test "scale: ScaleStart waits for kPanSlop focal movement" {
+    let sc = ScaleGestureRecognizer.new(nd(1))
+    let evs = Vec.new<ScaleEvent>()
+    evs = sc.add_pointer(PointerEvent.down(1, pt(0.0, 0.0)), move evs)
+    assert evs.len() == 0
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(36.0, 0.0), pt(36.0, 0.0)), move evs)
+    assert evs.len() == 0
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(37.0, 0.0), pt(1.0, 0.0)), move evs)
+    let names = scale_names(evs)
+    assert names.len() == 2
+    assert names[0] == "scaleStart"
+    assert names[1] == "scaleUpdate"
+    // Up without a start emits nothing.
+    let sc2 = ScaleGestureRecognizer.new(nd(2))
+    let evs2 = Vec.new<ScaleEvent>()
+    evs2 = sc2.add_pointer(PointerEvent.down(1, pt(0.0, 0.0)), move evs2)
+    evs2 = sc2.handle_event(PointerEvent.up(1, pt(0.0, 0.0)), move evs2)
+    assert evs2.len() == 0
+}
+
+test "scale: ScaleStart waits for kScaleSlop span change" {
+    let sc = ScaleGestureRecognizer.new(nd(1))
+    let evs = Vec.new<ScaleEvent>()
+    evs = sc.add_pointer(PointerEvent.down(1, pt(-50.0, 0.0)), move evs)
+    evs = sc.add_pointer(PointerEvent.down(2, pt(50.0, 0.0)), move evs)
+    assert evs.len() == 0
+    // Span 50 -> 59: focal moves 9 (< kPanSlop), span delta 9 (< kScaleSlop).
+    evs = sc.handle_event(PointerEvent.move_ev(2, pt(68.0, 0.0), pt(18.0, 0.0)), move evs)
+    assert evs.len() == 0
+    // Span 50 -> 69.5: span delta 19.5 > kScaleSlop.
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(-71.0, 0.0), pt(-21.0, 0.0)), move evs)
+    let names = scale_names(evs)
+    assert names.len() == 2
+    assert names[0] == "scaleStart"
+    match evs[1] {
+        .ScaleUpdate { scale, .. } => assert pulse_foundation.near_equal(scale, 69.5 / 50.0, 0.000001),
+        _ => assert false,
+    }
+}
+
+test "scale: changing the pointer count ends and restarts the gesture" {
+    let sc = ScaleGestureRecognizer.new(nd(1))
+    let evs = Vec.new<ScaleEvent>()
+    evs = sc.add_pointer(PointerEvent.down(1, pt(0.0, 0.0)), move evs)
+    evs = sc.accept(1, move evs)
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(1.0, 0.0), pt(1.0, 0.0)), move evs)
+    evs = sc.add_pointer(PointerEvent.down(2, pt(101.0, 0.0)), move evs)
+    let names = scale_names(evs)
+    // start (accept), update (move), end (reconfigure)
+    assert names.len() == 3
+    assert names[0] == "scaleStart"
+    assert names[1] == "scaleUpdate"
+    assert names[2] == "scaleEnd"
+    match evs[2] {
+        .ScaleEnd { pointer_count, .. } => assert pointer_count == 2,
+        _ => assert false,
+    }
+    // Next move restarts relative to the new two-finger baseline.
+    evs = sc.handle_event(PointerEvent.move_ev(2, pt(201.0, 0.0), pt(100.0, 0.0)), move evs)
+    let names2 = scale_names(evs)
+    assert names2.len() == 5
+    assert names2[3] == "scaleStart"
+    match evs[4] {
+        .ScaleUpdate { scale, pointer_count, .. } => {
+            assert pulse_foundation.near_equal(scale, 2.0, 0.000001)
+            assert pointer_count == 2
+        },
+        _ => assert false,
+    }
+    // First lift ends; the final lift emits nothing more.
+    evs = sc.handle_event(PointerEvent.up(2, pt(201.0, 0.0)), move evs)
+    evs = sc.handle_event(PointerEvent.up(1, pt(1.0, 0.0)), move evs)
+    assert count_name(scale_names(evs), "scaleEnd") == 2
+    assert scale_names(evs).len() == 6
+}
+
+test "drag: vertical fling clamps dy alone to kMaxFlingVelocity" {
+    let ts = Vec.new<i64>()
+    let xs = Vec.new<f64>()
+    let ys = Vec.new<f64>()
+    for i in 0..5 {
+        ts.push(i.to_i64() * 10)
+        xs.push(i.to_f64() * 200.0)
+        ys.push(i.to_f64() * 200.0)
+    }
+    let v = drag_end_velocity(.Vertical, ts, xs, ys)
+    assert v.pixels_per_second.dx == 0.0
+    assert pulse_foundation.near_equal(v.pixels_per_second.dy, 8000.0, 0.000001)
+    let h = drag_end_velocity(.Horizontal, ts, xs, ys)
+    assert pulse_foundation.near_equal(h.pixels_per_second.dx, 8000.0, 0.000001)
+    assert h.pixels_per_second.dy == 0.0
+    // Pan clamps the magnitude (Velocity.clampMagnitude).
+    let p = drag_end_velocity(.Pan, ts, xs, ys)
+    assert pulse_foundation.near_equal(p.pixels_per_second.distance(), 8000.0, 0.000001)
+    assert pulse_foundation.near_equal(p.pixels_per_second.dx, p.pixels_per_second.dy, 0.000001)
+}
+
+test "drag: vertical fling ignores off-axis speed and short distance" {
+    // Accept with a vertical move, then a 1000 px/s horizontal / 30 px/s
+    // vertical tail: |dy| < kMinFlingVelocity, so not a fling.
+    let ts = Vec.new<i64>()
+    let xs = Vec.new<f64>()
+    let ys = Vec.new<f64>()
+    ts.push(0); xs.push(0.0); ys.push(0.0)
+    ts.push(10); xs.push(0.0); ys.push(20.0)
+    ts.push(100); xs.push(10.0); ys.push(20.0)
+    ts.push(110); xs.push(20.0); ys.push(20.3)
+    ts.push(120); xs.push(30.0); ys.push(20.6)
+    ts.push(130); xs.push(40.0); ys.push(20.9)
+    let v = drag_end_velocity(.Vertical, ts, xs, ys)
+    assert v.pixels_per_second == pulse_geometry.OFFSET_ZERO
+
+    // 100 px/s vertical but only 3px of travel in the window: below
+    // minFlingDistance (kTouchSlop), so not a fling.
+    let ts2 = Vec.new<i64>()
+    let xs2 = Vec.new<f64>()
+    let ys2 = Vec.new<f64>()
+    ts2.push(0); xs2.push(0.0); ys2.push(0.0)
+    ts2.push(10); xs2.push(0.0); ys2.push(20.0)
+    ts2.push(100); xs2.push(0.0); ys2.push(20.0)
+    ts2.push(110); xs2.push(0.0); ys2.push(21.0)
+    ts2.push(120); xs2.push(0.0); ys2.push(22.0)
+    ts2.push(130); xs2.push(0.0); ys2.push(23.0)
+    let v2 = drag_end_velocity(.Vertical, ts2, xs2, ys2)
+    assert v2.pixels_per_second == pulse_geometry.OFFSET_ZERO
+}
+
+test "velocity: history is a bounded ring of 20 samples" {
+    let v = VelocityTracker.new()
+    for i in 0..100 {
+        v.add_position(ms(i.to_i64()), pt(i.to_f64() * 2.0, 0.0))
+    }
+    assert v.samples.len() == 20
+    // The newest 20 samples still fit 2000 px/s.
+    assert pulse_foundation.near_equal(v.get_velocity().pixels_per_second.dx, 2000.0, 0.01)
+    match v.get_velocity_estimate() {
+        .Some(est) => {
+            assert pulse_foundation.near_equal(est.offset.dx, 38.0, 0.000001)
+            assert est.duration.in_microseconds == 19000
+        },
+        .None => assert false,
+    }
+    assert VelocityTracker.new().get_velocity_estimate() is .None
 }
