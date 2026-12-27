@@ -1,0 +1,103 @@
+namespace pulse_test
+
+priv fn interval() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+test "counter trace through semantics, key and pointer arena" {
+    let tester = WidgetTester.new(pulse_geometry.Size.new(800.0, 600.0), 1.0)
+    tester.register_stateful_widget(pulse_widgets.counter_host_tag(), pulse_widgets.counter_widget_spec())
+    tester.binding.register_tap_handler(pulse_widgets.COUNTER_ACTION_ID, pulse_widgets.TapHandler {
+        state_id: pulse_widgets.COUNTER_STATE_ID, on_tap: pulse_widgets.counter_increment,
+    })
+    let first = tester.pump_widget(pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag()))
+    assert first.frame_number == 1
+    tester.assert_finds(.FindText { text: "0" }, finds_one_widget)?
+    assert tester.get_rect(.FindText { text: "0" })? == pulse_geometry.Rect.from_ltrb(393.0, 269.0, 407.0, 283.0)
+    assert tester.get_center(.FindByKey { key: .ValueStr("increment-button") })? == pulse_geometry.Offset.new(400.0, 307.0)
+    let events = tester.tap(.FindBySemanticsLabel { label: "Increment" })?
+    assert events.len() == 3
+    assert events[0] is .OnTapDown { .. }
+    assert events[1] is .OnTapUp { .. }
+    assert events[2] is .OnTap { .. }
+    tester.assert_finds(.FindText { text: "0" }, finds_one_widget)?
+    assert tester.pump(interval()).frame_number == 2
+    tester.assert_finds(.FindText { text: "1" }, finds_one_widget)?
+    tester.assert_finds(.FindBySemanticsValue { value: "1" }, finds_one_widget)?
+    assert tester.tap(.FindButtons)?.len() == 3
+    assert tester.pump_and_settle(interval(), 1)? == 1
+    assert tester.tap_at(pulse_geometry.Offset.new(700.0, 550.0)).is_empty()
+    assert tester.pump(interval()).frame_number == 3
+    let drag = tester.drag(.FindButtons, pulse_geometry.Offset.new(90.0, 0.0), 5)?
+    assert drag.len() == 2
+    assert drag[0] is .OnTapDown { .. }
+    assert drag[1] is .OnTapCancel { .. }
+    assert tester.pump(interval()).frame_number == 3
+    tester.assert_finds(.FindText { text: "2" }, finds_one_widget)?
+}
+
+priv fn repeat_forever(frame: u64) -> bool { frame > 0 }
+
+test "pumpAndSettle control test" {
+    let tester = WidgetTester.new(pulse_geometry.Size.new(320.0, 240.0), 2.0)
+    assert tester.pump_and_settle(interval(), 1)? == 1
+    assert tester.binding.frame_number() == 0
+    tester.post_frame = .Some(repeat_forever)
+    let _ = tester.pump_widget(pulse_widgets.center(pulse_widgets.text("tick")))
+    let timeout = try tester.pump_and_settle(interval(), 3)
+    assert timeout is .Err(TestTimeoutError.FrameLimit)
+    assert tester.binding.frame_number() == 4
+    assert tester.binding.has_scheduled_frame()
+    tester.post_frame = .None
+    assert tester.pump_and_settle(interval(), 2)? == 1
+    assert tester.binding.frame_number() == 5
+    assert !tester.binding.has_scheduled_frame()
+}
+
+test "duplicate text, ordered boxes, replacement and typed errors" {
+    let tester = WidgetTester.new(pulse_geometry.Size.new(320.0, 240.0), 2.0)
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.text("same"))
+    children.push(pulse_widgets.text("same"))
+    let _ = tester.pump_widget(pulse_widgets.column(.Min, .Start, .Center, move children))
+    let same = Finder.FindText { text: "same" }
+    tester.assert_finds(same, finds_n_widgets(2))?
+    tester.assert_finds(.FindTextContaining { substring: "am" }, finds_at_least_one_widget)?
+    let nodes = tester.find(same)
+    assert nodes[0].id != nodes[1].id
+    assert nodes[0].rect.top < nodes[1].rect.top
+    let ambiguous = try tester.tap(same)
+    assert ambiguous is .Err(FinderError.MultipleMatches)
+    let mismatch = try tester.assert_finds(same, finds_one_widget)
+    let .Err(detail) = mismatch else { fail FinderError.NoMatch }
+    assert detail.actual == 2
+    assert detail.expected == finds_one_widget
+    assert detail.finder == same
+    let _ = tester.pump_widget(pulse_widgets.center(pulse_widgets.text("new")))
+    tester.assert_finds(same, finds_nothing)?
+    let missing = try tester.get_rect(same)
+    assert missing is .Err(FinderError.NoMatch)
+    assert tester.get_center(.FindText { text: "new" })? == pulse_geometry.Offset.new(160.0, 120.0)
+    let invalid = try tester.drag(.FindText { text: "new" }, pulse_geometry.OFFSET_ZERO, 0)
+    assert invalid is .Err(FinderError.ZeroSteps)
+}
+
+test "keyed component bounds, slop boundary and recognizer cleanup" {
+    let tester = WidgetTester.new(pulse_geometry.Size.new(400.0, 200.0), 1.0)
+    let target = Finder.FindByKey { key: .ValueStr("target") }
+    let button = pulse_widgets.gesture_detector(33, pulse_widgets.sized_box(
+        .Some(100.0), .Some(60.0), pulse_widgets.center(pulse_widgets.text("press")),
+    ))
+    let _ = tester.pump_widget(pulse_widgets.center(pulse_widgets.with_key(move button, .ValueStr("target"))))
+    assert tester.get_rect(target)? == pulse_geometry.Rect.from_ltrb(150.0, 70.0, 250.0, 130.0)
+    let cancelled = tester.drag(target, pulse_geometry.Offset.new(18.1, 0.0), 1)?
+    assert cancelled.len() == 2
+    assert cancelled[1] is .OnTapCancel { .. }
+    let accepted = tester.drag(target, pulse_geometry.Offset.new(18.0, 0.0), 3)?
+    assert accepted.len() == 3
+    assert accepted[2] is .OnTap { .. }
+    let _ = tester.pump_widget(pulse_widgets.text("gone"))
+    assert !tester.binding.recognizer_live(33)
+    tester.assert_finds(target, finds_nothing)?
+    assert tester.tap_at(pulse_geometry.Offset.new(200.0, 100.0)).is_empty()
+}

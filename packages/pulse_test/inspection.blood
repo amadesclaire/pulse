@@ -1,0 +1,127 @@
+namespace pulse_test
+
+// WidgetsBinding keeps its render tree private. Project the mounted elements
+// into a layout-only PipelineOwner once per new frame. Component elements
+// share their child's box. Never use this projection for input dispatch.
+priv struct Inspection {
+    pipeline: pulse_rendering.PipelineOwner
+    boxes: Vec<pulse_foundation.NodeId>
+    nodes: Vec<FoundNode>
+}
+
+priv fn index_frame(mut t: WidgetTester) fails { pulse_foundation.FoundationError } {
+    let .Some(root) = t.binding.root_element_id() else { fail .InvalidState }
+    let .Some(view) = t.binding.element(root) else { fail .InvalidState }
+    let .Some(tree) = t.tree else { fail .InvalidState }
+    let index = Inspection {
+        pipeline: pulse_rendering.PipelineOwner.new(),
+        boxes: Vec.new<pulse_foundation.NodeId>(),
+        nodes: Vec.new<FoundNode>(),
+    }
+    let rid = index.pipeline.create_node(.View {
+        viewport_size: t.binding.viewport_size,
+        device_pixel_ratio: t.binding.device_pixel_ratio,
+    })
+    index.pipeline.set_root(.Some(rid))?
+    let child = project(mut index, t, view.children[0], tree, true)?
+    index.pipeline.set_child(rid, .Some(child))?
+    index.pipeline.flush_layout(pulse_display_list.FixedMetricTextMeasurer.flutter_test())
+    for i in 0..index.nodes.len() {
+        let rect = index.pipeline.global_rect(index.boxes[i])
+        index.nodes[i].rect = rect
+        index.nodes[i].center = rect.center()
+    }
+    t.nodes = move index.nodes
+}
+
+priv fn project(mut index: Inspection, t: WidgetTester, id: pulse_foundation.NodeId, widget: pulse_widgets.WidgetNode, implicit_label: bool) -> pulse_foundation.NodeId fails { pulse_foundation.FoundationError } {
+    let .Some(el) = t.binding.element(id) else { fail .NotFound }
+    if el.widget_tag != widget.kind.tag() { fail .InvalidState }
+    let slot = index.nodes.len()
+    let node = FoundNode {
+        id, key: el.widget_key.clone(),
+        rect: pulse_geometry.RECT_ZERO, center: pulse_geometry.OFFSET_ZERO,
+    }
+    if widget.kind is .Text { data, .. } {
+        node.text = .Some(data.clone())
+        if implicit_label { node.label = .Some(data.clone()) }
+    }
+    let child_labels = implicit_label
+    if widget.kind is .Semantics { label, value, is_button, explicit_child_nodes, .. } {
+        child_labels = explicit_child_nodes
+        node.label = .Some(label.clone())
+        node.value = .Some(value.clone())
+        node.is_button = is_button
+    }
+    index.nodes.push(move node)
+    index.boxes.push(pulse_foundation.NODE_ID_NONE)
+    let rid = match widget.kind {
+        .StatefulHost { state_id, tag } => {
+            let .Some(spec) = t.specs.lookup(tag) else { fail .NotFound }
+            let .Some(state) = t.binding.state(state_id) else { fail .NotFound }
+            let build = spec.build
+            project(mut index, t, el.children[0], build(state), child_labels)?
+        },
+        .Container { .. } => project(mut index, t, el.children[0], pulse_widgets.expand_container(widget.clone()), child_labels)?,
+        _ => {
+            let box_id = index.pipeline.create_node(layout_kind(widget))
+            let children = pulse_widgets.widget_children(widget)
+            if children.len() != el.children.len() { fail .InvalidState }
+            let ids = Vec.new<pulse_foundation.NodeId>()
+            for i in 0..children.len() {
+                ids.push(project(mut index, t, el.children[i], children[i], child_labels)?)
+            }
+            index.pipeline.set_children(box_id, move ids)?
+            box_id
+        },
+    }
+    index.boxes[slot] = rid
+    rid
+}
+
+// Layout mapping from pulse_widgets/binding.blood render_kind_for.
+// Flutter Authors, BSD-3-Clause (LICENSE.flutter).
+priv fn layout_kind(widget: pulse_widgets.WidgetNode) -> pulse_rendering.RenderObjectKind {
+    match widget.kind {
+        .Text { data, style, text_align } => pulse_rendering.RenderObjectKind.Paragraph {
+            text: data.clone(),
+            style,
+            text_align,
+            max_lines: .None,
+        },
+        .Center { .. } => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            width_factor: .None,
+            height_factor: .None,
+        },
+        .Align { alignment, .. } => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment,
+            width_factor: .None,
+            height_factor: .None,
+        },
+        .Padding { padding, .. } => pulse_rendering.RenderObjectKind.Padding { padding },
+        .SizedBox { width, height, .. } => pulse_rendering.RenderObjectKind.ConstrainedBox {
+            additional_constraints: pulse_geometry.BoxConstraints.tight_for(width, height),
+        },
+        .ConstrainedBox { constraints, .. } => pulse_rendering.RenderObjectKind.ConstrainedBox {
+            additional_constraints: constraints,
+        },
+        .DecoratedBox { decoration, .. } => pulse_rendering.RenderObjectKind.DecoratedBox { decoration },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
+            direction: pulse_rendering.Axis.Vertical,
+            main_axis_size,
+            main_axis_alignment,
+            cross_axis_alignment,
+            children_flex: Vec.new<u64>(),
+        },
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
+            direction: pulse_rendering.Axis.Horizontal,
+            main_axis_size,
+            main_axis_alignment,
+            cross_axis_alignment,
+            children_flex: Vec.new<u64>(),
+        },
+        .GestureDetector { behavior, .. } => .PointerListener { behavior, tap_target_id: .None },
+        _ => .SemanticsAnnotations { config: pulse_semantics.SemanticsConfiguration {} },
+    }
+}
