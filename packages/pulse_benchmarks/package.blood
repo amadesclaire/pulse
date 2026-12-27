@@ -1,0 +1,20 @@
+Package {
+    name: "pulse_benchmarks"
+    version: "0.1.0"
+    entry: "pulse_benchmarks.main"
+    deps: [
+        Dep { name: "pulse_foundation" }
+        Dep { name: "pulse_geometry" }
+        Dep { name: "pulse_scheduler" }
+        Dep { name: "pulse_display_list" }
+        Dep { name: "pulse_gestures" }
+        Dep { name: "pulse_semantics" }
+        Dep { name: "pulse_services" }
+        Dep { name: "pulse_rendering" }
+        Dep { name: "pulse_widgets" }
+        Dep { name: "pulse_scrolling" }
+        Dep { name: "pulse_compositor" }
+        Dep { name: "pulse_rasterizer" }
+        Dep { name: "pulse_engine" }
+    ]
+}

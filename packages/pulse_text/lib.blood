@@ -1,0 +1,11 @@
+namespace pulse_text
+
+/// Placeholder marker replaced by T-033 (TextSpan, ParagraphBuilder, TextPainter, word wrap, ellipsis, caret/selection hit-testing).
+pub fn package_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_text baseline smoke" {
+    assert package_ready()
+}

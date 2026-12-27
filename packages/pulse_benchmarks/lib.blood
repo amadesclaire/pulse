@@ -1,0 +1,15 @@
+namespace pulse_benchmarks
+
+/// Placeholder marker replaced by T-035 (Reproducible Pulse performance & frame-time benchmark suite).
+pub fn benchmarks_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+pub fn main() -> u8 {
+    if benchmarks_ready() { 0 } else { 1 }
+}
+
+test "pulse_benchmarks baseline smoke" {
+    assert benchmarks_ready()
+}

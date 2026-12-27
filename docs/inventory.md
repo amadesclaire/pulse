@@ -14,7 +14,7 @@
 | `physics` | 7 / 9 | `packages/pulse_physics` | T-011 | verified (`Tolerance`, `SpringSimulation`, `ScrollSpringSimulation`, `FrictionSimulation`, `BoundedFrictionSimulation`, `GravitySimulation`, `ClampedSimulation`, `Simulation`) | [T-011.md](evidence/T-011.md) |
 | `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | verified (`Curve`/`Curves`, `Double`/`Int`/`Step`/`Offset`/`Size`/`Rect`/`Color`/`Alignment`/`EdgeInsets`/`Curve` tweens, `AnimationStatus`, `Ticker`-driven `AnimationController`) | [T-012.md](evidence/T-012.md) |
 | `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006, T-026 | verified (`PointerEvent`, `HitTestResult`, `GestureArenaManager`, `TapGestureRecognizer`, `GestureBinding`, `VelocityTracker`, `DragGestureRecognizer`, `LongPressGestureRecognizer`, `DoubleTapGestureRecognizer`, `ScaleGestureRecognizer`) | [T-006.md](evidence/T-006.md), [T-026.md](evidence/T-026.md) |
-| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005 | implemented (subset verified: `EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer`; decorations/images pending) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
+| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005, T-034 | implemented (`EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer` verified; `BoxFit`/borders/gradients/shadows in T-034) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | verified (`BoxConstraints`, `PipelineOwner`, `RenderView`, `PositionedBox`, `ConstrainedBox`, `Padding`, `Flex`, `Paragraph`, `DecoratedBox`, `PointerListener`, `SemanticsAnnotations`, hit test, paint, semantics flush; slivers/scrolling pending) | [T-001.md](evidence/T-001.md), [T-008.md](evidence/T-008.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
 | `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
@@ -44,7 +44,7 @@
 | `display_list` | 171 | `packages/pulse_display_list` | T-005 | verified (core `Canvas`/`DisplayList` recorder, save/restore, clip/translate bounds, `Color`/`Paint`/`TextStyle`/`TextMeasurer` + pinned Flutter fixture parity) | [T-005.md](evidence/T-005.md) |
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | T-014 | verified (`LayerNode`/`LayerKind`, `SceneBuilder`, `Scene`, `compute_paint_bounds`, `flatten`, `compute_damage_rect`) | [T-014.md](evidence/T-014.md) |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | T-018 | verified (pure-Blood software RGBA8888 `DisplayList`/`Scene` rasterizer, SrcOver blending, bitmap font, PPM export, `GoldenDiff`; GPU/Metal pending) | [T-018.md](evidence/T-018.md) |
-| `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
+| `txt` (text layout & shaping) | 51 | `packages/pulse_text` | T-033 | scaffolded | — |
 | `runtime` & `shell/common` | 142 | `packages/pulse_engine` | T-027 | verified (`ViewConfiguration`, `AppLifecycleState`, `PlatformDispatcher`, unified `PulseEngine` shell, hot-reload `reassemble` preserving `StatefulHost` state) | [T-027.md](evidence/T-027.md) |
 
 ## 4. Platform Embedders & Runners (`engine/src/flutter/shell/platform/*`)
@@ -55,7 +55,7 @@
 | iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | T-031 | scaffolded | — |
 | Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | T-024 | verified (`@export` Web/Wasm ABI, `WebSurfaceHost`, Canvas2D/DOM ARIA runner `index.html` + `pulse_host.js`; temporary C state slot `native/slot.c` bridged & tracked; live browser run untested) | [T-024.md](evidence/T-024.md) |
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | T-029 | scaffolded | — |
-| Windows (`windows`) | 187 | `embedders/pulse_windows` | T-030 | scaffolded | — |
+| Windows (`windows`) | 187 | `embedders/pulse_windows` | T-030 | verified (Win32 VK keymap, DPI scaling, UIA a11y mapper, `WindowsEmbedderHost`, Win32/DIBSection C host; live Windows host runtime untested on macOS) | [T-030.md](evidence/T-030.md) |
 | Android (`android`) | 367 | `embedders/pulse_android` | T-031 | scaffolded | — |
 | C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | T-025 | verified (`@export` C Embedder ABI, `--emit staticlib --emit-header`, verified end-to-end with `clang` C host binary; temporary C state store tracked) | [T-025.md](evidence/T-025.md) |
 
