@@ -1,0 +1,269 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/tap.dart and the slop /
+// primary-pointer rules from recognizer.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Callbacks become TapEvent values. The kPressTimeout deadline is not
+// scheduled here: Pulse gesture tests drive a deterministic event sequence,
+// and a single arena member already wins on close (emitting OnTapDown).
+
+/// Details for OnTapDown (`TapDownDetails`).
+@derive(Copy, Eq, Show)
+pub struct TapDownDetails {
+    pub global_position: pulse_geometry.Offset
+    pub local_position: pulse_geometry.Offset
+    pub kind: PointerDeviceKind
+}
+
+/// Details for OnTapUp (`TapUpDetails`).
+@derive(Copy, Eq, Show)
+pub struct TapUpDetails {
+    pub global_position: pulse_geometry.Offset
+    pub local_position: pulse_geometry.Offset
+    pub kind: PointerDeviceKind
+}
+
+/// Tap callback sequence emitted by TapGestureRecognizer.
+@derive(Copy, Eq, Show)
+pub enum TapEvent {
+    OnTapDown { target: pulse_foundation.NodeId, details: TapDownDetails },
+    OnTapUp { target: pulse_foundation.NodeId, details: TapUpDetails },
+    OnTap { target: pulse_foundation.NodeId },
+    OnTapCancel { target: pulse_foundation.NodeId },
+}
+
+@derive(Copy, Eq, Show)
+enum RecognizerState {
+    Ready,
+    Possible,
+    Defunct,
+}
+
+/// Recognizes a primary-button tap for one target node.
+pub struct TapGestureRecognizer {
+    pub target: pulse_foundation.NodeId
+    pub bounds: Option<pulse_geometry.Rect>
+    pub local_transform: Option<pulse_geometry.Offset>
+    priv state: RecognizerState
+    priv primary_pointer: Option<u64>
+    priv initial_global: pulse_geometry.Offset
+    priv down_event: Option<PointerEvent>
+    priv up_event: Option<PointerEvent>
+    priv down_local: pulse_geometry.Offset
+    priv sent_tap_down: bool
+    priv won_arena: bool
+    priv gesture_accepted: bool
+}
+
+pub fn TapGestureRecognizer.new(target: pulse_foundation.NodeId) -> TapGestureRecognizer {
+    TapGestureRecognizer {
+        target,
+        bounds: .None,
+        local_transform: .None,
+        state: .Ready,
+        primary_pointer: .None,
+        initial_global: pulse_geometry.OFFSET_ZERO,
+        down_event: .None,
+        up_event: .None,
+        down_local: pulse_geometry.OFFSET_ZERO,
+        sent_tap_down: false,
+        won_arena: false,
+        gesture_accepted: false,
+    }
+}
+
+pub fn TapGestureRecognizer.bounded(target: pulse_foundation.NodeId, bounds: pulse_geometry.Rect) -> TapGestureRecognizer {
+    let r = TapGestureRecognizer.new(target)
+    r.bounds = .Some(bounds)
+    r
+}
+
+pub fn TapGestureRecognizer.hits(r: TapGestureRecognizer, position: pulse_geometry.Offset) -> bool {
+    match r.bounds {
+        .None => true,
+        .Some(rect) => rect.contains(position),
+    }
+}
+
+pub fn TapGestureRecognizer.local_of(r: TapGestureRecognizer, global: pulse_geometry.Offset, hit_local: Option<pulse_geometry.Offset>) -> pulse_geometry.Offset {
+    match hit_local {
+        .Some(local) => local,
+        .None => {
+            match r.local_transform {
+                .Some(offset) => global.add(offset),
+                .None => global,
+            }
+        },
+    }
+}
+
+priv fn TapGestureRecognizer.reset_tracking(mut r: TapGestureRecognizer) {
+    r.sent_tap_down = false
+    r.won_arena = false
+    r.up_event = .None
+    r.down_event = .None
+    r.gesture_accepted = false
+    r.primary_pointer = .None
+    r.state = .Ready
+}
+
+priv fn TapGestureRecognizer.check_down(mut r: TapGestureRecognizer, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    if r.sent_tap_down {
+        return events
+    }
+    if r.down_event is .Some(down) {
+        events.push(TapEvent.OnTapDown {
+            target: r.target,
+            details: TapDownDetails {
+                global_position: down.position,
+                local_position: r.down_local,
+                kind: down.device_kind,
+            },
+        })
+        r.sent_tap_down = true
+    }
+    events
+}
+
+priv fn TapGestureRecognizer.check_up(mut r: TapGestureRecognizer, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    if !r.won_arena {
+        return events
+    }
+    if r.up_event is .Some(up) {
+        events.push(TapEvent.OnTapUp {
+            target: r.target,
+            details: TapUpDetails {
+                global_position: up.position,
+                local_position: r.local_of(up.position, .None),
+                kind: up.device_kind,
+            },
+        })
+        events.push(TapEvent.OnTap { target: r.target })
+        r.reset_tracking()
+    }
+    events
+}
+
+priv fn TapGestureRecognizer.emit_cancel(mut r: TapGestureRecognizer, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    if r.sent_tap_down {
+        events.push(TapEvent.OnTapCancel { target: r.target })
+    }
+    events
+}
+
+/// Start tracking a primary pointer down. Returns true when the recognizer
+/// joined the arena.
+pub fn TapGestureRecognizer.handle_down(mut r: TapGestureRecognizer, event: PointerEvent, local: pulse_geometry.Offset) -> bool {
+    if event.buttons != K_PRIMARY_BUTTON {
+        return false
+    }
+    if r.state == RecognizerState.Ready {
+        if r.down_event is .Some(_) && r.up_event is .Some(_) {
+            r.reset_tracking()
+        }
+        r.down_event = .Some(event)
+        r.down_local = local
+        r.primary_pointer = .Some(event.pointer)
+        r.initial_global = event.position
+        r.state = .Possible
+        r.up_event = .None
+        r.sent_tap_down = false
+        r.won_arena = false
+        r.gesture_accepted = false
+        return true
+    }
+    // Extra pointers during an in-flight tap are ignored (one sequence).
+    false
+}
+
+priv fn global_distance(event: PointerEvent, initial: pulse_geometry.Offset) -> f64 {
+    event.position.sub(initial).distance()
+}
+
+/// Handle move / up / cancel for a tracked pointer.
+///
+/// `resolve_rejected` is set when the recognizer wants the arena to reject it.
+pub fn TapGestureRecognizer.handle_event(mut r: TapGestureRecognizer, event: PointerEvent, move events: Vec<TapEvent>) -> (Vec<TapEvent>, bool) {
+    let reject = false
+    if r.primary_pointer is .Some(primary) {
+        if event.pointer != primary {
+            return (events, false)
+        }
+    } else {
+        return (events, false)
+    }
+
+    if r.state != RecognizerState.Possible {
+        if event.kind == PointerEventKind.Up || event.kind == PointerEventKind.Cancel {
+            r.reset_tracking()
+        }
+        return (events, false)
+    }
+
+    match event.kind {
+        .Move => {
+            let dist = global_distance(event, r.initial_global)
+            if dist > K_TOUCH_SLOP {
+                reject = true
+                if r.won_arena && r.sent_tap_down {
+                    events = r.emit_cancel(move events)
+                    r.reset_tracking()
+                    r.state = .Defunct
+                } else {
+                    r.state = .Defunct
+                    r.sent_tap_down = false
+                    r.won_arena = false
+                    r.gesture_accepted = false
+                }
+            }
+        },
+        .Up => {
+            r.up_event = .Some(event)
+            events = r.check_up(move events)
+            if r.up_event is .None {
+                // check_up reset after a completed tap.
+            } else {
+                // Still waiting to win the arena; keep tracking until up is
+                // processed by accept. Stop treating the pointer as down.
+            }
+        },
+        .Cancel => {
+            reject = true
+            events = r.emit_cancel(move events)
+            r.reset_tracking()
+        },
+        .Down => {},
+    }
+    (events, reject)
+}
+
+pub fn TapGestureRecognizer.accept(mut r: TapGestureRecognizer, pointer: u64, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    if r.primary_pointer is .Some(primary) {
+        if pointer == primary {
+            r.gesture_accepted = true
+            events = r.check_down(move events)
+            r.won_arena = true
+            events = r.check_up(move events)
+        }
+    }
+    events
+}
+
+pub fn TapGestureRecognizer.reject(mut r: TapGestureRecognizer, pointer: u64, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    if r.primary_pointer is .Some(primary) {
+        if pointer == primary && r.state == RecognizerState.Possible {
+            events = r.emit_cancel(move events)
+            r.reset_tracking()
+            r.state = .Defunct
+        }
+    }
+    events
+}
+
+pub fn TapGestureRecognizer.is_tracking(r: TapGestureRecognizer, pointer: u64) -> bool {
+    match r.primary_pointer {
+        .Some(p) => p == pointer && r.state != RecognizerState.Ready,
+        .None => false,
+    }
+}

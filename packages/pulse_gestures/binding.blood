@@ -1,0 +1,198 @@
+namespace pulse_gestures
+
+// Pulse GestureBinding: routes pointer events through hit-test targets,
+// TapGestureRecognizers, and GestureArenaManager.
+//
+// Flutter equivalents:
+//   packages/flutter/lib/src/gestures/binding.dart  (dispatchEvent / handleEvent)
+//   packages/flutter/lib/src/rendering/proxy_box.dart (RenderPointerListener.addPointer)
+//
+// On Down the caller may supply a HitTestResult (from pulse_rendering later).
+// When the result is None, the binding hit-tests registered recognizers by
+// optional bounding Rect so the counter tap fixture can run headlessly.
+
+pub struct GestureBinding {
+    priv arena: GestureArenaManager
+    priv hit_tests: Map<u64, HitTestResult>
+    priv recognizers: Vec<TapGestureRecognizer>
+    priv pending_members: Map<u64, Vec<pulse_foundation.NodeId>>
+    priv pending_holds: Map<u64, bool>
+}
+
+pub fn GestureBinding.new() -> GestureBinding {
+    GestureBinding {
+        arena: GestureArenaManager.new(),
+        hit_tests: Map.new<u64, HitTestResult>(),
+        recognizers: Vec.new<TapGestureRecognizer>(),
+        pending_members: Map.new<u64, Vec<pulse_foundation.NodeId>>(),
+        pending_holds: Map.new<u64, bool>(),
+    }
+}
+
+pub fn GestureBinding.register_tap(mut b: GestureBinding, move recognizer: TapGestureRecognizer) {
+    b.recognizers.push(move recognizer)
+}
+
+/// Queue an extra arena member to join on the next down for `pointer`.
+/// Used by tests that reproduce Flutter's hold/compete sequences.
+pub fn GestureBinding.add_arena_member(mut b: GestureBinding, pointer: u64, member: pulse_foundation.NodeId) {
+    if b.arena.arenas.contains(pointer) {
+        b.arena.add(pointer, member)
+        return
+    }
+    if b.pending_members.contains(pointer) {
+        let list = b.pending_members.remove(pointer).unwrap_or(Vec.new<pulse_foundation.NodeId>())
+        list.push(member)
+        b.pending_members.insert(pointer, move list)
+    } else {
+        let list = Vec.new<pulse_foundation.NodeId>()
+        list.push(member)
+        b.pending_members.insert(pointer, move list)
+    }
+}
+
+/// Hold the arena for `pointer`. If the arena is not open yet, the hold is
+/// applied after members join and before close on the next down.
+pub fn GestureBinding.hold_pointer(mut b: GestureBinding, pointer: u64) {
+    if b.arena.arenas.contains(pointer) {
+        b.arena.hold(pointer)
+    } else {
+        b.pending_holds.insert(pointer, true)
+    }
+}
+
+priv fn find_recognizer_index(recognizers: Vec<TapGestureRecognizer>, target: pulse_foundation.NodeId) -> Option<u64> {
+    recognizers.find_index { r => r.target == target }
+}
+
+priv fn apply_arena_actions(mut b: GestureBinding, actions: Vec<ArenaAction>, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    for action in actions {
+        match action {
+            .Accept { pointer, member } => {
+                let idx = find_recognizer_index(b.recognizers, member)
+                if idx is .Some(i) {
+                    events = b.recognizers[i].accept(pointer, move events)
+                }
+            },
+            .Reject { pointer, member } => {
+                let idx = find_recognizer_index(b.recognizers, member)
+                if idx is .Some(i) {
+                    events = b.recognizers[i].reject(pointer, move events)
+                }
+            },
+        }
+    }
+    events
+}
+
+priv fn synthesize_hit_test(b: GestureBinding, position: pulse_geometry.Offset) -> HitTestResult {
+    let hit = HitTestResult.new()
+    for rec in b.recognizers {
+        if rec.hits(position) {
+            let local = rec.local_of(position, .None)
+            hit.add(HitTestEntry { target: rec.target, local_position: local })
+        }
+    }
+    hit
+}
+
+priv fn copy_path(hit: HitTestResult) -> Vec<HitTestEntry> {
+    let path = Vec.new<HitTestEntry>()
+    for e in hit.path() {
+        path.push(e)
+    }
+    path
+}
+
+priv fn route_down(mut b: GestureBinding, event: PointerEvent, path: Vec<HitTestEntry>, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    for entry in path {
+        let idx = find_recognizer_index(b.recognizers, entry.target)
+        if idx is .Some(i) {
+            let local = b.recognizers[i].local_of(event.position, .Some(entry.local_position))
+            if b.recognizers[i].handle_down(event, local) {
+                let target = b.recognizers[i].target
+                b.arena.add(event.pointer, target)
+            }
+        }
+    }
+    events
+}
+
+priv fn route_tracked(mut b: GestureBinding, event: PointerEvent, path: Vec<HitTestEntry>, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    for entry in path {
+        let idx = find_recognizer_index(b.recognizers, entry.target)
+        if idx is .Some(i) {
+            if b.recognizers[i].is_tracking(event.pointer) {
+                let target = b.recognizers[i].target
+                let outcome = b.recognizers[i].handle_event(event, move events)
+                events = outcome.0
+                if outcome.1 {
+                    let actions = b.arena.resolve(event.pointer, target, GestureDisposition.Rejected)
+                    events = apply_arena_actions(mut b, actions, move events)
+                }
+            }
+        }
+    }
+    events
+}
+
+priv fn saved_path(b: GestureBinding, pointer: u64) -> Vec<HitTestEntry> {
+    match b.hit_tests.get_view(pointer) {
+        .Some(hit) => copy_path(hit),
+        .None => Vec.new<HitTestEntry>(),
+    }
+}
+
+/// Dispatch a pointer event. See ticket T-006 for per-phase routing.
+pub fn GestureBinding.dispatch_pointer_event(mut b: GestureBinding, event: PointerEvent, move hit_test_result: Option<HitTestResult>) -> Vec<TapEvent> {
+    let events = Vec.new<TapEvent>()
+    match event.kind {
+        .Down => {
+            let hit = match hit_test_result {
+                .Some(provided) => provided,
+                .None => synthesize_hit_test(b, event.position),
+            }
+            let path = copy_path(hit)
+            b.hit_tests.insert(event.pointer, move hit)
+            events = route_down(mut b, event, path, move events)
+            if b.pending_members.contains(event.pointer) {
+                let extras = b.pending_members.remove(event.pointer).unwrap_or(Vec.new<pulse_foundation.NodeId>())
+                for member in extras {
+                    b.arena.add(event.pointer, member)
+                }
+            }
+            if b.pending_holds.contains(event.pointer) {
+                let _h = b.pending_holds.remove(event.pointer)
+                b.arena.hold(event.pointer)
+            }
+            let closed = b.arena.close(event.pointer)
+            apply_arena_actions(mut b, closed, move events)
+        },
+        .Move => {
+            let path = saved_path(b, event.pointer)
+            route_tracked(mut b, event, path, move events)
+        },
+        .Up => {
+            let path = saved_path(b, event.pointer)
+            events = route_tracked(mut b, event, path, move events)
+            let swept = b.arena.sweep(event.pointer)
+            events = apply_arena_actions(mut b, swept, move events)
+            let _cleared = b.hit_tests.remove(event.pointer)
+            events
+        },
+        .Cancel => {
+            let path = saved_path(b, event.pointer)
+            events = route_tracked(mut b, event, path, move events)
+            let swept = b.arena.sweep(event.pointer)
+            events = apply_arena_actions(mut b, swept, move events)
+            let _cleared = b.hit_tests.remove(event.pointer)
+            events
+        },
+    }
+}
+
+/// Resolve an arena member and deliver the resulting tap events.
+pub fn GestureBinding.resolve_arena(mut b: GestureBinding, pointer: u64, member: pulse_foundation.NodeId, disposition: GestureDisposition) -> Vec<TapEvent> {
+    let actions = b.arena.resolve(pointer, member, disposition)
+    apply_arena_actions(mut b, actions, Vec.new<TapEvent>())
+}

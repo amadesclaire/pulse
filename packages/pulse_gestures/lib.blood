@@ -1,6 +1,23 @@
 namespace pulse_gestures
 
-/// Placeholder marker replaced by T-006 (PointerEvents, HitTestResult, GestureArena, TapGestureRecognizer).
+// pulse_gestures: Blood port of Flutter's pointer events, hit testing,
+// gesture arena, and tap recognition.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/gestures/constants.dart -> constants.blood
+//   packages/flutter/lib/src/gestures/events.dart    -> events.blood
+//   packages/flutter/lib/src/gestures/hit_test.dart  -> hit_test.blood
+//   packages/flutter/lib/src/gestures/arena.dart     -> arena.blood
+//   packages/flutter/lib/src/gestures/tap.dart       -> tap.blood
+//   packages/flutter/lib/src/gestures/binding.dart   -> binding.blood
+//
+// API mapping: Dart callbacks become TapEvent / ArenaAction values.
+// GestureArenaMember identity is pulse_foundation.NodeId. Hit-test transforms
+// are translations (`push_offset` / `pop_offset`). The default arena winner
+// is chosen synchronously on close rather than in a microtask.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _z = pulse_foundation.DURATION_ZERO
     let _o = pulse_geometry.OFFSET_ZERO

@@ -1,0 +1,79 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/hit_test.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// HitTestTarget identity is a pulse_foundation.NodeId (Pulse arena handle)
+// rather than a Dart object. Transforms are translations only; render boxes
+// push the inverse child offset via push_offset, matching
+// RenderBox.addWithPaintOffset / HitTestResult.pushOffset.
+
+/// One hit-test path entry: the target and the pointer in that target's local
+/// coordinates.
+@derive(Copy, Eq, Show)
+pub struct HitTestEntry {
+    pub target: pulse_foundation.NodeId
+    pub local_position: pulse_geometry.Offset
+}
+
+/// Accumulated hit-test path plus a translation stack.
+pub struct HitTestResult {
+    priv entries: Vec<HitTestEntry>
+    priv offset_stack: Vec<pulse_geometry.Offset>
+    priv accumulated: pulse_geometry.Offset
+}
+
+pub fn HitTestResult.new() -> HitTestResult {
+    HitTestResult {
+        entries: Vec.new<HitTestEntry>(),
+        offset_stack: Vec.new<pulse_geometry.Offset>(),
+        accumulated: pulse_geometry.OFFSET_ZERO,
+    }
+}
+
+/// Append an entry. Flutter records most-specific (leaf) targets first.
+pub fn HitTestResult.add(mut r: HitTestResult, entry: HitTestEntry) {
+    r.entries.push(entry)
+}
+
+/// Borrowed path, most-specific first.
+pub fn HitTestResult.path(r: HitTestResult) -> [HitTestEntry] {
+    r.entries.view_of()
+}
+
+pub fn HitTestResult.len(r: HitTestResult) -> u64 {
+    r.entries.len()
+}
+
+pub fn HitTestResult.is_empty(r: HitTestResult) -> bool {
+    r.entries.is_empty()
+}
+
+/// Push a translation applied to subsequent local positions.
+///
+/// `offset` is the event-space translation (typically the negation of the
+/// child's paint offset), matching Flutter `HitTestResult.pushOffset`.
+pub fn HitTestResult.push_offset(mut r: HitTestResult, offset: pulse_geometry.Offset) {
+    r.offset_stack.push(offset)
+    r.accumulated = r.accumulated.add(offset)
+}
+
+/// Pop the most recently pushed translation.
+pub fn HitTestResult.pop_offset(mut r: HitTestResult) {
+    assert !r.offset_stack.is_empty()
+    let popped = r.offset_stack.try_pop()
+    if popped is .Some(offset) {
+        r.accumulated = r.accumulated.sub(offset)
+    }
+}
+
+/// Current accumulated translation from global coordinates to the active local
+/// space.
+pub fn HitTestResult.current_offset(r: HitTestResult) -> pulse_geometry.Offset {
+    r.accumulated
+}
+
+/// Map a global position into the current local coordinate space.
+pub fn HitTestResult.to_local(r: HitTestResult, global: pulse_geometry.Offset) -> pulse_geometry.Offset {
+    global.add(r.accumulated)
+}
