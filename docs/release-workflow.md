@@ -24,12 +24,12 @@ Workspace gate used by CI-style verification:
 bash scripts/verify.sh
 ```
 
-Observed on this tree after the T-044 gallery expansion:
+Observed on this tree at T-049 (base `0e206bf`):
 
 ```text
 blood 0.0.24 (store vintage #e480e909)
 ok: check
-ok listed=0 picked=985 executed=985 passed=985 failed=0 skipped=0 refused=0
+ok listed=0 picked=1164 executed=1164 passed=1164 failed=0 skipped=0 refused=0
 ok: built pulse_counter_app.main -> /tmp/pulse_verify_counter_bin
 ok: built pulse_gallery_app.main -> /tmp/pulse_verify_gallery_bin
 ok: built pulse_cli.main -> /tmp/pulse_verify_cli_bin
@@ -56,6 +56,54 @@ blood test apps/counter --show-output
 blood build pulse_counter_app.main -o /tmp/pulse_counter
 /tmp/pulse_counter --headless-check
 ```
+
+### Full-matrix gate
+
+```sh
+bash scripts/verify_full.sh
+```
+
+This runs `scripts/verify.sh` and then, in order: the C embedder ABI host
+(`verify_c_abi.sh`), the Linux headless host plus GTK syntax/build check
+(`verify_host.sh`), the Node web host check (`host_verify.js`), the CLI
+resident hot-reload end-to-end test (`resident_test.sh`), the counter
+`--headless-check`, the gallery walkthrough, the release benchmarks, and
+`generate_traces.sh --verify` against the pinned Flutter SDK. Each stage must
+print its own success line; an exit code of 0 without it fails the run. Build
+products go to a temporary directory that is removed afterwards.
+
+Observed on the founding Mac at T-049:
+
+```text
+blood tests:      picked=1164 executed=1164 passed=1164 failed=0
+gallery:          steps=61 failed=0
+trace fixtures:   9/9 byte-identical to Flutter 6655482ec06e547f90abf8ae7590466f4415978d
+==> verify_full OK
+```
+
+The stage table and timings are in the [README](../README.md#full-matrix).
+Full logs are in [evidence/T-049.md](evidence/T-049.md).
+
+### Release benchmarks
+
+```sh
+blood build pulse_benchmarks.main --release -o /tmp/pulse_bench
+/tmp/pulse_bench          # or --quick
+```
+
+Each of the 6 kernels prints one JSON line. The binary exits 1 if any
+checksum differs from its expected value. One run at T-049:
+
+```text
+{"name":"bench_geometry_constraints", "iterations":10000, "total_us":63, "per_iter_ns":6, "checksum":1505000}
+{"name":"bench_render_layout_paint", "iterations":100, "total_us":1222, "per_iter_ns":12229, "checksum":42150}
+{"name":"bench_virtualized_listview_scroll", "iterations":500, "total_us":1529, "per_iter_ns":3059, "checksum":34982500}
+{"name":"bench_software_rasterizer", "iterations":20, "total_us":6746, "per_iter_ns":337341, "checksum":10096064007578201316}
+{"name":"bench_standard_codec", "iterations":1000, "total_us":189, "per_iter_ns":189, "checksum":156716}
+{"name":"bench_semantics_diff", "iterations":200, "total_us":2256, "per_iter_ns":11282, "checksum":10200}
+```
+
+Timings vary between runs. Checksums must not.
 
 ## 3. Build the developer CLI
 
@@ -161,7 +209,9 @@ Ordinary programs:
 ```
 
 Resident hot reload (`pulse run --hot`, the default) expects an app that
-serves `pulse_vm_service` on stdin/stdout and `build/pulse.sock`. Then:
+serves `pulse_vm_service` on stdin/stdout and `build/pulse.sock`. The
+end-to-end check is `sh tools/pulse_cli/resident_test.sh <pulse-cli>`, run
+from the repository root (also part of `verify_full.sh`). Then:
 
 ```sh
 /tmp/pulse reload
@@ -177,21 +227,23 @@ rather than the CLI dylib path.
 
 A releasable host build is:
 
-1. Pins verified
-2. `scripts/verify.sh` exit 0
-3. Gallery walkthrough exit 0
-4. Counter `--headless-check` exit 0
-5. `pulse build macos` produced a non-empty `app` and `pulse_package.json`
+1. `bash scripts/verify_full.sh` exit 0. This covers the pins,
+   `scripts/verify.sh`, the C ABI, Linux and web host checks, CLI resident
+   hot reload, the gallery walkthrough, counter `--headless-check`, release
+   benchmarks and 9/9 Flutter trace fixtures.
+2. `pulse build macos` produced a non-empty `app` and `pulse_package.json`
 
 Still outside this workflow:
 
 - Store-signed iOS/Android packages
 - Linux/Windows artifacts built on those hosts (embedders exist; this Mac
   cannot produce those binaries)
-- A successful `wasm32-wasip1` web artifact on Apple Clang
+- A successful `wasm32-wasip1` web artifact on Apple Clang, and a live
+  browser run of `pulse_host.js`
+- An on-screen Metal (`CAMetalLayer`) presenter; Metal is verified off-screen
 - Publishing to a package registry
 - Pixel-identical Flutter goldens for every screen
 
-Record the Blood version, Flutter pin, `verify.sh` output and packaging
+Record the Blood version, Flutter pin, `verify_full.sh` summary and packaging
 manifest with any candidate binary. Differences from Flutter that affect
 users are listed in [deviations.md](deviations.md).
