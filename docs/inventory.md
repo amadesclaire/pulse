@@ -18,7 +18,7 @@
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | verified (`BoxConstraints`, `PipelineOwner`, `RenderView`, `PositionedBox`, `ConstrainedBox`, `Padding`, `Flex`, `Paragraph`, `DecoratedBox`, `PointerListener`, `SemanticsAnnotations`, hit test, paint, semantics flush; slivers/scrolling pending) | [T-001.md](evidence/T-001.md), [T-008.md](evidence/T-008.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
 | `services` | 53 / 43 | `packages/pulse_services` | T-013 | verified (`StandardMessageCodec`, `StandardMethodCodec`, `BinaryMessenger`/`MethodChannel`, `TextEditingValue`/`TextSelection`, `HardwareKeyboard`/`KeyEvent`) | [T-013.md](evidence/T-013.md) |
-| `widgets` | 186 / 387 | `packages/pulse_widgets`, `packages/pulse_navigation`, `packages/pulse_scrolling`, `packages/pulse_text_input` | T-009, T-019, T-022, T-023 | verified (core `WidgetNode`/`Element`/`BuildOwner`/`WidgetsBinding`/`StatefulHost`, headless counter parity, `Navigator`/`Route`/`update_pages`, `ScrollPhysics`/`ScrollPosition`/`ScrollController`/`Sliver`/virtualized `ListView`; editable text/IME T-023 in progress) | [T-009.md](evidence/T-009.md), [T-019.md](evidence/T-019.md), [T-022.md](evidence/T-022.md) |
+| `widgets` | 186 / 387 | `packages/pulse_widgets`, `packages/pulse_navigation`, `packages/pulse_scrolling`, `packages/pulse_text_input` | T-009, T-019, T-022, T-023 | verified (`WidgetNode`/`Element`/`BuildOwner`/`WidgetsBinding`/`StatefulHost`, headless counter parity, `Navigator`/`Route`/`update_pages`, `ScrollPhysics`/`ScrollPosition`/`Sliver`/virtualized `ListView`, `FocusManager`/`TextEditingController`/`EditableText`/IME/`TextField`) | [T-009.md](evidence/T-009.md), [T-019.md](evidence/T-019.md), [T-022.md](evidence/T-022.md), [T-023.md](evidence/T-023.md) |
 | `material` | 198 / 195 | `packages/pulse_material` | T-020 | verified (core Material 3: `ThemeData`, `ColorScheme`, `MaterialColors`, `TextTheme`, `AppBar`, `Scaffold`, `ElevatedButton`, `TextButton`, `FloatingActionButton`, `Card`, `Checkbox`, `Switch`; remaining Material widgets pending) | [T-020.md](evidence/T-020.md) |
 | `cupertino` | 52 / 55 | `packages/pulse_cupertino` | T-021 | queued (unblocked by T-009) | — |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
@@ -45,7 +45,7 @@
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | T-014 | verified (`LayerNode`/`LayerKind`, `SceneBuilder`, `Scene`, `compute_paint_bounds`, `flatten`, `compute_damage_rect`) | [T-014.md](evidence/T-014.md) |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | T-018 | verified (pure-Blood software RGBA8888 `DisplayList`/`Scene` rasterizer, SrcOver blending, bitmap font, PPM export, `GoldenDiff`; GPU/Metal pending) | [T-018.md](evidence/T-018.md) |
 | `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
-| `runtime` & `shell/common` | 142 | `packages/pulse_engine` | TBD | missing | — |
+| `runtime` & `shell/common` | 142 | `packages/pulse_engine` | T-027 | scaffolded | — |
 
 ## 4. Platform Embedders & Runners (`engine/src/flutter/shell/platform/*`)
 
@@ -57,7 +57,7 @@
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | TBD | missing | — |
 | Windows (`windows`) | 187 | `embedders/pulse_windows` | TBD | missing | — |
 | Android (`android`) | 367 | `embedders/pulse_android` | TBD | missing | — |
-| C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | TBD | missing | — |
+| C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | T-025 | scaffolded | — |
 
 ## 5. Reference Fixtures & Benchmarks
 

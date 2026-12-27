@@ -1,0 +1,11 @@
+namespace pulse_embedder_abi
+
+/// Placeholder marker replaced by T-025 (Cross-platform C Embedder ABI matching Flutter embedder.h).
+pub fn abi_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_embedder_abi baseline smoke" {
+    assert abi_ready()
+}

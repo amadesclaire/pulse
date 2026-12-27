@@ -1,0 +1,14 @@
+namespace pulse_gallery_app
+
+/// Placeholder marker replaced by T-028 (Full Pulse Showcase & Integration Test App).
+pub fn gallery_ready() -> bool {
+    pulse_engine.engine_ready()
+}
+
+pub fn main() -> u8 {
+    if gallery_ready() { 0 } else { 1 }
+}
+
+test "pulse_gallery_app baseline smoke" {
+    assert gallery_ready()
+}

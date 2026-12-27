@@ -1,0 +1,11 @@
+namespace pulse_engine
+
+/// Placeholder marker replaced by T-027 (Unified PulseEngine runtime shell, PlatformDispatcher, and hot-reload reassemble).
+pub fn engine_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_engine baseline smoke" {
+    assert engine_ready()
+}
