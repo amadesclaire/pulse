@@ -1,11 +1,287 @@
 namespace pulse_ios
 
-/// Placeholder marker replaced by T-031 (iOS UIKit embedder bridge + Objective-C host over pulse_embedder_abi).
-pub fn embedder_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+// T-031: iOS (UIKit) embedder bridge and `IosEmbedderHost`.
+//
+// This file is pure Blood: it maps the UIKit primitives the mobile embedder
+// receives (UIApplication lifecycle, UIEdgeInsets safe area, UIScreen scale,
+// UITouch phases, UIAccessibility traits/notifications) onto the Pulse engine
+// types and drives `pulse_engine.PulseEngine`. The Objective-C host that links
+// the exported `pulse_embedder_*` ABI lives in
+// `native/PulseIosViewController.m` and is not compiled on this host (see
+// docs/evidence/T-031.md).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD
+// 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/shell/platform/darwin/ios/framework/Source/FlutterViewController.mm
+//     appOrSceneBecameActive -> resumed, appOrSceneWillResignActive -> inactive,
+//     appOrSceneDidEnterBackground -> paused, appOrSceneWillTerminate -> detached
+//     (the "hidden" state is never reported by iOS; it is synthesized by the
+//     framework during transitions, which pulse_engine already does).
+//   engine/src/flutter/shell/platform/darwin/ios/framework/Source/FlutterView.mm
+//     touchesBegan/Moved/Ended/Cancelled -> FlutterPointerPhase Down/Move/Up/Cancel.
+
+// ---------------------------------------------------------------------------
+// UIApplication lifecycle
+// ---------------------------------------------------------------------------
+
+/// The four `UIApplication` / `UIScene` lifecycle notifications the bridge
+/// forwards. `UIApplicationState` maps Active/Inactive/Background; termination
+/// arrives as a separate `UIApplicationWillTerminateNotification`.
+@derive(Copy, Eq, Show)
+pub enum UiLifecycleEvent {
+    Active,
+    Inactive,
+    Background,
+    WillTerminate,
 }
 
-test "pulse_ios baseline smoke" {
-    assert embedder_ready()
+/// `UIApplicationState` / termination -> `AppLifecycleState` (FlutterViewController):
+/// Active -> resumed, Inactive -> inactive, Background -> paused,
+/// WillTerminate -> detached.
+pub fn UiLifecycleEvent.to_lifecycle_state(e: UiLifecycleEvent) -> pulse_engine.AppLifecycleState {
+    match e {
+        .Active => pulse_engine.AppLifecycleState.Resumed,
+        .Inactive => pulse_engine.AppLifecycleState.Inactive,
+        .Background => pulse_engine.AppLifecycleState.Paused,
+        .WillTerminate => pulse_engine.AppLifecycleState.Detached,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Safe-area insets and screen scale
+// ---------------------------------------------------------------------------
+
+/// `UIEdgeInsets` in UIKit field order (top, left, bottom, right).
+@derive(Copy, Eq, Show)
+pub struct UiEdgeInsets {
+    pub top: f64
+    pub left: f64
+    pub bottom: f64
+    pub right: f64
+}
+
+/// `UIEdgeInsetsZero`.
+pub const UI_EDGE_INSETS_ZERO: UiEdgeInsets = UiEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 }
+
+/// `UIEdgeInsets` (top/left/bottom/right) -> `pulse_geometry.EdgeInsets`
+/// (left/top/right/bottom): reorders the UIKit fields into Pulse order.
+pub fn UiEdgeInsets.to_edge_insets(i: UiEdgeInsets) -> pulse_geometry.EdgeInsets {
+    pulse_geometry.EdgeInsets.from_ltrb(i.left, i.top, i.right, i.bottom)
+}
+
+/// The two `UIScreen.scale` values Retina devices report.
+pub const UISCREEN_SCALE_2X: f64 = 2.0
+pub const UISCREEN_SCALE_3X: f64 = 3.0
+
+/// `UIScreen.scale` -> `devicePixelRatio`. iOS uses exactly 2.0 or 3.0 on the
+/// devices the Milestone 1 embedder targets; the value passes through unchanged.
+pub fn device_pixel_ratio_for_scale(scale: f64) -> f64 {
+    scale
+}
+
+// ---------------------------------------------------------------------------
+// UITouch phases
+// ---------------------------------------------------------------------------
+
+/// `UITouch.phase` values the bridge forwards. `Stationary` produces no pointer
+/// packet (Flutter's `FlutterView` drops stationary touches).
+@derive(Copy, Eq, Show)
+pub enum UiTouchPhase {
+    Began,
+    Moved,
+    Stationary,
+    Ended,
+    Cancelled,
+}
+
+/// `UITouch.phase` -> `PointerEvent` for the given pointer id and position.
+/// `Stationary` maps to `.None` (no packet). `Moved` uses the caller-supplied
+/// `delta` (the host tracks the previous position).
+pub fn UiTouchPhase.pointer_event(phase: UiTouchPhase, pointer: u64, pos: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> Option<pulse_gestures.PointerEvent> {
+    match phase {
+        .Began => .Some(pulse_gestures.PointerEvent.down(pointer, pos)),
+        .Moved => .Some(pulse_gestures.PointerEvent.move_ev(pointer, pos, delta)),
+        .Ended => .Some(pulse_gestures.PointerEvent.up(pointer, pos)),
+        .Cancelled => .Some(pulse_gestures.PointerEvent.cancel(pointer, pos)),
+        .Stationary => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UIAccessibility bridge
+// ---------------------------------------------------------------------------
+
+/// `UIAccessibilityTraitButton` (UIAccessibilityConstants.h: `1ULL << 1`).
+pub const UIA_TRAIT_BUTTON: u64 = 2
+/// `UIAccessibilityTraitStaticText` (`1ULL << 7`), used for text semantics.
+pub const UIA_TRAIT_STATIC_TEXT: u64 = 128
+/// `UIAccessibilityTraitNone`.
+pub const UIA_TRAIT_NONE: u64 = 0
+
+/// `UIAccessibilityAnnouncementNotification` (UIAccessibilityConstants.h).
+pub const UIA_NOTIFICATION_ANNOUNCEMENT: i64 = 1008
+
+/// The `UIAccessibilityTraits` bitmask a Pulse semantics node should carry.
+/// Buttons expose `UIAccessibilityTraitButton`; text fields and headers expose
+/// `UIAccessibilityTraitStaticText` (a static-text trait so VoiceOver reads
+/// them as text). Mirrors Flutter's `accessibility_bridge.mm` trait selection.
+pub fn traits_for(flags: pulse_semantics.SemanticsFlags) -> u64 {
+    let t: u64 = UIA_TRAIT_NONE
+    if flags.is_button {
+        t = t | UIA_TRAIT_BUTTON
+    }
+    if flags.is_text_field || flags.is_header {
+        t = t | UIA_TRAIT_STATIC_TEXT
+    }
+    t
+}
+
+/// One Pulse semantics node mirrored as a UIKit accessibility element.
+@derive(Eq, Show)
+pub struct AccessibilityElement {
+    pub traits: u64
+    pub label: str
+    pub value: str
+    pub hint: str
+    /// The element frame in logical (point) coordinates.
+    pub frame: pulse_geometry.Rect
+}
+
+/// Mirror a `SemanticsData` node as a `UIAccessibilityElement` analogue.
+pub fn element_for(move node: pulse_semantics.SemanticsData) -> AccessibilityElement {
+    AccessibilityElement {
+        traits: traits_for(node.flags),
+        label: node.label,
+        value: node.value,
+        hint: node.hint,
+        frame: node.rect,
+    }
+}
+
+/// A queued VoiceOver announcement
+/// (`UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, message)`).
+@derive(Eq, Show)
+pub struct Announcement {
+    pub message: str
+}
+
+/// The `UIAccessibilityNotifications` value for an announcement.
+pub fn Announcement.notification_type(_a: Announcement) -> i64 {
+    UIA_NOTIFICATION_ANNOUNCEMENT
+}
+
+// ---------------------------------------------------------------------------
+// IosEmbedderHost
+// ---------------------------------------------------------------------------
+
+/// The counter root `runApp(CounterApp())` equivalent: the Milestone 1 counter
+/// StatefulHost, laid out by the counter's own Center -> Column tree.
+pub fn counter_root(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag())
+}
+
+/// iOS embedder host: wraps `pulse_engine.PulseEngine` and translates UIKit
+/// input/metrics/lifecycle/accessibility onto it. This is the analogue of
+/// `FlutterViewController` + `FlutterView` above the engine.
+pub struct IosEmbedderHost {
+    pub engine: pulse_engine.PulseEngine
+    pub screen_scale: f64
+    priv last_touch: pulse_geometry.Offset
+    priv last_semantics: pulse_semantics.SemanticsUpdate
+    priv last_frame_number: u64
+}
+
+/// Create a host with an 800x600-style logical viewport `width` x `height` and
+/// the given `UIScreen.scale` device pixel ratio. Invalid metrics are clamped
+/// by `PulseEngine.new` and reported through `engine.take_errors`.
+pub fn IosEmbedderHost.new(width: f64, height: f64, scale: f64) -> IosEmbedderHost {
+    IosEmbedderHost {
+        engine: pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(width, height), scale)),
+        screen_scale: scale,
+        last_touch: pulse_geometry.OFFSET_ZERO,
+        last_semantics: pulse_semantics.SemanticsUpdate {
+            nodes: Vec.new<pulse_semantics.SemanticsData>(),
+            notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
+        },
+        last_frame_number: 0,
+    }
+}
+
+/// `runApp(CounterApp())`: register the counter StatefulWidget and onTap
+/// handler, then attach the counter root.
+pub fn IosEmbedderHost.attach_counter(mut h: IosEmbedderHost) fails { pulse_foundation.FoundationError } {
+    h.engine.register_stateful_widget(pulse_widgets.counter_host_tag(), pulse_widgets.counter_widget_spec())
+    h.engine.register_tap_handler(pulse_widgets.COUNTER_ACTION_ID, pulse_widgets.TapHandler {
+        state_id: pulse_widgets.COUNTER_STATE_ID,
+        on_tap: pulse_widgets.counter_increment,
+    })
+    h.engine.attach_app(counter_root)?
+}
+
+/// `UIApplication` lifecycle -> `PulseEngine.set_lifecycle_state`, returning the
+/// generated transitions.
+pub fn IosEmbedderHost.set_lifecycle(mut h: IosEmbedderHost, event: UiLifecycleEvent) -> Vec<pulse_engine.AppLifecycleState> {
+    h.engine.set_lifecycle_state(event.to_lifecycle_state())
+}
+
+/// `viewSafeAreaInsetsDidChange` -> `PulseEngine.set_padding`.
+pub fn IosEmbedderHost.apply_safe_area(mut h: IosEmbedderHost, insets: UiEdgeInsets) fails { pulse_foundation.FoundationError } {
+    h.engine.set_padding(insets.to_edge_insets())?
+}
+
+/// Forward a `UITouch` at `(x, y)` through the touch-phase mapping and the
+/// engine's pointer dispatch (`Engine::DispatchPointerDataPacket`). `Stationary`
+/// touches are dropped. Returns the `GestureDetector` taps that fired.
+pub fn IosEmbedderHost.touch(mut h: IosEmbedderHost, phase: UiTouchPhase, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let delta = pos.sub(h.last_touch)
+    h.last_touch = pos
+    let event = phase.pointer_event(1, pos, delta)
+    if event is .Some(ev) {
+        return h.engine.dispatch_pointer(ev)
+    }
+    Vec.new<pulse_widgets.ActionTap>()
+}
+
+/// Advance time by `dt_us` and produce the next frame (rasterization is off by
+/// default; enable with `engine.set_rasterize`).
+pub fn IosEmbedderHost.pump(mut h: IosEmbedderHost, dt_us: i64) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    let frame = h.engine.pump_frame(pulse_foundation.Duration.from_microseconds(dt_us))?
+    if frame.did_paint {
+        h.last_semantics = frame.semantics_update.clone()
+        h.last_frame_number = frame.frame_number
+    }
+    frame
+}
+
+/// The counter count from the mounted State (`0` before attach/first frame).
+pub fn IosEmbedderHost.count(h: IosEmbedderHost) -> i64 {
+    h.engine.state(pulse_widgets.COUNTER_STATE_ID).unwrap_or(0)
+}
+
+pub fn IosEmbedderHost.has_scheduled_frame(h: IosEmbedderHost) -> bool {
+    h.engine.has_scheduled_frame()
+}
+
+pub fn IosEmbedderHost.frame_number(h: IosEmbedderHost) -> u64 {
+    h.engine.frame_number()
+}
+
+/// The accessibility elements mirrored from the most recently painted frame.
+pub fn IosEmbedderHost.accessibility_elements(h: IosEmbedderHost) -> Vec<AccessibilityElement> {
+    let out = Vec.new<AccessibilityElement>()
+    for node in h.last_semantics.nodes {
+        out.push(element_for(node.clone()))
+    }
+    out
+}
+
+/// The label/value of the first button-flagged accessibility element, if any.
+pub fn IosEmbedderHost.button_label_value(h: IosEmbedderHost) -> Option<(str, str)> {
+    for node in h.last_semantics.nodes {
+        if node.flags.is_button {
+            return .Some((node.label.clone(), node.value.clone()))
+        }
+    }
+    .None
 }

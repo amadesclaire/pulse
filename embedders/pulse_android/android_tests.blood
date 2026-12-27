@@ -1,0 +1,210 @@
+namespace pulse_android
+
+// T-031 behavioral tests for the Android embedder bridge (pure Blood; no
+// Android SDK/NDK is available on the macOS host — see docs/evidence/T-031.md).
+//
+// Counter geometry is the pinned fixture used across Pulse:
+//   reference/traces/fixtures/counter_tap_trace.json
+// viewport 800x600, increment button center (400, 307), initial count "0".
+
+priv const BUTTON_X: f64 = 400.0
+priv const BUTTON_Y: f64 = 307.0
+
+test "Activity lifecycle maps to AppLifecycleState like FlutterActivityAndFragmentDelegate" {
+    assert ActivityEvent.Resumed.to_lifecycle_state() == pulse_engine.AppLifecycleState.Resumed
+    assert ActivityEvent.Paused.to_lifecycle_state() == pulse_engine.AppLifecycleState.Inactive
+    assert ActivityEvent.Stopped.to_lifecycle_state() == pulse_engine.AppLifecycleState.Paused
+    assert ActivityEvent.Destroyed.to_lifecycle_state() == pulse_engine.AppLifecycleState.Detached
+}
+
+test "DisplayMetrics density passes through as device pixel ratio" {
+    assert device_pixel_ratio_for_density(1.0) == 1.0
+    assert device_pixel_ratio_for_density(2.75) == 2.75
+    assert device_pixel_ratio_for_density(3.0) == 3.0
+}
+
+test "WindowInsets split system bars from the keyboard inset" {
+    let insets = AndroidWindowInsets { status_bar_top: 24.0, navigation_bar_bottom: 48.0, ime_bottom: 300.0 }
+    assert insets.safe_area_padding() == pulse_geometry.EdgeInsets.from_ltrb(0.0, 24.0, 0.0, 48.0)
+    assert insets.keyboard_inset() == pulse_geometry.EdgeInsets.from_ltrb(0.0, 0.0, 0.0, 300.0)
+    assert ANDROID_WINDOW_INSETS_NONE.safe_area_padding() == pulse_geometry.EDGE_INSETS_ZERO
+}
+
+test "MotionEvent actions map to pointer events and unknown actions are dropped" {
+    let pos = pulse_geometry.Offset.new(5.0, 6.0)
+    let delta = pulse_geometry.Offset.new(1.0, 1.0)
+    match pointer_event_for_action(ACTION_DOWN, 1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Down && ev.down,
+        .None => assert false,
+    }
+    match pointer_event_for_action(ACTION_MOVE, 1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Move && ev.delta == delta,
+        .None => assert false,
+    }
+    match pointer_event_for_action(ACTION_UP, 1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Up && !ev.down,
+        .None => assert false,
+    }
+    match pointer_event_for_action(ACTION_CANCEL, 1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Cancel,
+        .None => assert false,
+    }
+    assert pointer_event_for_action(5, 1, pos, delta).is_none()
+    assert pointer_event_for_action(99, 1, pos, delta).is_none()
+}
+
+test "accessibility class names and text-changed event type follow Android" {
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_button: true }) == .Some(CLASS_BUTTON)
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_text_field: true }) == .Some(CLASS_EDIT_TEXT)
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_header: true }) == .Some(CLASS_TEXT_VIEW)
+    assert class_name_for(pulse_semantics.SemanticsFlags {}).is_none()
+    assert TYPE_VIEW_TEXT_CHANGED == 16
+
+    let rect = pulse_geometry.Rect.from_ltrb(1.0, 2.0, 3.0, 4.0)
+    let node = pulse_semantics.SemanticsData {
+        id: pulse_foundation.NodeId.new(1),
+        rect,
+        label: "Increment",
+        value: "0",
+        hint: "",
+        flags: pulse_semantics.SemanticsFlags { is_button: true },
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    }
+    let an = node_for(move node)
+    assert an.class_name == .Some(CLASS_BUTTON)
+    assert an.value == "0"
+    assert an.frame == rect
+}
+
+test "KeyEvent keycodes map to logical keys like Flutter's KeyboardMap" {
+    assert logical_key_for_keycode(KEYCODE_ENTER) == .Some(pulse_services.LOGICAL_KEY_ENTER)
+    assert logical_key_for_keycode(KEYCODE_DEL) == .Some(pulse_services.LOGICAL_KEY_BACKSPACE)
+    assert logical_key_for_keycode(KEYCODE_DPAD_UP) == .Some(pulse_services.LOGICAL_KEY_ARROW_UP)
+    assert logical_key_for_keycode(KEYCODE_DPAD_DOWN) == .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN)
+    assert logical_key_for_keycode(KEYCODE_DPAD_LEFT) == .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT)
+    assert logical_key_for_keycode(KEYCODE_DPAD_RIGHT) == .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT)
+    // KEYCODE_BACK is a system navigation key, not a logical key.
+    assert logical_key_for_keycode(KEYCODE_BACK).is_none()
+    assert is_system_back(KEYCODE_BACK)
+    assert !is_system_back(KEYCODE_ENTER)
+    assert logical_key_for_keycode(999).is_none()
+}
+
+test "AndroidKeyEvent builds KeyEvent down/up and drops unmapped keycodes" {
+    match (AndroidKeyEvent { action: .Down, keycode: KEYCODE_ENTER }).to_engine_event() {
+        .Some(ev) => {
+            assert ev.kind == pulse_services.KeyEventKind.Down
+            assert ev.logical_key == pulse_services.LOGICAL_KEY_ENTER
+        },
+        .None => assert false,
+    }
+    match (AndroidKeyEvent { action: .Up, keycode: KEYCODE_ENTER }).to_engine_event() {
+        .Some(ev) => assert ev.kind == pulse_services.KeyEventKind.Up,
+        .None => assert false,
+    }
+    assert (AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK }).to_engine_event().is_none()
+}
+
+test "host first frame paints the counter at 0 with a button node" {
+    let h = AndroidEmbedderHost.new(800.0, 600.0, 2.75)
+    h.attach_counter()?
+    assert h.has_scheduled_frame()
+    let first = h.pump(0)?
+    assert first.did_paint && first.frame_number == 1
+    assert h.count() == 0
+    assert h.button_value() == .Some("0")
+    let has_button = false
+    for n in h.accessibility_nodes() {
+        if n.class_name == .Some(CLASS_BUTTON) {
+            has_button = true
+        }
+    }
+    assert has_button
+    assert !h.has_scheduled_frame()
+}
+
+test "host motion down+up at the button center increments and repaints" {
+    let h = AndroidEmbedderHost.new(800.0, 600.0, 3.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _down = h.motion(ACTION_DOWN, BUTTON_X, BUTTON_Y)
+    let ups = h.motion(ACTION_UP, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    assert h.has_scheduled_frame()
+    assert ups.len() >= 1
+    let second = h.pump(16667)?
+    assert second.did_paint && second.frame_number == 2
+    assert h.button_value() == .Some("1")
+    // A drag (move) does not change the count; an unrelated action is dropped.
+    let _moved = h.motion(ACTION_MOVE, 500.0, 400.0)
+    let _other = h.motion(99, 500.0, 400.0)
+    assert h.count() == 1
+}
+
+test "host cancel and outside tap do not increment" {
+    let h = AndroidEmbedderHost.new(800.0, 600.0, 2.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _down = h.motion(ACTION_DOWN, BUTTON_X, BUTTON_Y)
+    let _cancel = h.motion(ACTION_CANCEL, BUTTON_X, BUTTON_Y)
+    assert h.count() == 0
+    let _down2 = h.motion(ACTION_DOWN, 700.0, 550.0)
+    let _up2 = h.motion(ACTION_UP, 700.0, 550.0)
+    assert h.count() == 0
+    let idle = h.pump(16667)?
+    assert !idle.did_paint
+}
+
+test "host lifecycle gates frames and resume paints pending state" {
+    let h = AndroidEmbedderHost.new(800.0, 600.0, 2.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    assert h.set_lifecycle(.Resumed) == [pulse_engine.AppLifecycleState.Resumed]
+    assert h.set_lifecycle(.Stopped) == [
+        pulse_engine.AppLifecycleState.Inactive,
+        pulse_engine.AppLifecycleState.Hidden,
+        pulse_engine.AppLifecycleState.Paused,
+    ]
+    assert !h.engine.frames_enabled()
+    let _down = h.motion(ACTION_DOWN, BUTTON_X, BUTTON_Y)
+    let _up = h.motion(ACTION_UP, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    let paused = h.pump(16667)?
+    assert !paused.did_paint
+    assert h.set_lifecycle(.Resumed) == [
+        pulse_engine.AppLifecycleState.Hidden,
+        pulse_engine.AppLifecycleState.Inactive,
+        pulse_engine.AppLifecycleState.Resumed,
+    ]
+    let resumed = h.pump(16667)?
+    assert resumed.did_paint
+    assert h.button_value() == .Some("1")
+}
+
+test "host insets reach the engine as view padding; keyboard stays separate" {
+    let h = AndroidEmbedderHost.new(400.0, 300.0, 2.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    assert h.engine.dispatcher.configuration().padding == pulse_geometry.EDGE_INSETS_ZERO
+    h.apply_insets(AndroidWindowInsets { status_bar_top: 24.0, navigation_bar_bottom: 48.0, ime_bottom: 300.0 })?
+    assert h.engine.dispatcher.configuration().padding == pulse_geometry.EdgeInsets.from_ltrb(0.0, 24.0, 0.0, 48.0)
+}
+
+test "host back key pops the route; other keys dispatch to the engine" {
+    let h = AndroidEmbedderHost.new(400.0, 300.0, 2.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _id = h.engine.push_route(pulse_navigation.RouteSettings.new(.Some("/details"), .None))
+    let _pump = h.pump(0)?
+    assert h.engine.navigator.history_len() == 2
+    let result = h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK })
+    assert result == pulse_engine.KeyEventResult.Handled
+    assert h.engine.navigator.history_len() == 1
+    // KEYCODE_ENTER has no focus traversal effect (Ignored by the default
+    // shortcuts) but is recognized as a real logical key.
+    let enter = h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_ENTER })
+    assert enter == pulse_engine.KeyEventResult.Ignored
+    // An unmapped keycode is ignored entirely.
+    assert h.key(AndroidKeyEvent { action: .Down, keycode: 999 }) == pulse_engine.KeyEventResult.Ignored
+}

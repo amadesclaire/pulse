@@ -1,11 +1,346 @@
 namespace pulse_android
 
-/// Placeholder marker replaced by T-031 (Android JNI/SurfaceView embedder bridge + Kotlin/JNI host over pulse_embedder_abi).
-pub fn embedder_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+// T-031: Android (JNI/SurfaceView) embedder bridge and `AndroidEmbedderHost`.
+//
+// Pure Blood: maps the Android primitives the mobile embedder receives
+// (DisplayMetrics density, WindowInsets, Activity lifecycle, MotionEvent
+// actions, AccessibilityNodeInfo class names / event types, KeyEvent keycodes)
+// onto the Pulse engine types and drives `pulse_engine.PulseEngine`. The
+// JNI/C host and Kotlin SurfaceView Activity live in `native/pulse_jni.c` and
+// `android/PulseActivity.kt`; neither is compiled on this host (see
+// docs/evidence/T-031.md).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD
+// 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/shell/platform/android/io/flutter/embedding/android/FlutterActivityAndFragmentDelegate.java
+//     onResume -> resumed, onPause -> inactive, onStop -> paused,
+//     onDestroy -> detached (the "hidden" state is synthesized by the framework).
+//   engine/src/flutter/shell/platform/android/io/flutter/embedding/android/KeyboardMap.java
+//     keyCodeToLogical: KEYCODE_ENTER -> enter, KEYCODE_DEL -> backspace,
+//     KEYCODE_DPAD_* -> arrow keys. KEYCODE_BACK is not a logical key: it is
+//     routed through onBackPressed -> popRoute.
+//   android.view.{MotionEvent, KeyEvent, WindowInsets, DisplayMetrics},
+//   android.view.accessibility.{AccessibilityNodeInfo, AccessibilityEvent}.
+
+// ---------------------------------------------------------------------------
+// DisplayMetrics
+// ---------------------------------------------------------------------------
+
+/// `DisplayMetrics.density` -> `devicePixelRatio`. Android reports a fractional
+/// density (1.0, 1.5, 2.0, 2.75, 3.0, ...) rather than iOS's fixed 2.0/3.0.
+pub fn device_pixel_ratio_for_density(density: f64) -> f64 {
+    density
 }
 
-test "pulse_android baseline smoke" {
-    assert embedder_ready()
+// ---------------------------------------------------------------------------
+// WindowInsets
+// ---------------------------------------------------------------------------
+
+/// The Android window insets the bridge forwards, in logical pixels. The
+/// keyboard (IME) inset is kept separate from the stable system bars, matching
+/// Flutter's `viewInsets` (keyboard) vs `viewPadding` (status/navigation bars).
+@derive(Copy, Eq, Show)
+pub struct AndroidWindowInsets {
+    pub status_bar_top: f64
+    pub navigation_bar_bottom: f64
+    pub ime_bottom: f64
+}
+
+/// Empty insets (`WindowInsets(0)`).
+pub const ANDROID_WINDOW_INSETS_NONE: AndroidWindowInsets = AndroidWindowInsets { status_bar_top: 0.0, navigation_bar_bottom: 0.0, ime_bottom: 0.0 }
+
+/// Stable safe-area padding from the system bars (status bar top, navigation
+/// bar bottom). Excludes the transient keyboard inset.
+pub fn AndroidWindowInsets.safe_area_padding(i: AndroidWindowInsets) -> pulse_geometry.EdgeInsets {
+    pulse_geometry.EdgeInsets.from_ltrb(0.0, i.status_bar_top, 0.0, i.navigation_bar_bottom)
+}
+
+/// The keyboard (IME) inset: `viewInsets.bottom` that obscures the view.
+pub fn AndroidWindowInsets.keyboard_inset(i: AndroidWindowInsets) -> pulse_geometry.EdgeInsets {
+    pulse_geometry.EdgeInsets.from_ltrb(0.0, 0.0, 0.0, i.ime_bottom)
+}
+
+// ---------------------------------------------------------------------------
+// Activity lifecycle
+// ---------------------------------------------------------------------------
+
+/// `Activity` lifecycle callbacks the bridge forwards.
+@derive(Copy, Eq, Show)
+pub enum ActivityEvent {
+    Resumed,
+    Paused,
+    Stopped,
+    Destroyed,
+}
+
+/// `Activity` callback -> `AppLifecycleState`
+/// (FlutterActivityAndFragmentDelegate): onResume -> resumed, onPause ->
+/// inactive, onStop -> paused, onDestroy -> detached.
+pub fn ActivityEvent.to_lifecycle_state(e: ActivityEvent) -> pulse_engine.AppLifecycleState {
+    match e {
+        .Resumed => pulse_engine.AppLifecycleState.Resumed,
+        .Paused => pulse_engine.AppLifecycleState.Inactive,
+        .Stopped => pulse_engine.AppLifecycleState.Paused,
+        .Destroyed => pulse_engine.AppLifecycleState.Detached,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MotionEvent actions
+// ---------------------------------------------------------------------------
+
+/// `MotionEvent` action codes (android.view.MotionEvent).
+pub const ACTION_DOWN: i32 = 0
+pub const ACTION_UP: i32 = 1
+pub const ACTION_MOVE: i32 = 2
+pub const ACTION_CANCEL: i32 = 3
+
+/// `MotionEvent.getActionMasked()` -> `PointerEvent` (or `.None` for
+/// multi-pointer actions the bridge does not forward). `delta` is the movement
+/// since the previous event (tracked by the host).
+pub fn pointer_event_for_action(action: i32, pointer: u64, pos: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> Option<pulse_gestures.PointerEvent> {
+    match action {
+        ACTION_DOWN => .Some(pulse_gestures.PointerEvent.down(pointer, pos)),
+        ACTION_MOVE => .Some(pulse_gestures.PointerEvent.move_ev(pointer, pos, delta)),
+        ACTION_UP => .Some(pulse_gestures.PointerEvent.up(pointer, pos)),
+        ACTION_CANCEL => .Some(pulse_gestures.PointerEvent.cancel(pointer, pos)),
+        _ => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AccessibilityNodeInfo bridge
+// ---------------------------------------------------------------------------
+
+/// `AccessibilityNodeInfo.getClassName()` values Flutter assigns to semantics
+/// nodes (android.view.accessibility.AccessibilityNodeInfo).
+pub const CLASS_BUTTON: str = "android.widget.Button"
+pub const CLASS_EDIT_TEXT: str = "android.widget.EditText"
+pub const CLASS_TEXT_VIEW: str = "android.widget.TextView"
+
+/// `AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED` (0x00000010), sent when a text
+/// node's value changes.
+pub const TYPE_VIEW_TEXT_CHANGED: i64 = 16
+
+/// The Android class name a Pulse semantics node should report. Buttons map to
+/// `CLASS_BUTTON`, text fields to `CLASS_EDIT_TEXT`, other annotated text nodes
+/// to `CLASS_TEXT_VIEW` (Flutter's `PlatformView` accessibility bridge).
+pub fn class_name_for(flags: pulse_semantics.SemanticsFlags) -> Option<str> {
+    if flags.is_button {
+        return .Some(CLASS_BUTTON)
+    }
+    if flags.is_text_field {
+        return .Some(CLASS_EDIT_TEXT)
+    }
+    if flags.is_header {
+        return .Some(CLASS_TEXT_VIEW)
+    }
+    .None
+}
+
+/// One Pulse semantics node mirrored as an Android accessibility node.
+@derive(Eq, Show)
+pub struct AccessibilityNode {
+    pub class_name: Option<str>
+    pub label: str
+    pub value: str
+    pub hint: str
+    pub frame: pulse_geometry.Rect
+}
+
+/// Mirror a `SemanticsData` node as an Android accessibility node.
+pub fn node_for(move node: pulse_semantics.SemanticsData) -> AccessibilityNode {
+    AccessibilityNode {
+        class_name: class_name_for(node.flags),
+        label: node.label,
+        value: node.value,
+        hint: node.hint,
+        frame: node.rect,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// KeyEvent keycodes -> LogicalKey
+// ---------------------------------------------------------------------------
+
+/// `KeyEvent` keycode constants (android.view.KeyEvent).
+pub const KEYCODE_BACK: i32 = 4
+pub const KEYCODE_DPAD_UP: i32 = 19
+pub const KEYCODE_DPAD_DOWN: i32 = 20
+pub const KEYCODE_DPAD_LEFT: i32 = 21
+pub const KEYCODE_DPAD_RIGHT: i32 = 22
+pub const KEYCODE_ENTER: i32 = 66
+pub const KEYCODE_DEL: i32 = 67
+
+/// `KeyEvent.getKeyCode()` -> logical key id (`pulse_services.LOGICAL_KEY_*`),
+/// following Flutter's `KeyboardMap.keyCodeToLogical`. KEYCODE_DEL is the
+/// hardware backspace key, so it maps to `LOGICAL_KEY_BACKSPACE`. KEYCODE_BACK
+/// is the system back button: Flutter routes it to `popRoute`, not a logical
+/// key, so it maps to `.None` (see `is_system_back`).
+pub fn logical_key_for_keycode(keycode: i32) -> Option<u64> {
+    match keycode {
+        66 => .Some(pulse_services.LOGICAL_KEY_ENTER),
+        67 => .Some(pulse_services.LOGICAL_KEY_BACKSPACE),
+        19 => .Some(pulse_services.LOGICAL_KEY_ARROW_UP),
+        20 => .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN),
+        21 => .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT),
+        22 => .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT),
+        _ => .None,
+    }
+}
+
+/// Whether `keycode` is the system back button (handled by `popRoute`).
+pub fn is_system_back(keycode: i32) -> bool {
+    keycode == KEYCODE_BACK
+}
+
+/// The phase of a key event.
+@derive(Copy, Eq, Show)
+pub enum KeyAction {
+    Down,
+    Up,
+}
+
+/// A hardware key event (`KeyEvent.getAction()` + `getKeyCode()`).
+@derive(Copy, Eq, Show)
+pub struct AndroidKeyEvent {
+    pub action: KeyAction
+    pub keycode: i32
+}
+
+/// Translate an Android key event into a Pulse `KeyEvent` (`.None` for keycodes
+/// with no logical-key mapping, including KEYCODE_BACK).
+pub fn AndroidKeyEvent.to_engine_event(k: AndroidKeyEvent) -> Option<pulse_services.KeyEvent> {
+    let .Some(logical) = logical_key_for_keycode(k.keycode) else {
+        return .None
+    }
+    let t = pulse_foundation.DURATION_ZERO
+    match k.action {
+        .Down => .Some(pulse_services.KeyEvent.down(logical, .None, t)),
+        .Up => .Some(pulse_services.KeyEvent.up(logical, t)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AndroidEmbedderHost
+// ---------------------------------------------------------------------------
+
+/// The counter root `runApp(CounterApp())` equivalent: the Milestone 1 counter
+/// StatefulHost, laid out by the counter's own Center -> Column tree.
+pub fn counter_root(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag())
+}
+
+/// Android embedder host: wraps `pulse_engine.PulseEngine` and translates
+/// Android input/metrics/lifecycle/accessibility/keyboard onto it. This is the
+/// analogue of `FlutterActivityAndFragmentDelegate` + `FlutterView` above the
+/// engine.
+pub struct AndroidEmbedderHost {
+    pub engine: pulse_engine.PulseEngine
+    pub density: f64
+    priv last_touch: pulse_geometry.Offset
+    priv last_semantics: pulse_semantics.SemanticsUpdate
+}
+
+/// Create a host with a logical viewport `width` x `height` and the given
+/// `DisplayMetrics.density` device pixel ratio.
+pub fn AndroidEmbedderHost.new(width: f64, height: f64, density: f64) -> AndroidEmbedderHost {
+    AndroidEmbedderHost {
+        engine: pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(width, height), density)),
+        density,
+        last_touch: pulse_geometry.OFFSET_ZERO,
+        last_semantics: pulse_semantics.SemanticsUpdate {
+            nodes: Vec.new<pulse_semantics.SemanticsData>(),
+            notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
+        },
+    }
+}
+
+/// `runApp(CounterApp())`: register the counter StatefulWidget and onTap
+/// handler, then attach the counter root.
+pub fn AndroidEmbedderHost.attach_counter(mut h: AndroidEmbedderHost) fails { pulse_foundation.FoundationError } {
+    h.engine.register_stateful_widget(pulse_widgets.counter_host_tag(), pulse_widgets.counter_widget_spec())
+    h.engine.register_tap_handler(pulse_widgets.COUNTER_ACTION_ID, pulse_widgets.TapHandler {
+        state_id: pulse_widgets.COUNTER_STATE_ID,
+        on_tap: pulse_widgets.counter_increment,
+    })
+    h.engine.attach_app(counter_root)?
+}
+
+/// `Activity` lifecycle -> `PulseEngine.set_lifecycle_state`, returning the
+/// generated transitions.
+pub fn AndroidEmbedderHost.set_lifecycle(mut h: AndroidEmbedderHost, event: ActivityEvent) -> Vec<pulse_engine.AppLifecycleState> {
+    h.engine.set_lifecycle_state(event.to_lifecycle_state())
+}
+
+/// `WindowInsets` -> view padding (system bars) via `PulseEngine.set_padding`.
+/// The keyboard inset is reported separately (see `keyboard_inset`).
+pub fn AndroidEmbedderHost.apply_insets(mut h: AndroidEmbedderHost, insets: AndroidWindowInsets) fails { pulse_foundation.FoundationError } {
+    h.engine.set_padding(insets.safe_area_padding())?
+}
+
+/// Forward a `MotionEvent` at `(x, y)` with the given action through the
+/// pointer mapping and `PulseEngine.dispatch_pointer`. Returns the
+/// `GestureDetector` taps that fired.
+pub fn AndroidEmbedderHost.motion(mut h: AndroidEmbedderHost, action: i32, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let delta = pos.sub(h.last_touch)
+    h.last_touch = pos
+    let event = pointer_event_for_action(action, 1, pos, delta)
+    if event is .Some(ev) {
+        return h.engine.dispatch_pointer(ev)
+    }
+    Vec.new<pulse_widgets.ActionTap>()
+}
+
+/// Forward a hardware key event. KEYCODE_BACK is routed to `popRoute` (like
+/// `onBackPressed`); other keycodes map to a logical key and go through
+/// `PulseEngine.dispatch_key` (Tab focus traversal etc.).
+pub fn AndroidEmbedderHost.key(mut h: AndroidEmbedderHost, event: AndroidKeyEvent) -> pulse_engine.KeyEventResult {
+    if is_system_back(event.keycode) && event.action == .Down {
+        let _handled = h.engine.pop_route()
+        return pulse_engine.KeyEventResult.Handled
+    }
+    let .Some(ev) = event.to_engine_event() else {
+        return pulse_engine.KeyEventResult.Ignored
+    }
+    h.engine.dispatch_key(ev)
+}
+
+/// Advance time by `dt_us` and produce the next frame (rasterization is off by
+/// default; enable with `engine.set_rasterize`).
+pub fn AndroidEmbedderHost.pump(mut h: AndroidEmbedderHost, dt_us: i64) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    let frame = h.engine.pump_frame(pulse_foundation.Duration.from_microseconds(dt_us))?
+    if frame.did_paint {
+        h.last_semantics = frame.semantics_update.clone()
+    }
+    frame
+}
+
+/// The counter count from the mounted State (`0` before attach/first frame).
+pub fn AndroidEmbedderHost.count(h: AndroidEmbedderHost) -> i64 {
+    h.engine.state(pulse_widgets.COUNTER_STATE_ID).unwrap_or(0)
+}
+
+pub fn AndroidEmbedderHost.has_scheduled_frame(h: AndroidEmbedderHost) -> bool {
+    h.engine.has_scheduled_frame()
+}
+
+/// The accessibility nodes mirrored from the most recently painted frame.
+pub fn AndroidEmbedderHost.accessibility_nodes(h: AndroidEmbedderHost) -> Vec<AccessibilityNode> {
+    let out = Vec.new<AccessibilityNode>()
+    for node in h.last_semantics.nodes {
+        out.push(node_for(node.clone()))
+    }
+    out
+}
+
+/// The value of the first button-flagged accessibility node, if any.
+pub fn AndroidEmbedderHost.button_value(h: AndroidEmbedderHost) -> Option<str> {
+    for node in h.last_semantics.nodes {
+        if node.flags.is_button {
+            return .Some(node.value.clone())
+        }
+    }
+    .None
 }

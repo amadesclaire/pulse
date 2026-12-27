@@ -1,0 +1,189 @@
+namespace pulse_ios
+
+// T-031 behavioral tests for the iOS embedder bridge (pure Blood; no native
+// UIKit is available on the macOS host — see docs/evidence/T-031.md).
+//
+// Counter geometry is the pinned fixture used across Pulse:
+//   reference/traces/fixtures/counter_tap_trace.json
+// viewport 800x600, increment button center (400, 307), initial count "0".
+
+priv const BUTTON_X: f64 = 400.0
+priv const BUTTON_Y: f64 = 307.0
+
+test "UIApplication lifecycle maps to AppLifecycleState like FlutterViewController" {
+    assert UiLifecycleEvent.Active.to_lifecycle_state() == pulse_engine.AppLifecycleState.Resumed
+    assert UiLifecycleEvent.Inactive.to_lifecycle_state() == pulse_engine.AppLifecycleState.Inactive
+    assert UiLifecycleEvent.Background.to_lifecycle_state() == pulse_engine.AppLifecycleState.Paused
+    assert UiLifecycleEvent.WillTerminate.to_lifecycle_state() == pulse_engine.AppLifecycleState.Detached
+}
+
+test "UIEdgeInsets safe area reorders into pulse_geometry.EdgeInsets" {
+    let sa = UiEdgeInsets { top: 47.0, left: 0.0, bottom: 34.0, right: 0.0 }
+    let e = sa.to_edge_insets()
+    assert e == pulse_geometry.EdgeInsets.from_ltrb(0.0, 47.0, 0.0, 34.0)
+    assert UI_EDGE_INSETS_ZERO.to_edge_insets() == pulse_geometry.EDGE_INSETS_ZERO
+}
+
+test "UIScreen scale passes through as device pixel ratio" {
+    assert device_pixel_ratio_for_scale(UISCREEN_SCALE_2X) == 2.0
+    assert device_pixel_ratio_for_scale(UISCREEN_SCALE_3X) == 3.0
+}
+
+test "UITouch phases map to pointer events and stationary is dropped" {
+    let pos = pulse_geometry.Offset.new(3.0, 4.0)
+    let delta = pulse_geometry.Offset.new(1.0, 2.0)
+    match UiTouchPhase.Began.pointer_event(1, pos, delta) {
+        .Some(ev) => {
+            assert ev.kind == .Down && ev.position == pos && ev.down
+        },
+        .None => assert false,
+    }
+    match UiTouchPhase.Moved.pointer_event(1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Move && ev.delta == delta,
+        .None => assert false,
+    }
+    match UiTouchPhase.Ended.pointer_event(1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Up && !ev.down,
+        .None => assert false,
+    }
+    match UiTouchPhase.Cancelled.pointer_event(1, pos, delta) {
+        .Some(ev) => assert ev.kind == .Cancel,
+        .None => assert false,
+    }
+    assert UiTouchPhase.Stationary.pointer_event(1, pos, delta).is_none()
+}
+
+test "accessibility traits and element mirror follow UIAccessibility" {
+    let flags = pulse_semantics.SemanticsFlags { is_button: true }
+    assert traits_for(flags) == UIA_TRAIT_BUTTON
+    let text_flags = pulse_semantics.SemanticsFlags { is_header: true }
+    assert traits_for(text_flags) == UIA_TRAIT_STATIC_TEXT
+    assert traits_for(pulse_semantics.SemanticsFlags {}) == UIA_TRAIT_NONE
+
+    let rect = pulse_geometry.Rect.from_ltrb(1.0, 2.0, 3.0, 4.0)
+    let node = pulse_semantics.SemanticsData {
+        id: pulse_foundation.NodeId.new(1),
+        rect,
+        label: "Increment",
+        value: "0",
+        hint: "",
+        flags,
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    }
+    let el = element_for(move node)
+    assert el.traits == UIA_TRAIT_BUTTON
+    assert el.label == "Increment"
+    assert el.value == "0"
+    assert el.frame == rect
+
+    let ann = Announcement { message: "Count is 1" }
+    assert ann.notification_type() == UIA_NOTIFICATION_ANNOUNCEMENT
+}
+
+test "host first frame paints the counter at 0 with an Increment button" {
+    let h = IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_2X)
+    h.attach_counter()?
+    assert h.has_scheduled_frame()
+    let first = h.pump(0)?
+    assert first.did_paint && first.frame_number == 1
+    assert h.count() == 0
+    match h.button_label_value() {
+        .Some((label, value)) => {
+            assert std.text.contains(label, "Increment")
+            assert value == "0"
+        },
+        .None => assert false,
+    }
+    let has_button = false
+    for el in h.accessibility_elements() {
+        if el.traits == UIA_TRAIT_BUTTON {
+            has_button = true
+        }
+    }
+    assert has_button
+    assert !h.has_scheduled_frame()
+}
+
+test "host tap at the button center increments, schedules and repaints" {
+    let h = IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_3X)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _down = h.touch(.Began, BUTTON_X, BUTTON_Y)
+    let ups = h.touch(.Ended, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    assert h.has_scheduled_frame()
+    assert ups.len() >= 1
+    let second = h.pump(16667)?
+    assert second.did_paint && second.frame_number == 2
+    match h.button_label_value() {
+        .Some((_label, value)) => assert value == "1",
+        .None => assert false,
+    }
+    // A stationary touch in the middle of a drag is dropped, not dispatched.
+    let _moved = h.touch(.Moved, 500.0, 400.0)
+    let _stationary = h.touch(.Stationary, 500.0, 400.0)
+    assert h.count() == 1
+}
+
+test "host outside tap does not increment and paints nothing new" {
+    let h = IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_2X)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _down = h.touch(.Began, 700.0, 550.0)
+    let _up = h.touch(.Ended, 700.0, 550.0)
+    assert h.count() == 0
+    let idle = h.pump(16667)?
+    assert !idle.did_paint
+    assert h.count() == 0
+}
+
+test "host lifecycle gates frames and resume paints pending state" {
+    let h = IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_2X)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    assert h.set_lifecycle(.Active) == [pulse_engine.AppLifecycleState.Resumed]
+    assert h.set_lifecycle(.Background) == [
+        pulse_engine.AppLifecycleState.Inactive,
+        pulse_engine.AppLifecycleState.Hidden,
+        pulse_engine.AppLifecycleState.Paused,
+    ]
+    assert !h.engine.frames_enabled()
+    let _down = h.touch(.Began, BUTTON_X, BUTTON_Y)
+    let _up = h.touch(.Ended, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    let paused = h.pump(16667)?
+    assert !paused.did_paint
+    assert h.set_lifecycle(.Active) == [
+        pulse_engine.AppLifecycleState.Hidden,
+        pulse_engine.AppLifecycleState.Inactive,
+        pulse_engine.AppLifecycleState.Resumed,
+    ]
+    let resumed = h.pump(16667)?
+    assert resumed.did_paint
+    match h.button_label_value() {
+        .Some((_label, value)) => assert value == "1",
+        .None => assert false,
+    }
+}
+
+test "host safe-area insets reach the engine as view padding" {
+    let h = IosEmbedderHost.new(400.0, 300.0, UISCREEN_SCALE_2X)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    assert h.engine.dispatcher.configuration().padding == pulse_geometry.EDGE_INSETS_ZERO
+    h.apply_safe_area(UiEdgeInsets { top: 47.0, left: 0.0, bottom: 34.0, right: 0.0 })?
+    assert h.engine.dispatcher.configuration().padding == pulse_geometry.EdgeInsets.from_ltrb(0.0, 47.0, 0.0, 34.0)
+    // Negative insets are rejected like Flutter's ViewPadding (InvalidArgument).
+    let rejected = try {
+        h.apply_safe_area(UiEdgeInsets { top: -1.0, left: 0.0, bottom: 0.0, right: 0.0 })?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        pulse_foundation.FoundationError.InvalidState => false,
+        pulse_foundation.FoundationError.NotFound => false,
+        pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert rejected
+    assert h.engine.dispatcher.configuration().padding == pulse_geometry.EdgeInsets.from_ltrb(0.0, 47.0, 0.0, 34.0)
+}
