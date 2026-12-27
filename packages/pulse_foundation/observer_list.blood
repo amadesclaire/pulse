@@ -1,0 +1,55 @@
+namespace pulse_foundation
+
+// Port of `ObserverList` from packages/flutter/lib/src/foundation/observer_list.dart
+// (flutter/flutter@6655482ec06e547f90abf8ae7590466f4415978d, BSD-3-Clause,
+// Copyright 2014 The Flutter Authors), keyed by u64 observer ids because
+// Blood has no object identity. Duplicates are allowed; `remove` removes the
+// first occurrence and reports whether one was found.
+
+pub struct ObserverList {
+    priv items: Vec<u64> = Vec.new<u64>()
+}
+
+pub fn ObserverList.new() -> ObserverList {
+    ObserverList { items: Vec.new<u64>() }
+}
+
+pub fn ObserverList.add(mut o: ObserverList, item: u64) {
+    o.items.push(item)
+}
+
+pub fn ObserverList.remove(mut o: ObserverList, item: u64) -> bool {
+    for i in 0..o.items.len() {
+        if o.items[i] == item {
+            let _x = std.Vec.remove(mut o.items, i) ?? 0
+            return true
+        }
+    }
+    false
+}
+
+pub fn ObserverList.contains(o: ObserverList, item: u64) -> bool {
+    for x in o.items {
+        if x == item {
+            return true
+        }
+    }
+    false
+}
+
+pub fn ObserverList.clear(mut o: ObserverList) {
+    o.items.clear()
+}
+
+pub fn ObserverList.is_empty(o: ObserverList) -> bool {
+    o.items.is_empty()
+}
+
+pub fn ObserverList.len(o: ObserverList) -> u64 {
+    o.items.len()
+}
+
+/// Upstream `toList()`, in insertion order.
+pub fn ObserverList.to_vec(o: ObserverList) -> Vec<u64> {
+    o.items.clone()
+}

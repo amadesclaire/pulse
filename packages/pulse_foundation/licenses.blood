@@ -1,0 +1,160 @@
+namespace pulse_foundation
+
+// Port of packages/flutter/lib/src/foundation/licenses.dart
+// (flutter/flutter@6655482ec06e547f90abf8ae7590466f4415978d, BSD-3-Clause,
+// Copyright 2014 The Flutter Authors).
+//
+// Deviation: upstream registers lazy `Stream<LicenseEntry>` collectors on a
+// static registry. Pulse has no async streams in foundation yet, so entries
+// are registered eagerly on an explicit `LicenseRegistry` value.
+
+/// Upstream `LicenseParagraph.centeredIndent`.
+pub const LICENSE_PARAGRAPH_CENTERED_INDENT: i64 = -1
+
+/// Upstream `LicenseParagraph`.
+@derive(Eq, Show)
+pub struct LicenseParagraph {
+    pub text: str
+    pub indent: i64
+}
+
+/// Upstream `LicenseEntry` with materialised paragraph text.
+@derive(Eq, Show)
+pub struct LicenseEntry {
+    pub packages: Vec<str>
+    pub paragraphs: Vec<str>
+}
+
+pub fn LicenseEntry.new(move packages: Vec<str>, move paragraphs: Vec<str>) -> LicenseEntry {
+    LicenseEntry { packages, paragraphs }
+}
+
+/// Upstream `LicenseEntryWithLineBreaks(packages, text)`; paragraph texts are
+/// produced by `parse_license_paragraphs`.
+pub fn LicenseEntry.with_line_breaks(move packages: Vec<str>, text: str) -> LicenseEntry {
+    let paragraphs = Vec.new<str>()
+    for p in parse_license_paragraphs(text) {
+        paragraphs.push(p.text.clone())
+    }
+    LicenseEntry { packages, paragraphs }
+}
+
+fn license_paragraph(lines: Vec<str>, indent: i64) -> LicenseParagraph {
+    LicenseParagraph { text: std.text.join(lines, " "), indent }
+}
+
+/// Upstream `LicenseEntryWithLineBreaks.paragraphs` state machine, operating
+/// on bytes (all delimiters are ASCII, so slices stay on UTF-8 boundaries).
+pub fn parse_license_paragraphs(text: str) -> Vec<LicenseParagraph> {
+    let result = Vec.new<LicenseParagraph>()
+    let lines = Vec.new<str>()
+    let line_start: u64 = 0
+    let pos: u64 = 0
+    let last_line_indent: i64 = 0
+    let current_line_indent: i64 = 0
+    // -2 encodes upstream's `currentParagraphIndentation == null`.
+    let para_indent: i64 = -2
+    let in_paragraph = false
+    let len = text.len()
+    while pos < len {
+        let c = text.byte(pos)
+        if !in_paragraph {
+            if c == 32 {
+                line_start = pos + 1
+                current_line_indent = current_line_indent + 1
+            } else if c == 9 {
+                line_start = pos + 1
+                current_line_indent = current_line_indent + 8
+            } else if c == 13 || c == 10 || c == 12 {
+                if !lines.is_empty() {
+                    result.push(license_paragraph(lines, para_indent))
+                    lines.clear()
+                }
+                if c == 13 && pos + 1 < len && text.byte(pos + 1) == 10 {
+                    pos = pos + 1
+                }
+                last_line_indent = 0
+                current_line_indent = 0
+                para_indent = -2
+                line_start = pos + 1
+            } else {
+                if c == 91 {
+                    // '[' hack for LGPL 2.1, as upstream.
+                    current_line_indent = current_line_indent + 1
+                }
+                if !lines.is_empty() && current_line_indent > last_line_indent {
+                    result.push(license_paragraph(lines, para_indent))
+                    lines.clear()
+                    para_indent = -2
+                }
+                if para_indent == -2 {
+                    para_indent = if current_line_indent > 10 {
+                        LICENSE_PARAGRAPH_CENTERED_INDENT
+                    } else {
+                        current_line_indent / 3
+                    }
+                }
+                in_paragraph = true
+            }
+        } else {
+            if c == 10 {
+                lines.push(text[line_start..pos].clone())
+                last_line_indent = current_line_indent
+                current_line_indent = 0
+                line_start = pos + 1
+                in_paragraph = false
+            } else if c == 12 {
+                lines.push(text[line_start..pos].clone())
+                result.push(license_paragraph(lines, para_indent))
+                lines.clear()
+                last_line_indent = 0
+                current_line_indent = 0
+                para_indent = -2
+                line_start = pos + 1
+                in_paragraph = false
+            }
+        }
+        pos = pos + 1
+    }
+    if in_paragraph {
+        lines.push(text[line_start..pos].clone())
+        result.push(license_paragraph(lines, para_indent))
+    } else if !lines.is_empty() {
+        result.push(license_paragraph(lines, para_indent))
+    }
+    result
+}
+
+/// Upstream `LicenseRegistry` as an explicit value.
+pub struct LicenseRegistry {
+    priv entries: Vec<LicenseEntry> = Vec.new<LicenseEntry>()
+}
+
+pub fn LicenseRegistry.new() -> LicenseRegistry {
+    LicenseRegistry { entries: Vec.new<LicenseEntry>() }
+}
+
+pub fn LicenseRegistry.add_license(mut reg: LicenseRegistry, move entry: LicenseEntry) {
+    reg.entries.push(move entry)
+}
+
+/// All entries in registration order (upstream `licenses` stream order).
+pub fn LicenseRegistry.licenses(reg: LicenseRegistry) -> Vec<LicenseEntry> {
+    reg.entries.clone()
+}
+
+/// Number of distinct package names across all entries.
+pub fn LicenseRegistry.packages_count(reg: LicenseRegistry) -> u64 {
+    let seen = Set.new<str>()
+    for e in reg.entries {
+        for p in e.packages {
+            seen.insert(p.clone())
+        }
+    }
+    seen.len()
+}
+
+/// Upstream `@visibleForTesting reset()`.
+pub fn LicenseRegistry.reset(mut reg: LicenseRegistry) {
+    reg.entries.clear()
+}

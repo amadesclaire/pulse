@@ -1,0 +1,191 @@
+namespace pulse_foundation
+
+// Port of packages/flutter/lib/src/foundation/serialization.dart
+// (flutter/flutter@6655482ec06e547f90abf8ae7590466f4415978d, BSD-3-Clause,
+// Copyright 2014 The Flutter Authors).
+//
+// Byte order is always little-endian (Flutter's default `Endian.host` on every
+// supported target). Only float64 (and, upstream, typed lists) align; the
+// integer puts/gets do not. Out-of-range reads fail `InvalidArgument` and leave
+// the read position unchanged (upstream throws RangeError from ByteData).
+
+/// Growable byte sink matching Flutter's `WriteBuffer`.
+pub struct WriteBuffer {
+    priv bytes: Vec<u8> = Vec.new<u8>()
+    priv is_done: bool = false
+}
+
+pub fn WriteBuffer.new() -> WriteBuffer {
+    WriteBuffer { bytes: Vec.new<u8>(), is_done: false }
+}
+
+/// Number of bytes written so far.
+pub fn WriteBuffer.len(w: WriteBuffer) -> u64 {
+    w.bytes.len()
+}
+
+fn WriteBuffer.check_open(w: WriteBuffer) fails { FoundationError } {
+    if w.is_done {
+        fail FoundationError.InvalidState
+    }
+}
+
+fn WriteBuffer.put_le(mut w: WriteBuffer, bits: u64, count: u64) {
+    for i in 0..count {
+        w.bytes.push(((bits >> (i * 8)) & 255).to_u8())
+    }
+}
+
+pub fn WriteBuffer.put_uint8(mut w: WriteBuffer, byte: u8) fails { FoundationError } {
+    w.check_open()?
+    w.bytes.push(byte)
+}
+
+pub fn WriteBuffer.put_uint16(mut w: WriteBuffer, value: u16) fails { FoundationError } {
+    w.check_open()?
+    w.put_le(value.to_u64(), 2)
+}
+
+pub fn WriteBuffer.put_uint32(mut w: WriteBuffer, value: u32) fails { FoundationError } {
+    w.check_open()?
+    w.put_le(value.to_u64(), 4)
+}
+
+pub fn WriteBuffer.put_int32(mut w: WriteBuffer, value: i32) fails { FoundationError } {
+    w.check_open()?
+    w.put_le(std.i64.cast_unsigned(value.to_i64()), 4)
+}
+
+pub fn WriteBuffer.put_int64(mut w: WriteBuffer, value: i64) fails { FoundationError } {
+    w.check_open()?
+    w.put_le(std.i64.cast_unsigned(value), 8)
+}
+
+/// Aligns to 8 bytes first, then writes the IEEE-754 bits.
+pub fn WriteBuffer.put_float64(mut w: WriteBuffer, value: f64) fails { FoundationError } {
+    w.check_open()?
+    w.align_to(8)?
+    w.put_le(std.f64.to_bits(value), 8)
+}
+
+pub fn WriteBuffer.put_uint8_list(mut w: WriteBuffer, list: [u8]) fails { FoundationError } {
+    w.check_open()?
+    for b in list {
+        w.bytes.push(b)
+    }
+}
+
+/// Pads with zero bytes up to the next multiple of `alignment` (upstream
+/// private `_alignTo`). Fails `InvalidArgument` for a zero alignment.
+pub fn WriteBuffer.align_to(mut w: WriteBuffer, alignment: u64) fails { FoundationError } {
+    w.check_open()?
+    if alignment == 0 {
+        fail FoundationError.InvalidArgument
+    }
+    let m = w.bytes.len() % alignment
+    if m != 0 {
+        for _i in 0..(alignment - m) {
+            w.bytes.push(0)
+        }
+    }
+}
+
+/// Finishes the buffer and returns its bytes. A second call (and any later
+/// put) fails `InvalidState`, like upstream's StateError / assertion.
+pub fn WriteBuffer.done(mut w: WriteBuffer) -> Vec<u8> fails { FoundationError } {
+    if w.is_done {
+        fail FoundationError.InvalidState
+    }
+    w.is_done = true
+    std.mem.take(mut w.bytes)
+}
+
+/// Cursor over bytes matching Flutter's `ReadBuffer`.
+pub struct ReadBuffer {
+    priv data: Vec<u8> = Vec.new<u8>()
+    priv pos: u64 = 0
+}
+
+pub fn ReadBuffer.new(data: [u8]) -> ReadBuffer {
+    let copy = Vec.with_capacity<u8>(data.len())
+    for b in data {
+        copy.push(b)
+    }
+    ReadBuffer { data: copy, pos: 0 }
+}
+
+pub fn ReadBuffer.position(r: ReadBuffer) -> u64 {
+    r.pos
+}
+
+pub fn ReadBuffer.has_remaining(r: ReadBuffer) -> bool {
+    r.pos < r.data.len()
+}
+
+fn ReadBuffer.check(r: ReadBuffer, start: u64, count: u64) fails { FoundationError } {
+    if start > r.data.len() || count > r.data.len() - start {
+        fail FoundationError.InvalidArgument
+    }
+}
+
+fn ReadBuffer.read_le(mut r: ReadBuffer, count: u64) -> u64 fails { FoundationError } {
+    r.check(r.pos, count)?
+    let bits: u64 = 0
+    for i in 0..count {
+        bits = bits | (r.data[r.pos + i].to_u64() << (i * 8))
+    }
+    r.pos = r.pos + count
+    bits
+}
+
+pub fn ReadBuffer.get_uint8(mut r: ReadBuffer) -> u8 fails { FoundationError } {
+    r.read_le(1)?.to_u8()
+}
+
+pub fn ReadBuffer.get_uint16(mut r: ReadBuffer) -> u16 fails { FoundationError } {
+    r.read_le(2)?.to_u16()
+}
+
+pub fn ReadBuffer.get_uint32(mut r: ReadBuffer) -> u32 fails { FoundationError } {
+    r.read_le(4)?.to_u32()
+}
+
+pub fn ReadBuffer.get_int32(mut r: ReadBuffer) -> i32 fails { FoundationError } {
+    r.read_le(4)?.to_i32()
+}
+
+pub fn ReadBuffer.get_int64(mut r: ReadBuffer) -> i64 fails { FoundationError } {
+    std.u64.cast_signed(r.read_le(8)?)
+}
+
+/// Aligns to 8 then reads; the bounds check includes the padding, and on
+/// failure the position is left where it was before the call.
+pub fn ReadBuffer.get_float64(mut r: ReadBuffer) -> f64 fails { FoundationError } {
+    let m = r.pos % 8
+    let start = if m == 0 { r.pos } else { r.pos + (8 - m) }
+    r.check(start, 8)?
+    r.pos = start
+    std.f64.from_bits(r.read_le(8)?)
+}
+
+pub fn ReadBuffer.get_uint8_list(mut r: ReadBuffer, length: u64) -> Vec<u8> fails { FoundationError } {
+    r.check(r.pos, length)?
+    let out = Vec.with_capacity<u8>(length)
+    for i in 0..length {
+        out.push(r.data[r.pos + i])
+    }
+    r.pos = r.pos + length
+    out
+}
+
+/// Upstream private `_alignTo`: advances the cursor (no bounds check, like
+/// upstream). Fails `InvalidArgument` for a zero alignment.
+pub fn ReadBuffer.align_to(mut r: ReadBuffer, alignment: u64) fails { FoundationError } {
+    if alignment == 0 {
+        fail FoundationError.InvalidArgument
+    }
+    let m = r.pos % alignment
+    if m != 0 {
+        r.pos = r.pos + (alignment - m)
+    }
+}
