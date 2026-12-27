@@ -28,9 +28,10 @@ namespace pulse_rendering
 //     (exact for single-line text; Pulse DrawText carries no per-line layout).
 //   * Text direction is LTR (TextAlign.start/justify -> left, end -> right).
 //   * `pulse_display_list.Canvas` has no scale op. FittedBox scale is applied by mapping
-//     local geometry into the current paint space (rects, clips, text metrics). Uniform
-//     BoxFit scales match Flutter; non-uniform BoxFit.fill scales x/y independently and
-//     uses min(|sx|,|sy|) for stroke width.
+//     local geometry into the current paint space (rects, clips, text metrics). The
+//     child's FittedBox offset is translated in the outer paint space, then the child's
+//     content is scaled. Uniform BoxFit scales match Flutter; non-uniform BoxFit.fill
+//     scales x/y independently and uses min(|sx|,|sy|) for stroke width.
 
 /// `TextPainter._computePaintOffsetFraction` for TextDirection.ltr.
 priv fn paint_offset_fraction(a: pulse_display_list.TextAlign) -> f64 {
@@ -168,12 +169,21 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
     }
     if n.kind is .FittedBox { fit, alignment, .. } {
         // RenderFittedBox.paint: skip empty boxes; child is scaled by _updatePaintData.
+        // The child's offset is `pd.translation` in FittedBox local coordinates
+        // (`translate(dest.topLeft) * scale * translate(-source.topLeft)`). Translate by
+        // that offset in the current (outer) paint space first, then scale the child's
+        // painted content. Multiplying the offset by the child scale would apply the
+        // translation twice.
         if !n.children.is_empty() && !n.size.is_empty() {
             let child = n.children[0]
             let cs = o.tree.nodes[ix(child)].size
             if !cs.is_empty() {
                 let pd = fitted_box_paint_data(fit, alignment, cs, n.size)
-                paint_child(o, mut canvas, child, factor, sx * pd.scale_x, sy * pd.scale_y)
+                let off = o.tree.nodes[ix(child)].parent_data.offset
+                let _count = canvas.save()
+                canvas.translate(off.dx * sx, off.dy * sy)
+                paint_node(o, mut canvas, child, factor, sx * pd.scale_x, sy * pd.scale_y)
+                canvas.restore()
             }
         }
     } else if n.kind is .IndexedStack { index, .. } {
