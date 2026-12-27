@@ -74,7 +74,7 @@ enum { SCROLL_EMPTY = -1, SCROLL_DELTA = 0 };
     NSMutableArray *children;
     uint64_t notes, painted;
     Pointer pqueue[QUEUE_CAP]; unsigned phead, pcount;
-    Key kqueue[QUEUE_CAP]; unsigned khead, kcount;
+    NSMutableData *kqueue; NSUInteger khead;
     Scroll squeue[QUEUE_CAP]; unsigned shead, scount;
     NSMutableArray<NSDictionary*> *imeEvents;
     int width, height;
@@ -118,12 +118,8 @@ static void enqueue_pointer(PulseInstance *inst, Pointer p) {
 }
 
 static void enqueue_key(PulseInstance *inst, Key k) {
-    if (inst->kcount == QUEUE_CAP) {
-        // Drop the oldest key when the ring overflows (keys are not stateful).
-        inst->khead = (inst->khead + 1) % QUEUE_CAP;
-        inst->kcount = QUEUE_CAP - 1;
-    }
-    inst->kqueue[(inst->khead + inst->kcount++) % QUEUE_CAP] = k;
+    // A dropped release can leave the framework permanently pressed.
+    [inst->kqueue appendBytes:&k length:sizeof(k)];
 }
 
 static void enqueue_scroll(PulseInstance *inst, Scroll s) {
@@ -254,9 +250,11 @@ static NSString *ime_string(id string) {
     if (self.window) {
         CGContextRef dst = NSGraphicsContext.currentContext.CGContext;
         CGContextSaveGState(dst);
-        CGContextTranslateCTM(dst,0,self.bounds.size.height);
+        // Keep the retained frame in flipped view points until the next raster.
+        CGRect frame = CGRectMake(0, 0, CGImageGetWidth(image), CGImageGetHeight(image));
+        CGContextTranslateCTM(dst,0,frame.size.height);
         CGContextScaleCTM(dst,1,-1);
-        CGContextDrawImage(dst,self.bounds,image);
+        CGContextDrawImage(dst,frame,image);
         CGContextRestoreGState(dst);
     }
     CGImageRelease(image);
@@ -314,12 +312,13 @@ int32_t pulse_embedder_open(int w,int h,int visible) {
         PulseInstance *inst = [[PulseInstance alloc] init];
         NSRect bounds = NSMakeRect(0,0,w,h);
         PulseSurface *surface = [[PulseSurface alloc] initWithFrame:bounds];
+        surface.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
         surface.accessibilityElement = NO;
         surface.owner = inst;
         inst->surface = surface;
         inst->elements = [NSMutableDictionary dictionary];
         inst->notes = inst->painted = 0;
-        inst->phead = inst->pcount = inst->khead = inst->kcount = 0;
+        inst->kqueue = [NSMutableData data];
         inst->shead = inst->scount = 0;
         inst->imeEvents = [NSMutableArray array];
         inst->width = w;
@@ -605,9 +604,19 @@ void pulse_embedder_send_key(int32_t handle, int code,int kind,unsigned int igno
 }
 Key pulse_embedder_poll_key(int32_t handle) {
     PulseInstance *inst = instance_for(handle);
-    if (!inst || !inst->kcount) return (Key){0, -1, 0, 0};
-    inst->kcount--;
-    return inst->kqueue[inst->khead++ % QUEUE_CAP];
+    if (!inst || !inst->kqueue.length) return (Key){0, -1, 0, 0};
+    Key key;
+    [inst->kqueue getBytes:&key range:NSMakeRange(inst->khead, sizeof(key))];
+    inst->khead += sizeof(key);
+    if (inst->khead == inst->kqueue.length) {
+        inst->kqueue.length = 0;
+        inst->khead = 0;
+    } else if (inst->khead >= QUEUE_CAP * sizeof(key) && inst->khead >= inst->kqueue.length / 2) {
+        // Bound consumed storage even for clients that only partially drain.
+        [inst->kqueue replaceBytesInRange:NSMakeRange(0, inst->khead) withBytes:NULL length:0];
+        inst->khead = 0;
+    }
+    return key;
 }
 
 void pulse_embedder_send_scroll(int32_t handle, double dx,double dy) {

@@ -205,7 +205,10 @@ fn run(args: Vec<str>) -> bool needs { std.sys.Stdio, std.sys.Fs, pulse_macos.Ho
     let previous = start
     let hash = present(handle, mut b, 0)?
     let sent: i64 = 0
+    let tracker = pulse_macos.KeyTracker.new()
     while pulse_macos.pump(handle) {
+        // The counter has no key bindings, but the host retains every release.
+        let _keys = pulse_macos.dispatch_key(handle, mut tracker)
         let _actions = pulse_macos.dispatch(handle, mut b, mut last)
         let now = pulse_macos.time()
         if b.has_scheduled_frame() {

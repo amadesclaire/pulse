@@ -1,3 +1,5 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// BSD 3-Clause license in THIRD_PARTY_NOTICES.md.
 namespace pulse_macos
 
 // macOS AppKit embedder: multi-app host surface plus key / IME / scroll /
@@ -264,25 +266,25 @@ pub fn KeyTracker.new() -> KeyTracker {
     KeyTracker { pressed: Map.new<i32, u64>() }
 }
 
-/// Translate a raw key event into a `pulse_services.KeyEvent`, updating the
-/// pressed set. Down records the key; Repeat refreshes it; Up reuses the
-/// recorded logical key (or recomputes it) and clears it. A down/repeat carries
-/// the character; an up carries none.
+/// Translate the primary event. dispatch_key also emits the synthetic
+/// release preceding a duplicate down (FlutterEmbedderKeyResponder.mm).
 pub fn KeyTracker.translate(mut t: KeyTracker, k: Key) -> Option<pulse_services.KeyEvent> {
-    let kind = KeyKind.from_host(k.kind)?
+    let raw = KeyKind.from_host(k.kind)?
+    let held = t.pressed.lookup(k.code)
+    let kind = match raw {
+        .Repeat => if held is .Some(_) { KeyKind.Repeat } else { KeyKind.Down },
+        .Down => KeyKind.Down,
+        .Up => KeyKind.Up,
+    }
     let logical = match kind {
         .Down => {
             let key = key_code_to_logical_key(k.code, k.ignoring)
             let _ = t.pressed.insert(k.code, key)
             key
         },
-        .Repeat => {
-            let key = t.pressed.lookup(k.code).unwrap_or(key_code_to_logical_key(k.code, k.ignoring))
-            let _ = t.pressed.insert(k.code, key)
-            key
-        },
+        .Repeat => held?,
         .Up => {
-            let key = t.pressed.lookup(k.code).unwrap_or(key_code_to_logical_key(k.code, k.ignoring))
+            let key = held?
             let _ = t.pressed.remove(k.code)
             key
         },
@@ -314,6 +316,10 @@ pub fn dispatch_key(handle: i32, mut tracker: KeyTracker) -> Vec<pulse_services.
     let out = Vec.new<pulse_services.KeyEvent>()
     loop {
         if poll_key(handle) is .Some(k) {
+            if k.kind == 0 {
+                let release = Key { code: k.code, kind: 2, ignoring: 0, character: 0 }
+                if tracker.translate(release) is .Some(up) { out.push(up) }
+            }
             if tracker.translate(k) is .Some(ev) {
                 out.push(ev)
             }

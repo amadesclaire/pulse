@@ -1,3 +1,5 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// BSD 3-Clause license in THIRD_PARTY_NOTICES.md.
 namespace pulse_macos
 
 // macOS keyCode -> logical key / character translation, matching Flutter's

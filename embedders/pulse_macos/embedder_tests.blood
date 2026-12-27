@@ -1,3 +1,5 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// BSD 3-Clause license in THIRD_PARTY_NOTICES.md.
 namespace pulse_macos
 
 test "translated clipped fill restores state and changes pixels" {
@@ -366,5 +368,71 @@ test "multiple app handles own independent surfaces and AX state" {
         assert resize(b, 96, 96)
         assert surface_size(a) == pulse_geometry.Size.new(64.0, 64.0)
         assert surface_size(b) == pulse_geometry.Size.new(96.0, 96.0)
+    }
+}
+
+test "duplicate down releases the old logical key first" {
+    provide { Host } {
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
+        let tracker = KeyTracker.new()
+        send_key(h, 0, .Down, 97, 97)
+        send_key(h, 0, .Down, 98, 98)
+        let keys = dispatch_key(h, mut tracker)
+        assert keys.len() == 3
+        assert keys[0].kind == .Down && keys[0].logical_key == 97
+        assert keys[1].kind == .Up && keys[1].logical_key == 97 && keys[1].character == .None
+        assert keys[2].kind == .Down && keys[2].logical_key == 98
+        assert tracker.pressed_count() == 1
+    }
+}
+
+test "orphan up is ignored" {
+    provide { Host } {
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
+        let tracker = KeyTracker.new()
+        send_key(h, 0, .Up, 97, 0)
+        assert dispatch_key(h, mut tracker).is_empty()
+    }
+}
+
+test "abrupt repeat becomes down and later repeats reuse it" {
+    provide { Host } {
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
+        let tracker = KeyTracker.new()
+        send_key(h, 0, .Repeat, 97, 97)
+        send_key(h, 0, .Repeat, 98, 66)
+        send_key(h, 0, .Up, 0, 0)
+        let keys = dispatch_key(h, mut tracker)
+        assert keys.len() == 3
+        assert keys[0].kind == .Down && keys[0].logical_key == 97
+        assert keys[1].kind == .Repeat && keys[1].logical_key == 97 && keys[1].character == .Some("B")
+        assert keys[2].kind == .Up && keys[2].logical_key == 97
+        assert tracker.pressed_count() == 0
+    }
+}
+
+test "key burst beyond 256 retains the oldest release" {
+    provide { Host } {
+        let h = open(64, 64, false)
+        assert h != 0
+        defer close(h)
+        let tracker = KeyTracker.new()
+        send_key(h, 0, .Down, 97, 97)
+        assert dispatch_key(h, mut tracker).len() == 1
+        send_key(h, 0, .Up, 0, 0)
+        for _ in 0..128 {
+            send_key(h, 11, .Down, 98, 98)
+            send_key(h, 11, .Up, 0, 0)
+        }
+        let keys = dispatch_key(h, mut tracker)
+        assert tracker.pressed_count() == 0
+        assert keys.len() == 257
+        assert keys[0].kind == .Up && keys[0].logical_key == 97
     }
 }
