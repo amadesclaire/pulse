@@ -1,0 +1,187 @@
+namespace pulse_web
+
+// Pure-Blood Canvas host: pulse_widgets counter -> DisplayList ->
+// pulse_rasterizer.SoftwareRasterizer RGBA8888 + semantics JSON.
+//
+// Upstream counterparts @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   engine/src/flutter/lib/web_ui/lib/src/engine/pointer_binding.dart
+//   engine/src/flutter/lib/web_ui/lib/src/engine/semantics/semantics.dart
+//   packages/flutter/lib/src/widgets/binding.dart drawFrame
+//
+// HostSnap is the Storable ABI state. CounterApp holds `fn` builders, so it
+// cannot live in a std.hot box; each ABI call rebuilds a live WebSurfaceHost
+// by replaying the recorded pointer/pump log.
+
+pub const PHASE_DOWN: i32 = 0
+pub const PHASE_MOVE: i32 = 1
+pub const PHASE_UP: i32 = 2
+pub const PHASE_CANCEL: i32 = 3
+
+pub const ERR_NOT_INIT: i32 = -1
+pub const ERR_INVALID_SIZE: i32 = -2
+pub const ERR_BAD_PHASE: i32 = -3
+pub const ERR_FRAME: i32 = -4
+
+@derive(Copy)
+pub enum HostCmd {
+    Pump { dt_us: i64 }
+    Pointer { phase: i32, x: f64, y: f64, timestamp_us: i64 }
+}
+
+pub struct HostSnap {
+    pub width: u32
+    pub height: u32
+    pub log: Vec<HostCmd>
+    pub pixels: Vec<u8>
+    pub hash: u64
+    pub semantics_json: str
+}
+
+/// Headless web surface driven by the Milestone 1 counter app.
+pub struct WebSurfaceHost {
+    pub app: pulse_widgets.CounterApp
+    pub surface: pulse_rasterizer.Surface
+    pub semantics_json: str
+    pub width: u32
+    pub height: u32
+    pub last_x: f64
+    pub last_y: f64
+    pub hash: u64
+}
+
+pub fn HostSnap.new(width: u32, height: u32) -> HostSnap {
+    let surface = pulse_rasterizer.Surface.new(width, height, pulse_display_list.COLOR_WHITE)
+    HostSnap {
+        width,
+        height,
+        log: Vec.new<HostCmd>(),
+        hash: surface.fnv1a_hash(),
+        pixels: surface.pixels.clone(),
+        semantics_json: "{\"nodes\":[]}",
+    }
+}
+
+pub fn WebSurfaceHost.new(width: u32, height: u32) -> WebSurfaceHost fails { pulse_foundation.FoundationError } {
+    let app = pulse_widgets.CounterApp.new()
+    app.binding.viewport_size = pulse_geometry.Size.new(width.to_f64(), height.to_f64())
+    app.binding.device_pixel_ratio = 1.0
+    app.attach()?
+    let surface = pulse_rasterizer.Surface.new(width, height, pulse_display_list.COLOR_WHITE)
+    WebSurfaceHost {
+        app,
+        hash: surface.fnv1a_hash(),
+        surface,
+        semantics_json: "{\"nodes\":[]}",
+        width,
+        height,
+        last_x: 0.0,
+        last_y: 0.0,
+    }
+}
+
+priv fn pointer_event_for(host: WebSurfaceHost, phase: i32, x: f64, y: f64, timestamp_us: i64) -> Option<pulse_gestures.PointerEvent> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let ts = pulse_foundation.Duration.from_microseconds(timestamp_us)
+    if phase == PHASE_DOWN {
+        .Some(pulse_gestures.PointerEvent {
+            kind: .Down,
+            pointer: 1,
+            timestamp: ts,
+            position: pos,
+            delta: pulse_geometry.OFFSET_ZERO,
+            buttons: pulse_gestures.K_PRIMARY_BUTTON,
+            device_kind: .Touch,
+            down: true,
+        })
+    } else if phase == PHASE_MOVE {
+        let prev = pulse_geometry.Offset.new(host.last_x, host.last_y)
+        .Some(pulse_gestures.PointerEvent {
+            kind: .Move,
+            pointer: 1,
+            timestamp: ts,
+            position: pos,
+            delta: pos.sub(prev),
+            buttons: pulse_gestures.K_PRIMARY_BUTTON,
+            device_kind: .Touch,
+            down: true,
+        })
+    } else if phase == PHASE_UP {
+        .Some(pulse_gestures.PointerEvent {
+            kind: .Up,
+            pointer: 1,
+            timestamp: ts,
+            position: pos,
+            delta: pulse_geometry.OFFSET_ZERO,
+            buttons: 0,
+            device_kind: .Touch,
+            down: false,
+        })
+    } else if phase == PHASE_CANCEL {
+        .Some(pulse_gestures.PointerEvent {
+            kind: .Cancel,
+            pointer: 1,
+            timestamp: ts,
+            position: pos,
+            delta: pulse_geometry.OFFSET_ZERO,
+            buttons: 0,
+            device_kind: .Touch,
+            down: false,
+        })
+    } else {
+        .None
+    }
+}
+
+pub fn WebSurfaceHost.pointer_event(mut host: WebSurfaceHost, phase: i32, x: f64, y: f64, timestamp_us: i64) -> i32 {
+    let .Some(event) = pointer_event_for(host, phase, x, y, timestamp_us) else {
+        return ERR_BAD_PHASE
+    }
+    let _taps = host.app.binding.handle_pointer_event(event)
+    host.last_x = x
+    host.last_y = y
+    0
+}
+
+pub fn WebSurfaceHost.pump_frame(mut host: WebSurfaceHost, dt_us: i64) -> i32 fails { pulse_foundation.FoundationError } {
+    if !host.app.has_scheduled_frame() {
+        return 0
+    }
+    let dt = pulse_foundation.Duration.from_microseconds(dt_us)
+    let frame = host.app.pump_frame(dt)?
+    host.surface = pulse_rasterizer.SoftwareRasterizer.rasterize_display_list(
+        frame.display_list,
+        host.width,
+        host.height,
+        pulse_display_list.COLOR_WHITE,
+    )
+    host.hash = host.surface.fnv1a_hash()
+    host.semantics_json = semantics_to_json(frame.semantics_update)
+    1
+}
+
+pub fn replay_host(snap: HostSnap) -> WebSurfaceHost fails { pulse_foundation.FoundationError } {
+    let host = WebSurfaceHost.new(snap.width, snap.height)?
+    for cmd in snap.log {
+        match cmd {
+            .Pump { dt_us } => {
+                let _painted = host.pump_frame(dt_us)?
+            },
+            .Pointer { phase, x, y, timestamp_us } => {
+                let _rc = host.pointer_event(phase, x, y, timestamp_us)
+            },
+        }
+    }
+    host
+}
+
+pub fn copy_bytes_out(src: [u8], mut out: [u8]) -> i32 {
+    let n = src.len()
+    if n > 2147483647 {
+        return ERR_FRAME
+    }
+    let m = if out.len() < n { out.len() } else { n }
+    for i in 0..m {
+        out[i] = src[i]
+    }
+    n.to_i32()
+}

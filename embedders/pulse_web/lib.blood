@@ -1,9 +1,152 @@
 namespace pulse_web
 
-/// Placeholder marker replaced by T-024 (WebAssembly embedder backed by pulse_widgets + pulse_rasterizer + Canvas2D/DOM bridge).
+// T-024 WebAssembly embedder ABI. Host state is a std.hot HostSnap box whose
+// handle lives in native/slot.c: Blood 0.0.24 has no mutable globals, @export
+// functions cannot capture state, and CounterApp is not Storable.
+
+extern service PulseWebSlot {
+    fn load() -> u64 = "pulse_web_slot_load"
+    fn store(v: u64) = "pulse_web_slot_store"
+}
+
+priv fn current_handle() -> u64 needs { PulseWebSlot } {
+    PulseWebSlot.load()
+}
+
+priv fn load_snap(raw: u64) -> HostSnap {
+    std.hot.with_box<HostSnap, HostSnap>(raw, { snap => snap.clone() })
+}
+
+priv fn store_snap(raw: u64, move snap: HostSnap) {
+    let _stored = std.hot.with_box_mut<HostSnap, i32>(raw, { mut slot =>
+        slot.width = snap.width
+        slot.height = snap.height
+        slot.log = snap.log.clone()
+        slot.pixels = snap.pixels.clone()
+        slot.hash = snap.hash
+        slot.semantics_json = snap.semantics_json.clone()
+        0
+    })
+}
+
+@export("pulse_web_init") pub fn pulse_web_init(width: u32, height: u32) -> i32 needs { PulseWebSlot } {
+    if width == 0 || height == 0 {
+        return ERR_INVALID_SIZE
+    }
+    let created = try {
+        WebSurfaceHost.new(width, height)?
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => {
+            return ERR_FRAME
+        },
+        pulse_foundation.FoundationError.InvalidState => {
+            return ERR_FRAME
+        },
+        pulse_foundation.FoundationError.NotFound => {
+            return ERR_FRAME
+        },
+        pulse_foundation.FoundationError.Disposed => {
+            return ERR_FRAME
+        },
+    }
+    let _ready = created
+    let old = PulseWebSlot.load()
+    if old != 0 {
+        std.hot.box_drop<HostSnap>(old)
+    }
+    let raw = std.hot.box_new(HostSnap.new(width, height))
+    PulseWebSlot.store(raw)
+    0
+}
+
+@export("pulse_web_pointer_event") pub fn pulse_web_pointer_event(phase: i32, x: f64, y: f64, timestamp_us: i64) -> i32 needs { PulseWebSlot } {
+    if phase < PHASE_DOWN || phase > PHASE_CANCEL {
+        return ERR_BAD_PHASE
+    }
+    let raw = current_handle()
+    if raw == 0 {
+        return ERR_NOT_INIT
+    }
+    let snap = load_snap(raw)
+    snap.log.push(HostCmd.Pointer { phase, x, y, timestamp_us })
+    store_snap(raw, move snap)
+    0
+}
+
+@export("pulse_web_pump_frame") pub fn pulse_web_pump_frame(dt_us: i64) -> i32 needs { PulseWebSlot } {
+    let raw = current_handle()
+    if raw == 0 {
+        return ERR_NOT_INIT
+    }
+    let snap = load_snap(raw)
+    let result = try {
+        let host = replay_host(snap)?
+        if !host.app.has_scheduled_frame() {
+            0
+        } else {
+            let painted = host.pump_frame(dt_us)?
+            if painted == 1 {
+                snap.log.push(HostCmd.Pump { dt_us })
+                snap.pixels = host.surface.pixels.clone()
+                snap.hash = host.hash
+                snap.semantics_json = host.semantics_json.clone()
+                store_snap(raw, move snap)
+            }
+            painted
+        }
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => ERR_FRAME,
+        pulse_foundation.FoundationError.InvalidState => ERR_FRAME,
+        pulse_foundation.FoundationError.NotFound => ERR_FRAME,
+        pulse_foundation.FoundationError.Disposed => ERR_FRAME,
+    }
+    result
+}
+
+@export("pulse_web_surface_hash") pub fn pulse_web_surface_hash() -> u64 needs { PulseWebSlot } {
+    let raw = current_handle()
+    if raw == 0 {
+        return 0
+    }
+    std.hot.with_box<HostSnap, u64>(raw, { snap => snap.hash })
+}
+
+@export("pulse_web_surface_width") pub fn pulse_web_surface_width() -> u32 needs { PulseWebSlot } {
+    let raw = current_handle()
+    if raw == 0 {
+        return 0
+    }
+    std.hot.with_box<HostSnap, u32>(raw, { snap => snap.width })
+}
+
+@export("pulse_web_surface_height") pub fn pulse_web_surface_height() -> u32 needs { PulseWebSlot } {
+    let raw = current_handle()
+    if raw == 0 {
+        return 0
+    }
+    std.hot.with_box<HostSnap, u32>(raw, { snap => snap.height })
+}
+
+@export("pulse_web_copy_rgba") pub fn pulse_web_copy_rgba(mut out: [u8]) -> i32 needs { PulseWebSlot } {
+    let raw = current_handle()
+    if raw == 0 {
+        return ERR_NOT_INIT
+    }
+    let pixels = std.hot.with_box<HostSnap, Vec<u8>>(raw, { snap => snap.pixels.clone() })
+    copy_bytes_out(std.Vec.view_of(pixels), mut out)
+}
+
+@export("pulse_web_copy_semantics_json") pub fn pulse_web_copy_semantics_json(mut out: [u8]) -> i32 needs { PulseWebSlot } {
+    let raw = current_handle()
+    if raw == 0 {
+        return ERR_NOT_INIT
+    }
+    let json = std.hot.with_box<HostSnap, str>(raw, { snap => snap.semantics_json.clone() })
+    copy_bytes_out(std.bytes.of_str(json), mut out)
+}
+
 pub fn embedder_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+    pulse_widgets.package_ready() && pulse_rasterizer.Surface.new(1, 1, pulse_display_list.COLOR_WHITE).pixels.len() == 4
 }
 
 test "pulse_web baseline smoke" {
