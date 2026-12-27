@@ -1,6 +1,611 @@
 namespace pulse_semantics
 
-/// Placeholder marker replaced by T-007 (SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsDiff).
+// pulse_semantics: Blood port of Flutter's semantics tree, SemanticsConfiguration,
+// SemanticsOwner and accessibility diffing.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/semantics/semantics.dart -> SemanticsConfiguration.absorb /
+//       isCompatibleWith / hasBeenAnnotated, SemanticsOwner diffing.
+//   engine/src/flutter/lib/ui/semantics.dart       -> SemanticsAction, SemanticsFlags.
+//
+// API mapping (Dart -> Blood):
+//   - Object identity becomes `pulse_foundation.NodeId` (arena/slab addressing).
+//   - `SemanticsConfiguration.absorb` concatenates labels with '\n', merges flags and
+//     actions, and preserves the first non-empty value/increased/decreased/hint.
+//   - `SemanticsOwner.sendSemanticsUpdate` becomes `send_semantics_update`, which emits
+//     a pre-order `SemanticsData` snapshot and diffs it against the previous snapshot to
+//     produce ValueChanged / LabelChanged / RectChanged / NodeAdded / NodeRemoved.
+//
+// Deviations (documented in docs/evidence/T-007.md):
+//   - Flags are all `bool` (Flutter models a few as tri-state/`Tristate`); a "conflict"
+//     is therefore "the same flag set on both nodes".
+//   - `absorb` preserves the first non-empty `hint` instead of concatenating it with '\n'
+//     (per the T-007 contract), while `label` concatenates with '\n' exactly like Flutter.
+
+// ---------------------------------------------------------------------------
+// SemanticsFlags
+// ---------------------------------------------------------------------------
+
+/// Boolean accessibility flags contributed by a semantics node (`dart:ui`
+/// `SemanticsFlags`). Flutter models a few of these as tri-state values; Pulse
+/// simplifies all of them to plain `bool` (all default `false`).
+@derive(Copy, Eq, Show)
+pub struct SemanticsFlags {
+    pub is_button: bool = false
+    pub is_enabled: bool = false
+    pub is_focusable: bool = false
+    pub is_focused: bool = false
+    pub is_header: bool = false
+    pub is_text_field: bool = false
+    pub is_toggled: bool = false
+    pub has_checked_state: bool = false
+    pub is_checked: bool = false
+    pub is_live_region: bool = false
+    pub is_hidden: bool = false
+}
+
+/// The all-false flags (equivalent to Flutter's empty `SemanticsFlags`).
+pub fn SemanticsFlags.empty() -> SemanticsFlags {
+    SemanticsFlags {}
+}
+
+/// True when at least one flag is set (used by `has_been_annotated`).
+pub fn SemanticsFlags.is_any(f: SemanticsFlags) -> bool {
+    f.is_button || f.is_enabled || f.is_focusable || f.is_focused || f.is_header
+        || f.is_text_field || f.is_toggled || f.has_checked_state || f.is_checked
+        || f.is_live_region || f.is_hidden
+}
+
+/// Bitwise union (`SemanticsFlags.merge` in Flutter): a flag is set when either side has it.
+pub fn SemanticsFlags.merge(a: SemanticsFlags, b: SemanticsFlags) -> SemanticsFlags {
+    SemanticsFlags {
+        is_button: a.is_button || b.is_button,
+        is_enabled: a.is_enabled || b.is_enabled,
+        is_focusable: a.is_focusable || b.is_focusable,
+        is_focused: a.is_focused || b.is_focused,
+        is_header: a.is_header || b.is_header,
+        is_text_field: a.is_text_field || b.is_text_field,
+        is_toggled: a.is_toggled || b.is_toggled,
+        has_checked_state: a.has_checked_state || b.has_checked_state,
+        is_checked: a.is_checked || b.is_checked,
+        is_live_region: a.is_live_region || b.is_live_region,
+        is_hidden: a.is_hidden || b.is_hidden,
+    }
+}
+
+/// Alias of `merge` (union) kept for call-site clarity.
+pub fn SemanticsFlags.union(a: SemanticsFlags, b: SemanticsFlags) -> SemanticsFlags {
+    SemanticsFlags.merge(a, b)
+}
+
+/// True when `a` and `b` both set the same flag (Flutter's
+/// `SemanticsFlags.hasConflictingFlags` restricted to the boolean flags).
+pub fn SemanticsFlags.has_conflicting_flags(a: SemanticsFlags, b: SemanticsFlags) -> bool {
+    (a.is_button && b.is_button)
+        || (a.is_enabled && b.is_enabled)
+        || (a.is_focusable && b.is_focusable)
+        || (a.is_focused && b.is_focused)
+        || (a.is_header && b.is_header)
+        || (a.is_text_field && b.is_text_field)
+        || (a.is_toggled && b.is_toggled)
+        || (a.has_checked_state && b.has_checked_state)
+        || (a.is_checked && b.is_checked)
+        || (a.is_live_region && b.is_live_region)
+        || (a.is_hidden && b.is_hidden)
+}
+
+// ---------------------------------------------------------------------------
+// SemanticsAction
+// ---------------------------------------------------------------------------
+
+/// The user actions a semantics node exposes (`dart:ui` `SemanticsAction`).
+@derive(Copy, Eq, Hash, Show)
+pub enum SemanticsAction {
+    Tap,
+    LongPress,
+    Increase,
+    Decrease,
+    Focus,
+    ScrollLeft,
+    ScrollRight,
+    ScrollUp,
+    ScrollDown,
+}
+
+// ---------------------------------------------------------------------------
+// SemanticsConfiguration
+// ---------------------------------------------------------------------------
+
+/// The semantic information a render object wants to contribute to the tree
+/// (`SemanticsConfiguration`). `absorb` combines a child's configuration into
+/// its parent's.
+@derive(Eq, Show)
+pub struct SemanticsConfiguration {
+    pub is_semantic_boundary: bool = false
+    pub explicit_child_nodes: bool = false
+    pub is_merging_semantics_of_descendants: bool = false
+    pub label: str = ""
+    pub value: str = ""
+    pub increased_value: str = ""
+    pub decreased_value: str = ""
+    pub hint: str = ""
+    pub flags: SemanticsFlags = SemanticsFlags {}
+    pub actions: Vec<SemanticsAction> = Vec.new<SemanticsAction>()
+}
+
+pub fn SemanticsConfiguration.new() -> SemanticsConfiguration {
+    SemanticsConfiguration {}
+}
+
+/// True when this configuration contributes any semantic information. Flutter's
+/// `hasBeenAnnotated` becomes true when a label/value/hint/flag/action or
+/// `isMergingSemanticsOfDescendants` is set (but NOT for `isSemanticBoundary` or
+/// `explicitChildNodes`).
+pub fn SemanticsConfiguration.has_been_annotated(c: SemanticsConfiguration) -> bool {
+    !c.label.is_empty()
+        || !c.value.is_empty()
+        || !c.increased_value.is_empty()
+        || !c.decreased_value.is_empty()
+        || !c.hint.is_empty()
+        || c.flags.is_any()
+        || !c.actions.is_empty()
+        || c.is_merging_semantics_of_descendants
+}
+
+/// True when this configuration may absorb `other` without conflict (Flutter's
+/// `SemanticsConfiguration.isCompatibleWith`, restricted to the fields Pulse
+/// models). Either side being un-annotated is always compatible; otherwise both
+/// sharing an action or a flag is a conflict.
+pub fn SemanticsConfiguration.is_compatible_with(c: SemanticsConfiguration, other: SemanticsConfiguration) -> bool {
+    if !other.has_been_annotated() {
+        return true
+    }
+    if !c.has_been_annotated() {
+        return true
+    }
+    if c.flags.has_conflicting_flags(other.flags) {
+        return false
+    }
+    !share_action(c.actions, other.actions)
+}
+
+/// Absorbs `child` into `c` (Flutter's `SemanticsConfiguration.absorb`): labels
+/// concatenate with '\n', flags union, actions union, and the first non-empty
+/// value / increased_value / decreased_value / hint is preserved.
+pub fn SemanticsConfiguration.absorb(move c: SemanticsConfiguration, child: SemanticsConfiguration) -> SemanticsConfiguration {
+    if !child.has_been_annotated() {
+        return c
+    }
+    SemanticsConfiguration {
+        is_semantic_boundary: c.is_semantic_boundary,
+        explicit_child_nodes: c.explicit_child_nodes,
+        is_merging_semantics_of_descendants: c.is_merging_semantics_of_descendants,
+        label: concat_string(c.label, child.label),
+        value: first_non_empty(c.value, child.value),
+        increased_value: first_non_empty(c.increased_value, child.increased_value),
+        decreased_value: first_non_empty(c.decreased_value, child.decreased_value),
+        hint: first_non_empty(c.hint, child.hint),
+        flags: SemanticsFlags.merge(c.flags, child.flags),
+        actions: merge_actions(c.actions, child.actions),
+    }
+}
+
+/// `a + '\n' + b` skipping empty sides (mirrors `_concatAttributedString`).
+priv fn concat_string(a: str, b: str) -> str {
+    if b.is_empty() {
+        return a.clone()
+    }
+    if a.is_empty() {
+        return b.clone()
+    }
+    let out = a.clone()
+    out.push("\n")
+    out.push(b)
+    out
+}
+
+/// Returns `a` unless it is empty, in which case `b`.
+priv fn first_non_empty(a: str, b: str) -> str {
+    if a.is_empty() {
+        return b.clone()
+    }
+    a.clone()
+}
+
+/// Union of two action lists, preserving order and de-duplicating.
+priv fn merge_actions(a: Vec<SemanticsAction>, b: Vec<SemanticsAction>) -> Vec<SemanticsAction> {
+    let out = Vec.new<SemanticsAction>()
+    for x in a {
+        out.push(x)
+    }
+    for x in b {
+        if !out.contains(x) {
+            out.push(x)
+        }
+    }
+    out
+}
+
+/// True when any action appears in both lists.
+priv fn share_action(a: Vec<SemanticsAction>, b: Vec<SemanticsAction>) -> bool {
+    for x in a {
+        if b.contains(x) {
+            return true
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// SemanticsData (serialized snapshot of a node)
+// ---------------------------------------------------------------------------
+
+/// A flat, immutable snapshot of a merged semantics node (mirrors the data
+/// Flutter serializes to the platform).
+@derive(Eq, Show)
+pub struct SemanticsData {
+    pub id: pulse_foundation.NodeId
+    pub rect: pulse_geometry.Rect
+    pub label: str
+    pub value: str
+    pub hint: str
+    pub flags: SemanticsFlags
+    pub actions: Vec<SemanticsAction>
+    pub children_ids: Vec<pulse_foundation.NodeId>
+}
+
+// ---------------------------------------------------------------------------
+// SemanticsNode (live node in the owner's slab)
+// ---------------------------------------------------------------------------
+
+/// A live node stored in the `SemanticsOwner` slab, addressed by `id`.
+@derive(Show)
+pub struct SemanticsNode {
+    pub id: pulse_foundation.NodeId = pulse_foundation.NODE_ID_NONE
+    pub parent: Option<pulse_foundation.NodeId> = .None
+    pub rect: pulse_geometry.Rect = pulse_geometry.RECT_ZERO
+    pub config: SemanticsConfiguration = SemanticsConfiguration {}
+    pub children: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+    pub is_dirty: bool = true
+}
+
+// ---------------------------------------------------------------------------
+// SemanticsNotification & SemanticsUpdate
+// ---------------------------------------------------------------------------
+
+/// A single accessibility change emitted by a semantics update.
+@derive(Eq, Show)
+pub enum SemanticsNotification {
+    NodeAdded { id: pulse_foundation.NodeId },
+    NodeRemoved { id: pulse_foundation.NodeId },
+    ValueChanged { id: pulse_foundation.NodeId, old_value: str, new_value: str },
+    LabelChanged { id: pulse_foundation.NodeId, old_label: str, new_label: str },
+    RectChanged { id: pulse_foundation.NodeId, new_rect: pulse_geometry.Rect },
+}
+
+/// The result of `send_semantics_update`: a pre-order snapshot plus the diff
+/// notifications computed against the previous snapshot.
+@derive(Show)
+pub struct SemanticsUpdate {
+    pub nodes: Vec<SemanticsData>
+    pub notifications: Vec<SemanticsNotification>
+}
+
+// ---------------------------------------------------------------------------
+// SemanticsOwner
+// ---------------------------------------------------------------------------
+
+/// Owns the live semantics-node slab and produces incremental updates.
+pub struct SemanticsOwner {
+    priv nodes: Map<pulse_foundation.NodeId, SemanticsNode> = Map.new<pulse_foundation.NodeId, SemanticsNode>()
+    priv root: Option<pulse_foundation.NodeId> = .None
+    priv next_id: u64 = 1
+    priv last_snapshot: Map<pulse_foundation.NodeId, SemanticsData> = Map.new<pulse_foundation.NodeId, SemanticsData>()
+}
+
+pub fn SemanticsOwner.new() -> SemanticsOwner {
+    SemanticsOwner {}
+}
+
+/// The id of the root node, if any (the first node ever created is the root).
+pub fn SemanticsOwner.root_id(o: SemanticsOwner) -> Option<pulse_foundation.NodeId> {
+    o.root
+}
+
+/// Allocates a node and returns its id. The first node created becomes the root.
+pub fn SemanticsOwner.create_node(mut o: SemanticsOwner, rect: pulse_geometry.Rect, move config: SemanticsConfiguration) -> pulse_foundation.NodeId {
+    let id = pulse_foundation.NodeId.new(o.next_id)
+    o.next_id = o.next_id + 1
+    o.nodes.insert(id, SemanticsNode {
+        id,
+        parent: .None,
+        rect,
+        config,
+        children: Vec.new<pulse_foundation.NodeId>(),
+        is_dirty: true,
+    })
+    if o.root.is_none() {
+        o.root = .Some(id)
+    }
+    id
+}
+
+/// Updates an existing node's geometry and configuration (fails if missing).
+pub fn SemanticsOwner.update_node(mut o: SemanticsOwner, id: pulse_foundation.NodeId, rect: pulse_geometry.Rect, move config: SemanticsConfiguration) fails { pulse_foundation.FoundationError } {
+    let node = o.nodes.lookup(id)
+    let .Some(existing) = node else {
+        fail pulse_foundation.FoundationError.NotFound
+    }
+    o.nodes.insert(id, SemanticsNode {
+        id: existing.id,
+        parent: existing.parent,
+        rect,
+        config,
+        children: existing.children,
+        is_dirty: true,
+    })
+}
+
+/// Replaces the children of `parent_id` (fails if `parent_id` or any child is missing).
+pub fn SemanticsOwner.set_children(mut o: SemanticsOwner, parent_id: pulse_foundation.NodeId, children: Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let parent = o.nodes.lookup(parent_id)
+    let .Some(existing_parent) = parent else {
+        fail pulse_foundation.FoundationError.NotFound
+    }
+    for child in children {
+        if o.nodes.lookup(child).is_none() {
+            fail pulse_foundation.FoundationError.NotFound
+        }
+    }
+    let new_children = Vec.new<pulse_foundation.NodeId>()
+    for child in children {
+        new_children.push(child)
+    }
+    o.nodes.insert(parent_id, SemanticsNode {
+        id: existing_parent.id,
+        parent: existing_parent.parent,
+        rect: existing_parent.rect,
+        config: existing_parent.config,
+        children: new_children,
+        is_dirty: true,
+    })
+    for child in children {
+        let c = o.nodes.lookup(child).unwrap_or(SemanticsNode {})
+        o.nodes.insert(child, SemanticsNode {
+            parent: .Some(parent_id),
+            ..c
+        })
+    }
+}
+
+/// Removes `id` and its entire subtree from the slab, detaching it from its parent.
+pub fn SemanticsOwner.remove_node(mut o: SemanticsOwner, id: pulse_foundation.NodeId) {
+    let node = o.nodes.lookup(id)
+    let .Some(existing) = node else {
+        return
+    }
+    let ids = subtree_ids(o, id)
+    // Detach from the parent's children list.
+    if existing.parent is .Some(pid) {
+        let parent = o.nodes.lookup(pid)
+        if parent is .Some(p) {
+            let kept = Vec.new<pulse_foundation.NodeId>()
+            for c in p.children {
+                if c != id {
+                    kept.push(c)
+                }
+            }
+            o.nodes.insert(pid, SemanticsNode { children: kept, ..p })
+        }
+    }
+    for rid in ids {
+        o.nodes.remove(rid)
+    }
+    if o.root is .Some(r) && r == id {
+        o.root = .None
+    }
+}
+
+/// Marks a node (and thus the next update) dirty.
+pub fn SemanticsOwner.mark_dirty(mut o: SemanticsOwner, id: pulse_foundation.NodeId) {
+    let node = o.nodes.lookup(id)
+    if node is .Some(n) {
+        o.nodes.insert(id, SemanticsNode { is_dirty: true, ..n })
+    }
+}
+
+/// Computes the merged pre-order snapshot and diffs it against the previous
+/// snapshot, emitting ValueChanged / LabelChanged / RectChanged / NodeAdded /
+/// NodeRemoved. A ValueChanged is emitted only when the value actually changed.
+pub fn SemanticsOwner.send_semantics_update(mut o: SemanticsOwner) -> SemanticsUpdate {
+    let nodes = Vec.new<SemanticsData>()
+    if o.root is .Some(rid) {
+        let root_data = emit_subtree(o, rid, true)
+        for d in move root_data {
+            nodes.push(d)
+        }
+    }
+
+    let notifications = Vec.new<SemanticsNotification>()
+    let new_snapshot = Map.new<pulse_foundation.NodeId, SemanticsData>()
+    for d in nodes {
+        let old = o.last_snapshot.lookup(d.id)
+        if old is .Some(previous) {
+            if previous.value != d.value {
+                notifications.push(SemanticsNotification.ValueChanged {
+                    id: d.id,
+                    old_value: previous.value.clone(),
+                    new_value: d.value.clone(),
+                })
+            }
+            if previous.label != d.label {
+                notifications.push(SemanticsNotification.LabelChanged {
+                    id: d.id,
+                    old_label: previous.label.clone(),
+                    new_label: d.label.clone(),
+                })
+            }
+            if previous.rect != d.rect {
+                notifications.push(SemanticsNotification.RectChanged { id: d.id, new_rect: d.rect })
+            }
+        } else {
+            notifications.push(SemanticsNotification.NodeAdded { id: d.id })
+        }
+        new_snapshot.insert(d.id, d.clone())
+    }
+
+    let removed = Vec.new<pulse_foundation.NodeId>()
+    for old_id in o.last_snapshot.keys_view() {
+        if !new_snapshot.contains(old_id) {
+            removed.push(old_id)
+        }
+    }
+    removed.sort()
+    for rid in removed {
+        notifications.push(SemanticsNotification.NodeRemoved { id: rid })
+    }
+
+    o.last_snapshot = new_snapshot
+    clear_dirty(mut o)
+
+    SemanticsUpdate { nodes, notifications }
+}
+
+/// Whether `id` exists and exposes `action` (i.e. the action is triggerable).
+pub fn SemanticsOwner.perform_action(o: SemanticsOwner, id: pulse_foundation.NodeId, action: SemanticsAction) -> bool {
+    let node = o.nodes.lookup(id)
+    let .Some(n) = node else {
+        return false
+    }
+    n.config.actions.contains(action)
+}
+
+// ---------------------------------------------------------------------------
+// Internal merge / diff helpers
+// ---------------------------------------------------------------------------
+
+/// All ids in the subtree rooted at `id` (pre-order, inclusive).
+priv fn subtree_ids(o: SemanticsOwner, id: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    let out = Vec.new<pulse_foundation.NodeId>()
+    out.push(id)
+    let node = o.nodes.lookup(id)
+    if node is .Some(n) {
+        for child in n.children {
+            let sub = subtree_ids(o, child)
+            for cid in move sub {
+                out.push(cid)
+            }
+        }
+    }
+    out
+}
+
+/// Merged configuration of the subtree rooted at `id` together with the list of
+/// descendant ids that form their own (unmerged) nodes. A node forms its own
+/// node when it is a boundary, has explicit child nodes, is merging, or an
+/// ancestor is the root / has explicit child nodes; otherwise it is absorbed.
+priv fn subtree_merge(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: bool) -> (SemanticsConfiguration, Vec<pulse_foundation.NodeId>) {
+    let node = o.nodes.lookup(id)
+    let .Some(n) = node else {
+        return (SemanticsConfiguration {}, Vec.new<pulse_foundation.NodeId>())
+    }
+    let config = n.config
+
+    if config.is_merging_semantics_of_descendants {
+        let merged = deep_absorb(o, id)
+        return (merged, Vec.new<pulse_foundation.NodeId>())
+    }
+
+    let force_explicit = config.explicit_child_nodes
+    let acc = config
+    let emitted = Vec.new<pulse_foundation.NodeId>()
+    for child in n.children {
+        let child_opt = o.nodes.lookup(child)
+        let .Some(child_node) = child_opt else {
+            continue
+        }
+        let child_config = child_node.config
+        let forms_own = child_config.is_merging_semantics_of_descendants
+            || child_config.is_semantic_boundary
+            || child_config.explicit_child_nodes
+            || force_explicit
+            || is_root
+        if forms_own {
+            emitted.push(child)
+        } else {
+            let (child_merged, child_emitted) = subtree_merge(o, child, false)
+            acc = acc.absorb(child_merged)
+            for gc in child_emitted {
+                emitted.push(gc)
+            }
+        }
+    }
+    (acc, emitted)
+}
+
+/// Merged configuration of the subtree rooted at `id` absorbing every descendant.
+priv fn deep_absorb(o: SemanticsOwner, id: pulse_foundation.NodeId) -> SemanticsConfiguration {
+    let node = o.nodes.lookup(id)
+    let .Some(n) = node else {
+        return SemanticsConfiguration {}
+    }
+    let acc = n.config
+    for child in n.children {
+        let child_merged = deep_absorb(o, child)
+        acc = acc.absorb(child_merged)
+    }
+    acc
+}
+
+/// Pre-order `SemanticsData` list for the subtree rooted at `id`.
+priv fn emit_subtree(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: bool) -> Vec<SemanticsData> {
+    let out = Vec.new<SemanticsData>()
+    let node = o.nodes.lookup(id)
+    let .Some(n) = node else {
+        return out
+    }
+    let (merged, emitted) = subtree_merge(o, id, is_root)
+    let children_ids = Vec.new<pulse_foundation.NodeId>()
+    for c in emitted {
+        children_ids.push(c)
+    }
+    out.push(SemanticsData {
+        id,
+        rect: n.rect,
+        label: merged.label,
+        value: merged.value,
+        hint: merged.hint,
+        flags: merged.flags,
+        actions: merged.actions,
+        children_ids,
+    })
+    for child in emitted {
+        let child_data = emit_subtree(o, child, false)
+        for d in move child_data {
+            out.push(d)
+        }
+    }
+    out
+}
+
+/// Clears every node's dirty flag after an update is produced.
+priv fn clear_dirty(mut o: SemanticsOwner) {
+    let ids = Vec.new<pulse_foundation.NodeId>()
+    for k in o.nodes.keys_view() {
+        ids.push(k)
+    }
+    for id in ids {
+        let node = o.nodes.lookup(id)
+        if node is .Some(n) {
+            if n.is_dirty {
+                o.nodes.insert(id, SemanticsNode { is_dirty: false, ..n })
+            }
+        }
+    }
+}
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _id = pulse_foundation.NODE_ID_NONE
     let _r = pulse_geometry.RECT_ZERO
