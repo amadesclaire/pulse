@@ -1,0 +1,191 @@
+namespace pulse_services
+
+// Port of the binary-messenger / platform-channel routing model from
+// packages/flutter/lib/src/services/binary_messenger.dart and
+// platform_channel.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse is synchronous and deterministic, so instead of `Future`s and
+// capturing closures the router stores non-capturing `fn` pointers keyed by
+// channel name, routes calls immediately, and records every sent message for
+// tests and embedder integration.
+
+/// A raw binary message captured by the router.
+pub struct SentMessage {
+    pub channel: str
+    pub data: Vec<u8>
+}
+
+pub fn SentMessage.new(move channel: str, move data: Vec<u8>) -> SentMessage {
+    SentMessage { channel, data }
+}
+
+/// A method call captured by the router (its encoded bytes are captured too;
+/// see `MethodChannel.invoke_method`).
+pub struct CapturedCall {
+    pub channel: str
+    pub method: str
+    pub arguments: StandardValue
+}
+
+pub fn CapturedCall.new(move channel: str, move method: str, move arguments: StandardValue) -> CapturedCall {
+    CapturedCall { channel, method, arguments }
+}
+
+/// A deterministic in-memory platform-channel router.
+///
+/// Method handlers (`fn(move MethodCall) -> MethodEnvelope`) and binary message
+/// handlers (`fn(move Option<Vec<u8>>) -> Option<Vec<u8>>`) are registered by
+/// channel name. Method calls and binary messages are recorded for tests and
+/// embedder integration.
+pub struct ChannelRouter {
+    priv method_handlers: Map<str, fn(move MethodCall) -> MethodEnvelope>
+    priv binary_handlers: Map<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>
+    priv captured_calls: Vec<CapturedCall>
+    priv sent_messages: Vec<SentMessage>
+}
+
+pub fn ChannelRouter.new() -> ChannelRouter {
+    ChannelRouter {
+        method_handlers: Map.new<str, fn(move MethodCall) -> MethodEnvelope>(),
+        binary_handlers: Map.new<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>(),
+        captured_calls: Vec.new<CapturedCall>(),
+        sent_messages: Vec.new<SentMessage>(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Method-call routing.
+// ---------------------------------------------------------------------------
+
+/// Registers (or replaces) the method-call handler for `channel`.
+pub fn ChannelRouter.set_method_call_handler(mut r: ChannelRouter, move channel: str, handler: fn(move MethodCall) -> MethodEnvelope) {
+    r.method_handlers.insert(channel, handler)
+}
+
+/// Removes the method-call handler for `channel`.
+pub fn ChannelRouter.clear_method_call_handler(mut r: ChannelRouter, channel: str) {
+    let _ = r.method_handlers.remove(channel)
+}
+
+/// Whether a method-call handler is registered for `channel`.
+pub fn ChannelRouter.has_method_call_handler(r: ChannelRouter, channel: str) -> bool {
+    r.method_handlers.contains(channel)
+}
+
+/// Dispatches a method call on `channel`, recording it and returning the
+/// handler's envelope (or `None` when no handler is registered).
+pub fn ChannelRouter.dispatch_method_call(mut r: ChannelRouter, channel: str, move call: MethodCall) -> Option<MethodEnvelope> {
+    r.captured_calls.push(CapturedCall.new(channel.clone(), call.method.clone(), call.arguments.clone()))
+    match r.method_handlers.lookup(channel) {
+        .None => Option.None,
+        .Some(h) => {
+            let f = h
+            Option.Some(f(call))
+        },
+    }
+}
+
+/// A snapshot of every method call dispatched so far, in order.
+pub fn ChannelRouter.captured_calls(r: ChannelRouter) -> Vec<CapturedCall> {
+    r.captured_calls.clone()
+}
+
+/// Number of method calls dispatched so far.
+pub fn ChannelRouter.captured_call_count(r: ChannelRouter) -> u64 {
+    r.captured_calls.len()
+}
+
+// ---------------------------------------------------------------------------
+// Binary message routing.
+// ---------------------------------------------------------------------------
+
+/// Registers (or replaces) the binary message handler for `channel`.
+pub fn ChannelRouter.set_binary_message_handler(mut r: ChannelRouter, move channel: str, handler: fn(move Option<Vec<u8>>) -> Option<Vec<u8>>) {
+    r.binary_handlers.insert(channel, handler)
+}
+
+/// Removes the binary message handler for `channel`.
+pub fn ChannelRouter.clear_binary_message_handler(mut r: ChannelRouter, channel: str) {
+    let _ = r.binary_handlers.remove(channel)
+}
+
+/// Sends a binary message on `channel`, recording it and returning the reply
+/// (or `None` when no handler is registered).
+pub fn ChannelRouter.send(mut r: ChannelRouter, channel: str, move data: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    match data {
+        .None => r.sent_messages.push(SentMessage.new(channel.clone(), Vec.new<u8>())),
+        .Some(bytes) => r.sent_messages.push(SentMessage.new(channel.clone(), bytes.clone())),
+    }
+    match r.binary_handlers.lookup(channel) {
+        .None => Option.None,
+        .Some(h) => {
+            let f = h
+            f(data)
+        },
+    }
+}
+
+/// A snapshot of every binary message sent so far, in order.
+pub fn ChannelRouter.sent_messages(r: ChannelRouter) -> Vec<SentMessage> {
+    r.sent_messages.clone()
+}
+
+/// Number of binary messages sent so far.
+pub fn ChannelRouter.sent_message_count(r: ChannelRouter) -> u64 {
+    r.sent_messages.len()
+}
+
+// ---------------------------------------------------------------------------
+// Method channel.
+// ---------------------------------------------------------------------------
+
+/// The result of invoking a method on a `MethodChannel`.
+pub enum MethodInvocationResult {
+    Success(StandardValue),
+    PlatformError {
+        code: str
+        message: Option<str>
+        details: StandardValue
+    },
+    MissingPlugin,
+}
+
+/// A named method channel using the standard method codec.
+pub struct MethodChannel {
+    pub name: str
+}
+
+pub fn MethodChannel.new(move name: str) -> MethodChannel {
+    MethodChannel { name }
+}
+
+/// Invokes `method` on this channel with `arguments`.
+///
+/// The method call is encoded with the standard codec (and its bytes are
+/// recorded as a sent message), then dispatched through the router's method
+/// handler. A missing handler yields `MissingPlugin`; an error envelope yields
+/// `PlatformError`.
+pub fn MethodChannel.invoke_method(ch: MethodChannel, mut r: ChannelRouter, move method: str, move arguments: StandardValue) -> MethodInvocationResult {
+    let call = MethodCall.new(method.clone(), arguments.clone())
+    let bytes = StandardMethodCodec.encode_method_call(StandardMethodCodec.new(), call)
+    r.sent_messages.push(SentMessage.new(ch.name.clone(), bytes))
+    let dispatch_call = MethodCall.new(method, arguments)
+    match r.method_handlers.lookup(ch.name.clone()) {
+        .None => MethodInvocationResult.MissingPlugin,
+        .Some(h) => {
+            let f = h
+            match f(dispatch_call) {
+                .Success(v) => MethodInvocationResult.Success(v),
+                .Error { code, message, details } => MethodInvocationResult.PlatformError { code, message, details },
+            }
+        },
+    }
+}
+
+/// Registers (or removes) a method-call handler on this channel.
+pub fn MethodChannel.set_method_call_handler(ch: MethodChannel, mut r: ChannelRouter, move handler: Option<fn(move MethodCall) -> MethodEnvelope>) {
+    match handler {
+        .None => r.clear_method_call_handler(ch.name),
+        .Some(h) => r.set_method_call_handler(ch.name.clone(), h),
+    }
+}

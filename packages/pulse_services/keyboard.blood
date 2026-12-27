@@ -1,0 +1,153 @@
+namespace pulse_services
+
+// Port of `LogicalKeyboardKey` constants, `KeyEvent`, and the `HardwareKeyboard`
+// state tracker from packages/flutter/lib/src/services/{hardware_keyboard.dart,
+// keyboard_key.g.dart} @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// `LogicalKey` is represented as `u64` (the `LogicalKeyboardKey.keyId`). ASCII
+// logical keys equal their Unicode code point (e.g. keyA == 0x61 == 'a').
+//
+// API mapping: Flutter's `KeyDownEvent`/`KeyRepeatEvent`/`KeyUpEvent` subclasses
+// become a single `KeyEvent` tagged by `KeyEventKind`; the physical key is
+// omitted (this ticket models logical keys only) — see docs/evidence/T-013.md.
+
+// Special (non-ASCII-valued) logical keys.
+pub const LOGICAL_KEY_SPACE: u64 = 0x00000000020
+pub const LOGICAL_KEY_BACKSPACE: u64 = 0x00100000008
+pub const LOGICAL_KEY_TAB: u64 = 0x00100000009
+pub const LOGICAL_KEY_ENTER: u64 = 0x0010000000d
+pub const LOGICAL_KEY_ESCAPE: u64 = 0x0010000001b
+pub const LOGICAL_KEY_DELETE: u64 = 0x0010000007f
+pub const LOGICAL_KEY_ARROW_DOWN: u64 = 0x00100000301
+pub const LOGICAL_KEY_ARROW_LEFT: u64 = 0x00100000302
+pub const LOGICAL_KEY_ARROW_RIGHT: u64 = 0x00100000303
+pub const LOGICAL_KEY_ARROW_UP: u64 = 0x00100000304
+
+// Modifier keys.
+pub const LOGICAL_KEY_CONTROL_LEFT: u64 = 0x00200000100
+pub const LOGICAL_KEY_CONTROL_RIGHT: u64 = 0x00200000101
+pub const LOGICAL_KEY_SHIFT_LEFT: u64 = 0x00200000102
+pub const LOGICAL_KEY_SHIFT_RIGHT: u64 = 0x00200000103
+pub const LOGICAL_KEY_ALT_LEFT: u64 = 0x00200000104
+pub const LOGICAL_KEY_ALT_RIGHT: u64 = 0x00200000105
+pub const LOGICAL_KEY_META_LEFT: u64 = 0x00200000106
+pub const LOGICAL_KEY_META_RIGHT: u64 = 0x00200000107
+
+// ASCII logical keys: the logical key id for an ASCII character is its code
+// point. Representative named constants are provided for documentation.
+pub const LOGICAL_KEY_DIGIT0: u64 = 0x00000000030
+pub const LOGICAL_KEY_A: u64 = 0x00000000061
+
+/// The logical key id for an ASCII character `c` (its Unicode code point).
+pub fn logical_key_for_ascii(c: u32) -> u64 {
+    c.to_u64()
+}
+
+/// The phase of a key event.
+@derive(Copy, Eq, Show)
+pub enum KeyEventKind {
+    Down,
+    Repeat,
+    Up,
+}
+
+/// A key event from a hardware keyboard.
+@derive(Eq, Show)
+pub struct KeyEvent {
+    pub kind: KeyEventKind
+    pub logical_key: u64
+    pub character: Option<str>
+    pub timestamp: pulse_foundation.Duration
+}
+
+pub fn KeyEvent.new(kind: KeyEventKind, logical_key: u64, move character: Option<str>, timestamp: pulse_foundation.Duration) -> KeyEvent {
+    KeyEvent { kind, logical_key, character, timestamp }
+}
+
+/// A key-down event.
+pub fn KeyEvent.down(logical_key: u64, move character: Option<str>, timestamp: pulse_foundation.Duration) -> KeyEvent {
+    KeyEvent { kind: .Down, logical_key, character, timestamp }
+}
+
+/// A key-repeat event.
+pub fn KeyEvent.repeat(logical_key: u64, move character: Option<str>, timestamp: pulse_foundation.Duration) -> KeyEvent {
+    KeyEvent { kind: .Repeat, logical_key, character, timestamp }
+}
+
+/// A key-up event (carries no character).
+pub fn KeyEvent.up(logical_key: u64, timestamp: pulse_foundation.Duration) -> KeyEvent {
+    KeyEvent { kind: .Up, logical_key, character: .None, timestamp }
+}
+
+/// Tracks the pressed state of hardware keyboard keys.
+///
+/// Mirrors Flutter's `HardwareKeyboard`: a down event records the key, a repeat
+/// event refreshes it, and an up event clears it. `is_event_regular` reports the
+/// same "regularized stream" invariant that Flutter's `_logEventIfIrregular`
+/// validates (a down for an already-pressed key, or a repeat/up for a key that
+/// is not pressed, is irregular).
+pub struct HardwareKeyboard {
+    priv pressed: Set<u64>
+}
+
+pub fn HardwareKeyboard.new() -> HardwareKeyboard {
+    HardwareKeyboard { pressed: Set.new<u64>() }
+}
+
+/// Processes `event`, updating pressed state.
+pub fn HardwareKeyboard.handle_key_event(mut k: HardwareKeyboard, event: KeyEvent) {
+    match event.kind {
+        .Down => { let _ = k.pressed.insert(event.logical_key) },
+        .Repeat => { let _ = k.pressed.insert(event.logical_key) },
+        .Up => { let _ = k.pressed.remove(event.logical_key) },
+    }
+}
+
+/// Whether `event` is consistent with the current pressed state (see the type
+/// docs for the "regularized stream" invariant).
+pub fn HardwareKeyboard.is_event_regular(k: HardwareKeyboard, event: KeyEvent) -> bool {
+    match event.kind {
+        .Down => !k.pressed.contains(event.logical_key),
+        .Repeat => k.pressed.contains(event.logical_key),
+        .Up => k.pressed.contains(event.logical_key),
+    }
+}
+
+/// Whether `key` is currently pressed.
+pub fn HardwareKeyboard.is_logical_key_pressed(k: HardwareKeyboard, key: u64) -> bool {
+    k.pressed.contains(key)
+}
+
+/// The set of logical key ids currently pressed.
+pub fn HardwareKeyboard.logical_keys_pressed(k: HardwareKeyboard) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for key in k.pressed.items_view() {
+        out.push(key)
+    }
+    out
+}
+
+/// Number of keys currently pressed.
+pub fn HardwareKeyboard.pressed_count(k: HardwareKeyboard) -> u64 {
+    k.pressed.len()
+}
+
+/// Whether a SHIFT modifier key is pressed.
+pub fn HardwareKeyboard.is_shift_pressed(k: HardwareKeyboard) -> bool {
+    k.pressed.contains(LOGICAL_KEY_SHIFT_LEFT) || k.pressed.contains(LOGICAL_KEY_SHIFT_RIGHT)
+}
+
+/// Whether a CONTROL modifier key is pressed.
+pub fn HardwareKeyboard.is_ctrl_pressed(k: HardwareKeyboard) -> bool {
+    k.pressed.contains(LOGICAL_KEY_CONTROL_LEFT) || k.pressed.contains(LOGICAL_KEY_CONTROL_RIGHT)
+}
+
+/// Whether an ALT modifier key is pressed.
+pub fn HardwareKeyboard.is_alt_pressed(k: HardwareKeyboard) -> bool {
+    k.pressed.contains(LOGICAL_KEY_ALT_LEFT) || k.pressed.contains(LOGICAL_KEY_ALT_RIGHT)
+}
+
+/// Whether a META modifier key is pressed.
+pub fn HardwareKeyboard.is_meta_pressed(k: HardwareKeyboard) -> bool {
+    k.pressed.contains(LOGICAL_KEY_META_LEFT) || k.pressed.contains(LOGICAL_KEY_META_RIGHT)
+}
