@@ -1,0 +1,10 @@
+namespace pulse_ui
+
+/// Recoverable dart:ui contract failures (ArgumentError / StateError / Exception).
+@derive(Copy, Eq, Show)
+pub enum UiError {
+    InvalidArgument,
+    InvalidState,
+    DecodeFailed,
+    Disposed,
+}

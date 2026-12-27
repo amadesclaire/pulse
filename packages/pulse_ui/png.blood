@@ -1,0 +1,509 @@
+namespace pulse_ui
+
+// Minimal PNG decoder for ImageDescriptor.encoded / instantiateImageCodec.
+// Supports 8-bit greyscale, RGB, indexed, greyscale+alpha and RGBA, no
+// interlacing. zlib/deflate inflate follows RFC 1950 / RFC 1951.
+
+pub struct DecodedImage {
+    pub width: i64
+    pub height: i64
+    pub bytes_per_pixel: i64
+    pub rgba: Vec<u8>
+}
+
+priv struct BitReader {
+    data: Vec<u8>
+    pos: u64
+    bit_buf: u32
+    bit_count: u32
+}
+
+priv fn BitReader.new(move data: Vec<u8>) -> BitReader {
+    BitReader { data, pos: 0, bit_buf: 0, bit_count: 0 }
+}
+
+priv fn BitReader.need(mut r: BitReader, n: u32) -> bool fails { UiError } {
+    while r.bit_count < n {
+        if r.pos >= r.data.len() {
+            fail UiError.DecodeFailed
+        }
+        r.bit_buf = r.bit_buf | (r.data[r.pos].to_u32() << r.bit_count)
+        r.pos = r.pos + 1
+        r.bit_count = r.bit_count + 8
+    }
+    true
+}
+
+priv fn BitReader.read_bits(mut r: BitReader, n: u32) -> u32 fails { UiError } {
+    if n == 0 {
+        return 0
+    }
+    BitReader.need(mut r, n)?
+    let mask = if n >= 32 { 0xFFFFFFFFu32 } else { (1u32 << n) - 1 }
+    let v = r.bit_buf & mask
+    r.bit_buf = r.bit_buf >> n
+    r.bit_count = r.bit_count - n
+    v
+}
+
+priv fn BitReader.align_byte(mut r: BitReader) {
+    let drop = r.bit_count % 8
+    if drop != 0 {
+        r.bit_buf = r.bit_buf >> drop
+        r.bit_count = r.bit_count - drop
+    }
+}
+
+priv struct Huff {
+    counts: Vec<u32>
+    symbols: Vec<u32>
+}
+
+priv fn Huff.from_lengths(lengths: Vec<u32>) -> Huff fails { UiError } {
+    let counts = Vec.filled<u32>(16, 0)
+    for len in lengths {
+        if len > 15 {
+            fail UiError.DecodeFailed
+        }
+        if len > 0 {
+            counts[len.to_u64()] = counts[len.to_u64()] + 1
+        }
+    }
+    let offsets = Vec.filled<u32>(16, 0)
+    let sum = 0u32
+    for bits in 1..16 {
+        offsets[bits] = sum
+        sum = sum + counts[bits]
+    }
+    let symbols = Vec.filled<u32>(lengths.len(), 0)
+    for sym in 0..lengths.len() {
+        let len = lengths[sym]
+        if len > 0 {
+            let off = offsets[len.to_u64()]
+            symbols[off.to_u64()] = sym.to_u32()
+            offsets[len.to_u64()] = off + 1
+        }
+    }
+    Huff { counts, symbols }
+}
+
+priv fn Huff.decode(h: Huff, mut r: BitReader) -> u32 fails { UiError } {
+    let code = 0u32
+    let first = 0u32
+    let index = 0u32
+    for len in 1..16 {
+        code = code | BitReader.read_bits(mut r, 1)?
+        let count = h.counts[len]
+        if code < first + count {
+            return h.symbols[(index + (code - first)).to_u64()]
+        }
+        index = index + count
+        first = (first + count) << 1
+        code = code << 1
+    }
+    fail UiError.DecodeFailed
+}
+
+priv fn fixed_lit_lengths() -> Vec<u32> {
+    let lengths = Vec.with_capacity<u32>(288)
+    for i in 0..144 {
+        lengths.push(8)
+    }
+    for i in 144..256 {
+        lengths.push(9)
+    }
+    for i in 256..280 {
+        lengths.push(7)
+    }
+    for i in 280..288 {
+        lengths.push(8)
+    }
+    lengths
+}
+
+priv fn fixed_dist_lengths() -> Vec<u32> {
+    Vec.filled<u32>(32, 5)
+}
+
+priv fn length_base(sym: u32) -> u32 {
+    let table: Vec<u32> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+    table[(sym - 257).to_u64()]
+}
+
+priv fn length_extra(sym: u32) -> u32 {
+    let table: Vec<u32> = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+    table[(sym - 257).to_u64()]
+}
+
+priv fn dist_base(sym: u32) -> u32 {
+    let table: Vec<u32> = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+    table[sym.to_u64()]
+}
+
+priv fn dist_extra(sym: u32) -> u32 {
+    let table: Vec<u32> = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+    table[sym.to_u64()]
+}
+
+priv fn inflate_block(mut r: BitReader, lit: Huff, dist: Huff, move out: Vec<u8>) -> Vec<u8> fails { UiError } {
+    loop {
+        let sym = Huff.decode(lit, mut r)?
+        if sym < 256 {
+            out.push(sym.to_u8())
+        } else if sym == 256 {
+            return out
+        } else if sym <= 285 {
+            let len = length_base(sym) + BitReader.read_bits(mut r, length_extra(sym))?
+            let dsym = Huff.decode(dist, mut r)?
+            if dsym >= 30 {
+                fail UiError.DecodeFailed
+            }
+            let dist_v = dist_base(dsym) + BitReader.read_bits(mut r, dist_extra(dsym))?
+            if dist_v == 0 || dist_v.to_u64() > out.len() {
+                fail UiError.DecodeFailed
+            }
+            for i in 0..len.to_u64() {
+                let b = out[out.len() - dist_v.to_u64()]
+                out.push(b)
+            }
+        } else {
+            fail UiError.DecodeFailed
+        }
+    }
+}
+
+priv fn read_dynamic_trees(mut r: BitReader) -> (Huff, Huff) fails { UiError } {
+    let hlit = BitReader.read_bits(mut r, 5)? + 257
+    let hdist = BitReader.read_bits(mut r, 5)? + 1
+    let hclen = BitReader.read_bits(mut r, 4)? + 4
+    let order: Vec<u32> = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    let cl_lengths = Vec.filled<u32>(19, 0)
+    for i in 0..hclen.to_u64() {
+        cl_lengths[order[i].to_u64()] = BitReader.read_bits(mut r, 3)?
+    }
+    let cl_huff = Huff.from_lengths(cl_lengths)?
+    let total = (hlit + hdist).to_u64()
+    let lengths = Vec.new<u32>()
+    while lengths.len() < total {
+        let sym = Huff.decode(cl_huff, mut r)?
+        if sym <= 15 {
+            lengths.push(sym)
+        } else if sym == 16 {
+            if lengths.is_empty() {
+                fail UiError.DecodeFailed
+            }
+            let repeat = BitReader.read_bits(mut r, 2)? + 3
+            let prev = lengths[lengths.len() - 1]
+            for i in 0..repeat.to_u64() {
+                lengths.push(prev)
+            }
+        } else if sym == 17 {
+            let repeat = BitReader.read_bits(mut r, 3)? + 3
+            for i in 0..repeat.to_u64() {
+                lengths.push(0)
+            }
+        } else if sym == 18 {
+            let repeat = BitReader.read_bits(mut r, 7)? + 11
+            for i in 0..repeat.to_u64() {
+                lengths.push(0)
+            }
+        } else {
+            fail UiError.DecodeFailed
+        }
+    }
+    if lengths.len() != total {
+        fail UiError.DecodeFailed
+    }
+    let lit_lengths = lengths.slice(0, hlit.to_u64())
+    let dist_lengths = lengths.slice(hlit.to_u64(), total)
+    (Huff.from_lengths(lit_lengths)?, Huff.from_lengths(dist_lengths)?)
+}
+
+priv fn inflate_raw(move data: Vec<u8>) -> Vec<u8> fails { UiError } {
+    let r = BitReader.new(move data)
+    let out = Vec.new<u8>()
+    loop {
+        let bfinal = BitReader.read_bits(mut r, 1)?
+        let btype = BitReader.read_bits(mut r, 2)?
+        if btype == 0 {
+            BitReader.align_byte(mut r)
+            if r.pos + 4 > r.data.len() {
+                fail UiError.DecodeFailed
+            }
+            let len = r.data[r.pos].to_u32() | (r.data[r.pos + 1].to_u32() << 8)
+            let nlen = r.data[r.pos + 2].to_u32() | (r.data[r.pos + 3].to_u32() << 8)
+            r.pos = r.pos + 4
+            if (len ^ 0xFFFF) != nlen {
+                fail UiError.DecodeFailed
+            }
+            if r.pos + len.to_u64() > r.data.len() {
+                fail UiError.DecodeFailed
+            }
+            for i in 0..len.to_u64() {
+                out.push(r.data[r.pos + i])
+            }
+            r.pos = r.pos + len.to_u64()
+        } else if btype == 1 {
+            let lit = Huff.from_lengths(fixed_lit_lengths())?
+            let dist = Huff.from_lengths(fixed_dist_lengths())?
+            out = inflate_block(mut r, lit, dist, move out)?
+        } else if btype == 2 {
+            let trees = read_dynamic_trees(mut r)?
+            out = inflate_block(mut r, trees.0, trees.1, move out)?
+        } else {
+            fail UiError.DecodeFailed
+        }
+        if bfinal == 1 {
+            return out
+        }
+    }
+}
+
+priv fn adler32(data: Vec<u8>) -> u32 {
+    let s1 = 1u32
+    let s2 = 0u32
+    for b in data {
+        s1 = (s1 + b.to_u32()) % 65521
+        s2 = (s2 + s1) % 65521
+    }
+    (s2 << 16) | s1
+}
+
+pub fn zlib_inflate(data: Vec<u8>) -> Vec<u8> fails { UiError } {
+    if data.len() < 6 {
+        fail UiError.DecodeFailed
+    }
+    let cmf = data[0]
+    let flg = data[1]
+    if (cmf & 0x0F) != 8 {
+        fail UiError.DecodeFailed
+    }
+    if ((cmf.to_u32() << 8) | flg.to_u32()) % 31 != 0 {
+        fail UiError.DecodeFailed
+    }
+    if (flg & 0x20) != 0 {
+        fail UiError.DecodeFailed
+    }
+    let raw = data.slice(2, data.len() - 4)
+    let out = inflate_raw(raw)?
+    let expect = (data[data.len() - 4].to_u32() << 24) | (data[data.len() - 3].to_u32() << 16) | (data[data.len() - 2].to_u32() << 8) | data[data.len() - 1].to_u32()
+    if adler32(out) != expect {
+        fail UiError.DecodeFailed
+    }
+    out
+}
+
+priv fn read_u32_be(data: Vec<u8>, off: u64) -> u32 fails { UiError } {
+    if off + 4 > data.len() {
+        fail UiError.DecodeFailed
+    }
+    (data[off].to_u32() << 24) | (data[off + 1].to_u32() << 16) | (data[off + 2].to_u32() << 8) | data[off + 3].to_u32()
+}
+
+priv fn paeth(a: i64, b: i64, c: i64) -> i64 {
+    let p = a + b - c
+    let pa = if p > a { p - a } else { a - p }
+    let pb = if p > b { p - b } else { b - p }
+    let pc = if p > c { p - c } else { c - p }
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
+}
+
+priv fn unfilter(raw: Vec<u8>, width: i64, height: i64, bpp: i64) -> Vec<u8> fails { UiError } {
+    let stride = width * bpp
+    let expected = (stride + 1) * height
+    if raw.len().to_i64() != expected {
+        fail UiError.DecodeFailed
+    }
+    let out = Vec.with_capacity<u8>((stride * height).to_u64())
+    let prev = Vec.filled<u8>(stride.to_u64(), 0)
+    let pos = 0u64
+    for y in 0..height {
+        let filter = raw[pos]
+        pos = pos + 1
+        let recon = Vec.filled<u8>(stride.to_u64(), 0)
+        for x in 0..stride.to_u64() {
+            let v = raw[pos + x].to_i64()
+            let a = if x >= bpp.to_u64() { recon[x - bpp.to_u64()].to_i64() } else { 0 }
+            let b = prev[x].to_i64()
+            let c = if x >= bpp.to_u64() { prev[x - bpp.to_u64()].to_i64() } else { 0 }
+            let recon_v = if filter == 0 {
+                v
+            } else if filter == 1 {
+                v + a
+            } else if filter == 2 {
+                v + b
+            } else if filter == 3 {
+                v + ((a + b) / 2)
+            } else if filter == 4 {
+                v + paeth(a, b, c)
+            } else {
+                fail UiError.DecodeFailed
+            }
+            recon[x] = (recon_v & 255).to_u8()
+        }
+        for x in 0..stride.to_u64() {
+            out.push(recon[x])
+            prev[x] = recon[x]
+        }
+        pos = pos + stride.to_u64()
+    }
+    out
+}
+
+priv fn expand_to_rgba(move samples: Vec<u8>, width: i64, height: i64, color_type: u8, palette: Vec<u8>, trns: Vec<u8>) -> Vec<u8> fails { UiError } {
+    let px_count = (width * height).to_u64()
+    let rgba = Vec.with_capacity<u8>(px_count * 4)
+    if color_type == 0 {
+        if samples.len() != px_count {
+            fail UiError.DecodeFailed
+        }
+        for g in samples {
+            rgba.push(g)
+            rgba.push(g)
+            rgba.push(g)
+            rgba.push(255)
+        }
+    } else if color_type == 2 {
+        if samples.len() != px_count * 3 {
+            fail UiError.DecodeFailed
+        }
+        let i = 0u64
+        while i < samples.len() {
+            rgba.push(samples[i])
+            rgba.push(samples[i + 1])
+            rgba.push(samples[i + 2])
+            rgba.push(255)
+            i = i + 3
+        }
+    } else if color_type == 3 {
+        if samples.len() != px_count {
+            fail UiError.DecodeFailed
+        }
+        for idx in samples {
+            let p = idx.to_u64() * 3
+            if p + 2 >= palette.len() {
+                fail UiError.DecodeFailed
+            }
+            rgba.push(palette[p])
+            rgba.push(palette[p + 1])
+            rgba.push(palette[p + 2])
+            let a = if idx.to_u64() < trns.len() { trns[idx.to_u64()] } else { 255 }
+            rgba.push(a)
+        }
+    } else if color_type == 4 {
+        if samples.len() != px_count * 2 {
+            fail UiError.DecodeFailed
+        }
+        let i = 0u64
+        while i < samples.len() {
+            let g = samples[i]
+            rgba.push(g)
+            rgba.push(g)
+            rgba.push(g)
+            rgba.push(samples[i + 1])
+            i = i + 2
+        }
+    } else if color_type == 6 {
+        if samples.len() != px_count * 4 {
+            fail UiError.DecodeFailed
+        }
+        return samples
+    } else {
+        fail UiError.DecodeFailed
+    }
+    rgba
+}
+
+priv fn color_bpp(color_type: u8) -> i64 fails { UiError } {
+    match color_type {
+        0 => 1,
+        2 => 3,
+        3 => 1,
+        4 => 2,
+        6 => 4,
+        _ => {
+            fail UiError.DecodeFailed
+        },
+    }
+}
+
+/// Decode a PNG into straight RGBA8888 plus the source bytes-per-pixel.
+pub fn decode_png(data: Vec<u8>) -> DecodedImage fails { UiError } {
+    if data.len() < 8 {
+        fail UiError.DecodeFailed
+    }
+    let sig: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10]
+    for i in 0..8 {
+        if data[i] != sig[i] {
+            fail UiError.DecodeFailed
+        }
+    }
+    let off = 8u64
+    let width = 0i64
+    let height = 0i64
+    let bit_depth = 0u8
+    let color_type = 0u8
+    let interlace = 0u8
+    let seen_ihdr = false
+    let idat = Vec.new<u8>()
+    let palette = Vec.new<u8>()
+    let trns = Vec.new<u8>()
+    while off + 12 <= data.len() {
+        let len = read_u32_be(data, off)?.to_u64()
+        if off + 12 + len > data.len() {
+            fail UiError.DecodeFailed
+        }
+        let t0 = data[off + 4]
+        let t1 = data[off + 5]
+        let t2 = data[off + 6]
+        let t3 = data[off + 7]
+        let chunk = data.slice(off + 8, off + 8 + len)
+        if t0 == 73 && t1 == 72 && t2 == 68 && t3 == 82 {
+            if len != 13 {
+                fail UiError.DecodeFailed
+            }
+            width = read_u32_be(chunk, 0)?.to_i64()
+            height = read_u32_be(chunk, 4)?.to_i64()
+            bit_depth = chunk[8]
+            color_type = chunk[9]
+            interlace = chunk[12]
+            seen_ihdr = true
+        } else if t0 == 80 && t1 == 76 && t2 == 84 && t3 == 69 {
+            palette = chunk
+        } else if t0 == 116 && t1 == 82 && t2 == 78 && t3 == 83 {
+            trns = chunk
+        } else if t0 == 73 && t1 == 68 && t2 == 65 && t3 == 84 {
+            for b in chunk {
+                idat.push(b)
+            }
+        } else if t0 == 73 && t1 == 69 && t2 == 78 && t3 == 68 {
+            break
+        }
+        off = off + 12 + len
+    }
+    if !seen_ihdr || width <= 0 || height <= 0 {
+        fail UiError.DecodeFailed
+    }
+    if bit_depth != 8 || interlace != 0 {
+        fail UiError.DecodeFailed
+    }
+    let inflated = zlib_inflate(idat)?
+    let bpp = color_bpp(color_type)?
+    let samples = unfilter(inflated, width, height, bpp)?
+    let rgba = expand_to_rgba(samples, width, height, color_type, palette, trns)?
+    let src_bpp = if color_type == 0 { 1 } else if color_type == 4 { 2 } else if color_type == 2 { 3 } else { 4 }
+    DecodedImage { width, height, bytes_per_pixel: src_bpp, rgba }
+}
+
+pub fn is_png(data: Vec<u8>) -> bool {
+    if data.len() < 8 {
+        return false
+    }
+    data[0] == 137 && data[1] == 80 && data[2] == 78 && data[3] == 71
+}

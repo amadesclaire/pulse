@@ -1,0 +1,662 @@
+// Copyright 2013 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_ui
+
+// Behavioral tests for pulse_ui.
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see LICENSE.flutter):
+//   engine/src/flutter/testing/dart/path_test.dart
+//   engine/src/flutter/testing/dart/color_filter_test.dart
+//   engine/src/flutter/testing/dart/image_descriptor_test.dart
+//   engine/src/flutter/testing/dart/image_dispose_test.dart
+//   engine/src/flutter/testing/dart/image_resize_test.dart
+//   engine/src/flutter/testing/dart/decode_image_from_pixels_sync_test.dart
+//   engine/src/flutter/lib/ui/painting.dart
+//   engine/src/flutter/lib/ui/window.dart
+//   engine/src/flutter/lib/ui/platform_dispatcher.dart
+//
+// PNG fixtures are the pinned engine resources 2x2.png and square.png.
+
+priv fn close_to(actual: f64, expected: f64, epsilon: f64) -> bool {
+    if actual == expected {
+        return true
+    }
+    let d = actual - expected
+    let a = if d < 0.0 { -d } else { d }
+    a <= epsilon
+}
+
+priv fn png_2x2() -> Vec<u8> {
+    [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2, 8, 0, 0, 0, 0, 87, 221, 82, 248, 0, 0, 0, 14, 73, 68, 65, 84, 8, 215, 99, 254, 207, 192, 80, 207, 0, 0, 6, 17, 1, 130, 144, 185, 244, 77, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]
+}
+
+priv fn png_square() -> Vec<u8> {
+    [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 10, 0, 0, 0, 10, 8, 6, 0, 0, 0, 141, 50, 207, 189, 0, 0, 0, 4, 115, 66, 73, 84, 8, 8, 8, 8, 124, 8, 100, 136, 0, 0, 0, 1, 115, 82, 71, 66, 0, 174, 206, 28, 233, 0, 0, 0, 38, 73, 68, 65, 84, 24, 149, 99, 100, 96, 96, 248, 207, 64, 4, 96, 34, 70, 17, 3, 3, 3, 3, 11, 156, 133, 203, 92, 70, 18, 77, 28, 10, 10, 25, 169, 30, 142, 0, 52, 13, 3, 19, 177, 62, 236, 108, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]
+}
+
+priv fn scale_matrix() -> Vec<f64> {
+    [2.5, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+}
+
+// ---------------------------------------------------------------------------
+// BlendMode (painting.dart enum BlendMode)
+// ---------------------------------------------------------------------------
+
+test "BlendMode index order matches Skia SkXfermode" {
+    assert BlendMode.index(BlendMode.Clear) == 0
+    assert BlendMode.index(BlendMode.Src) == 1
+    assert BlendMode.index(BlendMode.Dst) == 2
+    assert BlendMode.index(BlendMode.SrcOver) == 3
+    assert BlendMode.index(BlendMode.DstOver) == 4
+    assert BlendMode.index(BlendMode.SrcIn) == 5
+    assert BlendMode.index(BlendMode.DstIn) == 6
+    assert BlendMode.index(BlendMode.SrcOut) == 7
+    assert BlendMode.index(BlendMode.DstOut) == 8
+    assert BlendMode.index(BlendMode.SrcATop) == 9
+    assert BlendMode.index(BlendMode.DstATop) == 10
+    assert BlendMode.index(BlendMode.Xor) == 11
+    assert BlendMode.index(BlendMode.Plus) == 12
+    assert BlendMode.index(BlendMode.Modulate) == 13
+    assert BlendMode.index(BlendMode.Screen) == 14
+    assert BlendMode.index(BlendMode.Overlay) == 15
+    assert BlendMode.index(BlendMode.Darken) == 16
+    assert BlendMode.index(BlendMode.Lighten) == 17
+    assert BlendMode.index(BlendMode.ColorDodge) == 18
+    assert BlendMode.index(BlendMode.ColorBurn) == 19
+    assert BlendMode.index(BlendMode.HardLight) == 20
+    assert BlendMode.index(BlendMode.SoftLight) == 21
+    assert BlendMode.index(BlendMode.Difference) == 22
+    assert BlendMode.index(BlendMode.Exclusion) == 23
+    assert BlendMode.index(BlendMode.Multiply) == 24
+    assert BlendMode.index(BlendMode.Hue) == 25
+    assert BlendMode.index(BlendMode.Saturation) == 26
+    assert BlendMode.index(BlendMode.Color) == 27
+    assert BlendMode.index(BlendMode.Luminosity) == 28
+}
+
+test "BlendMode.srcOver composites opaque red over opaque blue" {
+    let src = pulse_display_list.Color.from_argb(255, 255, 0, 0)
+    let dst = pulse_display_list.Color.from_argb(255, 0, 0, 255)
+    let out = blend_color(BlendMode.SrcOver, src, dst)
+    assert out == src
+}
+
+test "BlendMode.clear drops both source and destination" {
+    let src = pulse_display_list.Color.from_argb(255, 255, 0, 0)
+    let dst = pulse_display_list.Color.from_argb(255, 0, 0, 255)
+    assert blend_color(BlendMode.Clear, src, dst) == pulse_display_list.COLOR_TRANSPARENT
+}
+
+test "BlendMode.plus saturating-adds channels" {
+    let src = pulse_display_list.Color.from_argb(255, 10, 20, 30)
+    let dst = pulse_display_list.Color.from_argb(255, 5, 6, 7)
+    let out = blend_color(BlendMode.Plus, src, dst)
+    assert out.red() == 15
+    assert out.green() == 26
+    assert out.blue() == 37
+    assert out.alpha() == 255
+}
+
+test "BlendMode.multiply darkens overlapping opaque colors" {
+    let src = pulse_display_list.Color.from_argb(255, 255, 128, 0)
+    let dst = pulse_display_list.Color.from_argb(255, 128, 255, 255)
+    let out = blend_color(BlendMode.Multiply, src, dst)
+    assert out.red() == 128
+    assert out.green() == 128
+    assert out.blue() == 0
+}
+
+// ---------------------------------------------------------------------------
+// Filters (painting.dart ColorFilter / ImageFilter / MaskFilter)
+// ---------------------------------------------------------------------------
+
+test "ColorFilter.matrix identity leaves a color unchanged (color_filter_test NOP matrix)" {
+    let green = pulse_display_list.Color.new(0xFF00AA00)
+    let identity = ColorFilter.matrix([
+        1.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 1.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ])?
+    assert ColorFilter.apply(identity, green)? == green
+}
+
+test "ColorFilter.matrix greyscale matches color_filter_test" {
+    let green = pulse_display_list.Color.new(0xFF00AA00)
+    let greyscale = ColorFilter.matrix([
+        0.2126, 0.7152, 0.0722, 0.0, 0.0,
+        0.2126, 0.7152, 0.0722, 0.0, 0.0,
+        0.2126, 0.7152, 0.0722, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ])?
+    assert ColorFilter.apply(greyscale, green)?.to_argb32() == 0xFF7A7A7A
+}
+
+test "ColorFilter.mode color matches color_filter_test greenRedColorBlend" {
+    let green = pulse_display_list.Color.new(0xFF00AA00)
+    let red = pulse_display_list.Color.new(0xFFAA0000)
+    let filter = ColorFilter.mode(red, BlendMode.Color)
+    let filtered = ColorFilter.apply(filter, green)?
+    // color_filter_test.dart compares a little-endian raw-RGBA Uint32 word
+    // (0xFF3131DB). Color.toARGB32 of the same pixel is 0xFFDB3131.
+    assert filtered.red() == 0xDB
+    assert filtered.green() == 0x31
+    assert filtered.blue() == 0x31
+    assert filtered.alpha() == 0xFF
+    assert filtered.to_argb32() == 0xFFDB3131
+}
+
+test "ColorFilter.linearToSrgbGamma and srgbToLinearGamma match color_filter_test" {
+    let green = pulse_display_list.Color.new(0xFF00AA00)
+    assert ColorFilter.apply(ColorFilter.linear_to_srgb_gamma(), green)?.to_argb32() == 0xFF00D500
+    assert ColorFilter.apply(ColorFilter.srgb_to_linear_gamma(), green)?.to_argb32() == 0xFF006700
+}
+
+test "ColorFilter.saturation(0) is greyscale and saturation(1) is identity" {
+    let green = pulse_display_list.Color.new(0xFF00AA00)
+    assert ColorFilter.apply(ColorFilter.saturation(0.0), green)?.to_argb32() == 0xFF7A7A7A
+    assert ColorFilter.apply(ColorFilter.saturation(1.0), green)? == green
+}
+
+test "ColorFilter.matrix rejects a matrix that is not 20 entries" {
+    let bad = try { ColorFilter.matrix([1.0, 0.0])? ; false } catch {
+        UiError.InvalidArgument => true,
+        UiError.InvalidState => false,
+        UiError.DecodeFailed => false,
+        UiError.Disposed => false,
+    }
+    assert bad
+}
+
+test "ImageFilter.blur records sigma and default clamp tile mode" {
+    let blur = ImageFilter.blur(4.0, 2.0, .None, .None)
+    assert ImageFilter.sigma_x(blur) == 4.0
+    assert ImageFilter.sigma_y(blur) == 2.0
+    assert ImageFilter.tile_mode(blur) == TileMode.Clamp
+}
+
+test "ImageFilter.matrix rejects a matrix that is not 16 entries" {
+    let bad = try { ImageFilter.matrix([1.0], FilterQuality.Medium)? ; false } catch {
+        UiError.InvalidArgument => true,
+        UiError.InvalidState => false,
+        UiError.DecodeFailed => false,
+        UiError.Disposed => false,
+    }
+    assert bad
+}
+
+test "MaskFilter.blur stores style and sigma" {
+    let mask = MaskFilter.blur(BlurStyle.Normal, 3.0)
+    assert mask.style == BlurStyle.Normal
+    assert mask.sigma == 3.0
+}
+
+test "FilterQuality and TileMode keep dart:ui order" {
+    assert FilterQuality.index(FilterQuality.None) == 0
+    assert FilterQuality.index(FilterQuality.High) == 3
+    assert TileMode.index(TileMode.Clamp) == 0
+    assert TileMode.index(TileMode.Decal) == 3
+}
+
+// ---------------------------------------------------------------------------
+// Path (path_test.dart)
+// ---------------------------------------------------------------------------
+
+test "path getBounds" {
+    let r = pulse_geometry.Rect.from_ltrb(1.0, 3.0, 5.0, 7.0)
+    let p = Path.new()
+    p.add_rect(r)
+    assert p.get_bounds() == r
+    p.line_to(20.0, 15.0)
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(1.0, 3.0, 20.0, 15.0)
+}
+
+test "path combine rect" {
+    let c1 = pulse_geometry.Rect.from_circle(pulse_geometry.Offset.new(10.0, 10.0), 10.0)
+    let c2 = pulse_geometry.Rect.from_circle(pulse_geometry.Offset.new(5.0, 5.0), 10.0)
+    let c1_union_c2 = c1.expand_to_include(c2)
+    let c1_intersect_c2 = c1.intersect(c2)
+    let path_circle1 = Path.new()
+    path_circle1.add_rect(c1)
+    let path_circle2 = Path.new()
+    path_circle2.add_rect(c2)
+
+    let difference = Path.combine(PathOperation.Difference, path_circle1, path_circle2)?
+    assert difference.get_bounds() == c1
+
+    let reverse_difference = Path.combine(PathOperation.ReverseDifference, path_circle1, path_circle2)?
+    assert reverse_difference.get_bounds() == c2
+
+    let union = Path.combine(PathOperation.Union, path_circle1, path_circle2)?
+    assert union.get_bounds() == c1_union_c2
+
+    let intersect = Path.combine(PathOperation.Intersect, path_circle1, path_circle2)?
+    assert intersect.get_bounds() == c1_intersect_c2
+
+    let xor = Path.combine(PathOperation.Xor, path_circle1, path_circle2)?
+    assert xor.get_bounds() == c1_union_c2
+}
+
+test "path combine oval" {
+    let c1 = pulse_geometry.Rect.from_circle(pulse_geometry.Offset.new(10.0, 10.0), 10.0)
+    let c2 = pulse_geometry.Rect.from_circle(pulse_geometry.Offset.new(5.0, 5.0), 10.0)
+    let c1_union_c2 = c1.expand_to_include(c2)
+    let c1_intersect_c2 = c1.intersect(c2)
+    let path_circle1 = Path.new()
+    path_circle1.add_oval(c1)
+    let path_circle2 = Path.new()
+    path_circle2.add_oval(c2)
+
+    let difference = Path.combine(PathOperation.Difference, path_circle1, path_circle2)?
+    assert close_to(difference.get_bounds().top, 0.88, 0.01)
+
+    let reverse_difference = Path.combine(PathOperation.ReverseDifference, path_circle1, path_circle2)?
+    assert close_to(reverse_difference.get_bounds().right, 14.11, 0.01)
+
+    let union = Path.combine(PathOperation.Union, path_circle1, path_circle2)?
+    assert union.get_bounds() == c1_union_c2
+
+    let intersect = Path.combine(PathOperation.Intersect, path_circle1, path_circle2)?
+    assert intersect.get_bounds() == c1_intersect_c2
+
+    let xor = Path.combine(PathOperation.Xor, path_circle1, path_circle2)?
+    assert xor.get_bounds() == c1_union_c2
+}
+
+test "path clone" {
+    let p1 = Path.new()
+    p1.line_to(20.0, 20.0)
+    let p2 = Path.from_path(p1)
+    assert p1.get_bounds() == p2.get_bounds()
+    p1.line_to(10.0, 30.0)
+    assert p1.get_bounds().bottom == p2.get_bounds().bottom + 10.0
+}
+
+test "shift tests" {
+    let bounds = pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0)
+    let p = Path.new()
+    p.add_rect(bounds)
+    assert p.get_bounds() == bounds
+    let shifted = p.shift(pulse_geometry.Offset.new(10.0, 10.0))
+    assert shifted.get_bounds() == pulse_geometry.Rect.from_ltrb(10.0, 10.0, 20.0, 20.0)
+}
+
+test "transformation tests" {
+    let bounds = pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0)
+    let p = Path.new()
+    p.add_rect(bounds)
+    let scale = scale_matrix()
+    assert p.get_bounds() == bounds
+    let transformed = p.transform(scale)?
+    assert transformed.get_bounds() == pulse_geometry.Rect.from_ltrb(0.0, 0.0, 25.0, 5.0)
+
+    let p2 = Path.new()
+    p2.line_to(10.0, 10.0)
+
+    p.add_path(p2, pulse_geometry.Offset.new(10.0, 10.0), .None)?
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(0.0, 0.0, 20.0, 20.0)
+
+    p.add_path(p2, pulse_geometry.Offset.new(20.0, 20.0), .Some(scale.clone()))?
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(0.0, 0.0, 45.0, 25.0)
+
+    p.extend_with_path(p2, pulse_geometry.OFFSET_ZERO, .None)?
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(0.0, 0.0, 45.0, 25.0)
+
+    p.extend_with_path(p2, pulse_geometry.Offset.new(45.0, 25.0), .Some(scale))?
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(0.0, 0.0, 70.0, 30.0)
+}
+
+test "path metrics tests" {
+    let simple_horizontal = Path.new()
+    simple_horizontal.line_to(10.0, 0.0)
+    let metrics = simple_horizontal.compute_metrics(false)
+    assert metrics.len() == 1
+    let m = metrics.get(0)?
+    assert m.length == 10.0
+    assert !m.is_closed
+    let extracted = m.extract_path(1.0, 9.0, true)
+    assert extracted.get_bounds() == pulse_geometry.Rect.from_ltrb(1.0, 0.0, 9.0, 0.0)
+    let tan = m.get_tangent_for_offset(1.0)
+    if tan is .Some(pos) {
+        assert pos.position == pulse_geometry.Offset.new(1.0, 0.0)
+        assert pos.angle() == 0.0
+    } else {
+        assert false
+    }
+
+    let closed = simple_horizontal.compute_metrics(true)
+    let cm = closed.get(0)?
+    assert cm.length == 20.0
+    assert cm.is_closed
+    let extracted2 = cm.extract_path(1.0, 9.0, true)
+    assert extracted2.get_bounds() == pulse_geometry.Rect.from_ltrb(1.0, 0.0, 9.0, 0.0)
+
+    let vertical = Path.new()
+    vertical.line_to(0.0, 10.0)
+    let vm = vertical.compute_metrics(false).get(0)?
+    let vt = vm.get_tangent_for_offset(5.0)
+    if vt is .Some(pos) {
+        assert pos.position == pulse_geometry.Offset.new(0.0, 5.0)
+        assert close_to(pos.angle(), -1.5708, 0.0001)
+    } else {
+        assert false
+    }
+
+    let diagonal = Path.new()
+    diagonal.line_to(10.0, 10.0)
+    let dm = diagonal.compute_metrics(false).get(0)?
+    let mid = dm.length / 2.0
+    let dt = dm.get_tangent_for_offset(mid)
+    if dt is .Some(pos) {
+        assert pos.position == pulse_geometry.Offset.new(5.0, 5.0)
+        assert close_to(pos.angle(), -0.7853981633974483, 0.00001)
+    } else {
+        assert false
+    }
+
+    let multi = Path.new()
+    multi.line_to(0.0, 10.0)
+    multi.move_to(10.0, 10.0)
+    multi.line_to(10.0, 15.0)
+    let mm = multi.compute_metrics(false)
+    assert mm.len() == 2
+    assert mm.get(0)?.length == 10.0
+    assert mm.get(1)?.length == 5.0
+}
+
+test "PathMetrics can remember lengths and isClosed" {
+    let path = Path.new()
+    path.line_to(0.0, 10.0)
+    path.close()
+    path.move_to(0.0, 15.0)
+    path.line_to(10.0, 15.0)
+    let metrics = path.compute_metrics(false)
+    assert metrics.len() == 2
+    let a = metrics.get(0)?
+    assert a.length == 20.0
+    assert a.is_closed
+    let at = a.get_tangent_for_offset(4.0)
+    if at is .Some(pos) {
+        assert pos.vector == pulse_geometry.Offset.new(0.0, 1.0)
+    } else {
+        assert false
+    }
+    assert a.extract_path(4.0, 10.0, true).compute_metrics(false).get(0)?.length == 6.0
+    let b = metrics.get(1)?
+    assert b.length == 10.0
+    assert !b.is_closed
+    let bt = b.get_tangent_for_offset(4.0)
+    if bt is .Some(pos) {
+        assert pos.vector == pulse_geometry.Offset.new(1.0, 0.0)
+    } else {
+        assert false
+    }
+    assert b.extract_path(4.0, 6.0, true).compute_metrics(false).get(0)?.length == 2.0
+}
+
+test "PathMetrics on a mutated path" {
+    let path = Path.new()
+    path.line_to(0.0, 10.0)
+    let first = path.compute_metrics(false).get(0)?
+    assert first.length == 10.0
+    assert !first.is_closed
+    path.line_to(10.0, 10.0)
+    path.line_to(10.0, 0.0)
+    path.close()
+    assert first.length == 10.0
+    assert !first.is_closed
+    let updated = path.compute_metrics(false).get(0)?
+    assert updated.length == 40.0
+    assert updated.is_closed
+}
+
+test "Path.contains uses fill type for a rect" {
+    let p = Path.new()
+    p.add_rect(pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0))
+    assert p.fill_type() == PathFillType.NonZero
+    assert p.contains(pulse_geometry.Offset.new(5.0, 5.0))
+    assert !p.contains(pulse_geometry.Offset.new(15.0, 5.0))
+    p.set_fill_type(PathFillType.EvenOdd)
+    assert p.fill_type() == PathFillType.EvenOdd
+    assert p.contains(pulse_geometry.Offset.new(5.0, 5.0))
+}
+
+test "Path.reset clears verbs and current point" {
+    let p = Path.new()
+    p.line_to(4.0, 4.0)
+    p.reset()
+    assert p.get_bounds() == pulse_geometry.RECT_ZERO
+    p.line_to(1.0, 0.0)
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(0.0, 0.0, 1.0, 0.0)
+}
+
+test "relative path verbs offset from the current point" {
+    let p = Path.new()
+    p.move_to(1.0, 1.0)
+    p.relative_line_to(2.0, 3.0)
+    assert p.get_bounds() == pulse_geometry.Rect.from_ltrb(1.0, 1.0, 3.0, 4.0)
+}
+
+// ---------------------------------------------------------------------------
+// Image, ImageDescriptor, Codec
+// ---------------------------------------------------------------------------
+
+test "decodeImageFromPixelsSync decodes RGBA8888" {
+    let pixels: Vec<u8> = [
+        255, 0, 0, 255,
+        255, 0, 0, 255,
+        255, 0, 0, 255,
+        255, 0, 0, 255,
+    ]
+    let store = ImageStore.new()
+    let image = decode_image_from_pixels(mut store, pixels, 2, 2, PixelFormat.Rgba8888, .None)?
+    assert store.width(image)? == 2
+    assert store.height(image)? == 2
+    let data = store.to_byte_data(image, ImageByteFormat.RawRgba)?
+    assert data.len() == 16
+    assert data[0] == 255
+    assert data[1] == 0
+    assert data[2] == 0
+    assert data[3] == 255
+    let _disposed = store.dispose(mut image)?
+}
+
+test "decodeImageFromPixels rejects invalid dimensions" {
+    let store = ImageStore.new()
+    let bad = try { decode_image_from_pixels(mut store, [0, 0, 0, 0], 0, 1, PixelFormat.Rgba8888, .None)? ; false } catch {
+        UiError.InvalidArgument => true,
+        UiError.InvalidState => false,
+        UiError.DecodeFailed => false,
+        UiError.Disposed => false,
+    }
+    assert bad
+}
+
+test "basic image descriptor - encoded - greyscale" {
+    let descriptor = ImageDescriptor.encoded(png_2x2())?
+    assert descriptor.width() == 2
+    assert descriptor.height() == 2
+    assert descriptor.bytes_per_pixel() == 1
+    let codec = descriptor.instantiate_codec(.None, .None)?
+    assert codec.frame_count() == 1
+}
+
+test "basic image descriptor - encoded - square" {
+    let descriptor = ImageDescriptor.encoded(png_square())?
+    assert descriptor.width() == 10
+    assert descriptor.height() == 10
+    assert descriptor.bytes_per_pixel() == 4
+    let codec = descriptor.instantiate_codec(.None, .None)?
+    assert codec.frame_count() == 1
+}
+
+test "basic image descriptor - raw" {
+    // Flutter fills 16 bytes even though 4x4 rgba8888 needs 64; initRaw accepts it.
+    let bytes = Vec.filled<u8>(16, 255)
+    let descriptor = ImageDescriptor.raw(bytes, 4, 4, .Some(16), PixelFormat.Rgba8888)?
+    assert descriptor.width() == 4
+    assert descriptor.height() == 4
+    assert descriptor.bytes_per_pixel() == 4
+    let codec = descriptor.instantiate_codec(.None, .None)?
+    assert codec.frame_count() == 1
+}
+
+test "instantiateImageCodec decodes 2x2.png pixels" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_2x2(), .None, .None, true)?
+    let frame = codec.get_next_frame(mut store)?
+    assert store.width(frame.image)? == 2
+    assert store.height(frame.image)? == 2
+    assert frame.duration.in_microseconds == 0
+    let px = store.to_byte_data(frame.image, ImageByteFormat.RawStraightRgba)?
+    // 2x2.png is 8-bit greyscale: 255, 127 / 127, 0
+    assert px[0] == 255 && px[1] == 255 && px[2] == 255 && px[3] == 255
+    assert px[4] == 127 && px[5] == 127 && px[6] == 127 && px[7] == 255
+    assert px[8] == 127 && px[9] == 127 && px[10] == 127 && px[11] == 255
+    assert px[12] == 0 && px[13] == 0 && px[14] == 0 && px[15] == 255
+}
+
+test "instantiateImageCodec decodes square.png green interior" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_square(), .None, .None, true)?
+    let frame = codec.get_next_frame(mut store)?
+    let px = store.to_byte_data(frame.image, ImageByteFormat.RawStraightRgba)?
+    // pixel (2,2) is opaque green; pixel (0,0) is opaque black
+    assert px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == 255
+    let i: u64 = 88
+    assert px[i] == 0 && px[i + 1] == 255 && px[i + 2] == 0 && px[i + 3] == 255
+}
+
+test "Handles are distinct (image_dispose_test)" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_2x2(), .None, .None, true)?
+    let frame = codec.get_next_frame(mut store)?
+    let handle1 = store.clone_image(frame.image)?
+    assert store.width(handle1)? == store.width(frame.image)?
+    let handle2 = store.clone_image(handle1)?
+    assert handle1.handle_id != handle2.handle_id
+    assert handle1.handle_id != frame.image.handle_id
+    assert store.is_clone_of(handle1, handle2)
+    assert store.is_clone_of(frame.image, handle1)
+}
+
+test "clone after dispose fails" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_2x2(), .None, .None, true)?
+    let frame = codec.get_next_frame(mut store)?
+    let image = frame.image
+    let _disposed = store.dispose(mut image)?
+    let failed = try { store.clone_image(image)? ; false } catch {
+        UiError.InvalidArgument => false,
+        UiError.InvalidState => true,
+        UiError.DecodeFailed => false,
+        UiError.Disposed => false,
+    }
+    assert failed
+}
+
+test "resize width with constrained height (image_resize_test)" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_2x2(), .None, .Some(1), true)?
+    let frame = codec.get_next_frame(mut store)?
+    assert store.height(frame.image)? == 1
+    assert store.width(frame.image)? == 1
+}
+
+test "resize height with constrained width (image_resize_test)" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_2x2(), .Some(1), .None, true)?
+    let frame = codec.get_next_frame(mut store)?
+    assert store.height(frame.image)? == 1
+    assert store.width(frame.image)? == 1
+}
+
+test "Codec.getNextFrame wraps after the last frame" {
+    let store = ImageStore.new()
+    let codec = instantiate_image_codec(png_2x2(), .None, .None, true)?
+    let first = codec.get_next_frame(mut store)?
+    let second = codec.get_next_frame(mut store)?
+    assert store.width(first.image)? == 2
+    assert store.width(second.image)? == 2
+    assert codec.repetition_count() == 0
+}
+
+test "ImageDescriptor.encoded rejects truncated data" {
+    let bad = try { ImageDescriptor.encoded([1, 2, 3])? ; false } catch {
+        UiError.InvalidArgument => true,
+        UiError.InvalidState => false,
+        UiError.DecodeFailed => false,
+        UiError.Disposed => false,
+    }
+    assert bad
+}
+
+test "TargetImageSize rejects non-positive dimensions" {
+    let bad = try { TargetImageSize.new(.Some(0), .None)? ; false } catch {
+        UiError.InvalidArgument => true,
+        UiError.InvalidState => false,
+        UiError.DecodeFailed => false,
+        UiError.Disposed => false,
+    }
+    assert bad
+}
+
+// ---------------------------------------------------------------------------
+// PlatformBrightness / AccessibilityFeatures (window.dart, platform_dispatcher.dart)
+// ---------------------------------------------------------------------------
+
+test "platformBrightness defaults to light" {
+    let ui = PlatformUi.new()
+    assert ui.platform_brightness() == Brightness.Light
+}
+
+test "platformBrightness updates and reports change" {
+    let ui = PlatformUi.new()
+    assert ui.set_platform_brightness(Brightness.Dark)
+    assert ui.platform_brightness() == Brightness.Dark
+    assert !ui.set_platform_brightness(Brightness.Dark)
+}
+
+test "AccessibilityFeatures default bits match window.dart" {
+    let features = AccessibilityFeatures.from_index(0)
+    assert !features.accessible_navigation()
+    assert !features.invert_colors()
+    assert !features.disable_animations()
+    assert !features.bold_text()
+    assert !features.reduce_motion()
+    assert !features.high_contrast()
+    assert !features.on_off_switch_labels()
+    assert features.supports_announce()
+    assert features.auto_play_animated_images()
+    assert features.auto_play_videos()
+    assert !features.deterministic_cursor()
+}
+
+test "AccessibilityFeatures reads each dart:ui bit" {
+    let all = AccessibilityFeatures.from_index(0x7FF)
+    assert all.accessible_navigation()
+    assert all.invert_colors()
+    assert all.disable_animations()
+    assert all.bold_text()
+    assert all.reduce_motion()
+    assert all.high_contrast()
+    assert all.on_off_switch_labels()
+    assert !all.supports_announce()
+    assert !all.auto_play_animated_images()
+    assert !all.auto_play_videos()
+    assert all.deterministic_cursor()
+}
+
+test "PlatformUi accessibilityFeatures default and update" {
+    let ui = PlatformUi.new()
+    assert ui.accessibility_features() == AccessibilityFeatures.from_index(0)
+    let next = AccessibilityFeatures.from_index(1)
+    assert ui.set_accessibility_features(next)
+    assert ui.accessibility_features().accessible_navigation()
+    assert !ui.set_accessibility_features(next)
+}

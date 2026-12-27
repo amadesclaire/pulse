@@ -1,4 +1,34 @@
-// Pulse dart:ui engine surface scaffold (T-041).
+namespace pulse_ui
+
+// pulse_ui: Blood port of the remaining dart:ui engine surface named by T-041.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   engine/src/flutter/lib/ui/painting.dart
+//     BlendMode, FilterQuality, Path, PathFillType, PathOperation, Tangent,
+//     PathMetrics, PathMetric, Image, Codec, FrameInfo, ImageDescriptor,
+//     PixelFormat, ImageByteFormat, TargetImageSize, ColorFilter, ImageFilter,
+//     MaskFilter, BlurStyle, TileMode
+//   engine/src/flutter/lib/ui/window.dart
+//     AccessibilityFeatures, Brightness
+//   engine/src/flutter/lib/ui/platform_dispatcher.dart
+//     PlatformDispatcher.platformBrightness (defaults to Brightness.light),
+//     PlatformDispatcher.accessibilityFeatures
+//   engine/src/flutter/lib/ui/text.dart is listed on the ticket; TextStyle /
+//     TextDirection already live in pulse_display_list (T-005). This package
+//     does not re-export them.
+//
+// API mapping: Dart getters become zero-argument methods, Future APIs are
+// synchronous (Blood 0.0.24 has no dart:async Future), Image handles live in an
+// explicit ImageStore because Blood has no GC, and Path.combine uses a
+// flattened polygon boolean rather than Skia SkPathOps. Deviations are listed
+// in docs/evidence/T-041.md.
+
+/// Retained from the T-041 scaffold so existing smoke checks keep working.
 pub fn pulse_ui_scaffold_ready() -> bool {
     true
+}
+
+test "pulse_ui baseline smoke" {
+    assert pulse_ui_scaffold_ready()
 }

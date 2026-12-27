@@ -1,0 +1,473 @@
+namespace pulse_ui
+
+// Ports of Image, Codec, FrameInfo, ImageDescriptor, PixelFormat,
+// ImageByteFormat and TargetImageSize from
+// engine/src/flutter/lib/ui/painting.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Futures are synchronous. Image handles are allocated from ImageStore.
+
+/// `dart:ui` `PixelFormat`.
+@derive(Copy, Eq, Show)
+pub enum PixelFormat {
+    Rgba8888,
+    Bgra8888,
+    RgbaFloat32,
+    RFloat32,
+}
+
+/// `dart:ui` `ImageByteFormat`.
+@derive(Copy, Eq, Show)
+pub enum ImageByteFormat {
+    RawRgba,
+    RawStraightRgba,
+    RawUnmodified,
+    RawExtendedRgba128,
+    Png,
+}
+
+/// `dart:ui` `ColorSpace`. Pulse images are sRGB.
+@derive(Copy, Eq, Show)
+pub enum ColorSpace {
+    SRGB,
+    ExtendedSRGB,
+    DisplayP3,
+}
+
+/// Handle to a decoded image. Dispose through `ImageStore`.
+@derive(Copy, Eq, Show)
+pub struct Image {
+    pub image_id: u64
+    pub handle_id: u64
+}
+
+priv struct StoredImage {
+    width: i64
+    height: i64
+    premul: Vec<u8>
+    handles: u64
+}
+
+@derive(Copy)
+priv struct StoredHandle {
+    image_id: u64
+    disposed: bool
+}
+
+/// Arena of decoded images and outstanding handles.
+pub struct ImageStore {
+    priv next_image: u64 = 1
+    priv next_handle: u64 = 1
+    priv images: Vec<StoredImage>
+    priv handles: Vec<StoredHandle>
+}
+
+pub fn ImageStore.new() -> ImageStore {
+    ImageStore {
+        next_image: 1,
+        next_handle: 1,
+        images: Vec.new<StoredImage>(),
+        handles: Vec.new<StoredHandle>(),
+    }
+}
+
+priv fn ImageStore.image_index(store: ImageStore, image_id: u64) -> u64 fails { UiError } {
+    if image_id == 0 || image_id > store.images.len() {
+        fail UiError.InvalidArgument
+    }
+    image_id - 1
+}
+
+priv fn ImageStore.handle_index(store: ImageStore, handle_id: u64) -> u64 fails { UiError } {
+    if handle_id == 0 || handle_id > store.handles.len() {
+        fail UiError.InvalidArgument
+    }
+    handle_id - 1
+}
+
+priv fn ImageStore.require_live(store: ImageStore, image: Image) -> u64 fails { UiError } {
+    let hi = store.handle_index(image.handle_id)?
+    let h = store.handles[hi]
+    if h.disposed || h.image_id != image.image_id {
+        fail UiError.Disposed
+    }
+    store.image_index(image.image_id)?
+}
+
+pub fn ImageStore.allocate(mut store: ImageStore, width: i64, height: i64, move premul: Vec<u8>) -> Image fails { UiError } {
+    if width <= 0 || height <= 0 {
+        fail UiError.InvalidArgument
+    }
+    if premul.len() != (width * height * 4).to_u64() {
+        fail UiError.InvalidArgument
+    }
+    let image_id = store.next_image
+    store.next_image = store.next_image + 1
+    store.images.push(StoredImage { width, height, premul, handles: 1 })
+    let handle_id = store.next_handle
+    store.next_handle = store.next_handle + 1
+    store.handles.push(StoredHandle { image_id, disposed: false })
+    Image { image_id, handle_id }
+}
+
+pub fn ImageStore.width(store: ImageStore, image: Image) -> i64 fails { UiError } {
+    let i = store.require_live(image)?
+    store.images[i].width
+}
+
+pub fn ImageStore.height(store: ImageStore, image: Image) -> i64 fails { UiError } {
+    let i = store.require_live(image)?
+    store.images[i].height
+}
+
+pub fn ImageStore.clone_image(mut store: ImageStore, image: Image) -> Image fails { UiError } {
+    let hi = store.handle_index(image.handle_id)?
+    if store.handles[hi].disposed {
+        fail UiError.InvalidState
+    }
+    let i = store.require_live(image)?
+    store.images[i].handles = store.images[i].handles + 1
+    let handle_id = store.next_handle
+    store.next_handle = store.next_handle + 1
+    store.handles.push(StoredHandle { image_id: image.image_id, disposed: false })
+    Image { image_id: image.image_id, handle_id }
+}
+
+pub fn ImageStore.is_clone_of(store: ImageStore, a: Image, b: Image) -> bool {
+    a.image_id == b.image_id
+}
+
+pub fn ImageStore.dispose(mut store: ImageStore, mut image: Image) -> bool fails { UiError } {
+    let hi = store.handle_index(image.handle_id)?
+    if store.handles[hi].disposed {
+        fail UiError.InvalidState
+    }
+    store.handles[hi].disposed = true
+    let ii = store.image_index(image.image_id)?
+    if store.images[ii].handles > 0 {
+        store.images[ii].handles = store.images[ii].handles - 1
+    }
+    if store.images[ii].handles == 0 {
+        store.images[ii].premul = Vec.new<u8>()
+    }
+    true
+}
+
+priv fn unpremul_byte(c: u8, a: u8) -> u8 {
+    if a == 0 {
+        0
+    } else if a == 255 {
+        c
+    } else {
+        let v = std.f64.round(c.to_f64() * 255.0 / a.to_f64())
+        if v >= 255.0 { 255 } else { v.to_u8() }
+    }
+}
+
+priv fn premul_byte(c: u8, a: u8) -> u8 {
+    if a == 255 {
+        c
+    } else if a == 0 {
+        0
+    } else {
+        let v = std.f64.round(c.to_f64() * a.to_f64() / 255.0)
+        v.to_u8()
+    }
+}
+
+pub fn straight_to_premul(rgba: Vec<u8>) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(rgba.len())
+    let i = 0u64
+    while i + 3 < rgba.len() {
+        let a = rgba[i + 3]
+        out.push(premul_byte(rgba[i], a))
+        out.push(premul_byte(rgba[i + 1], a))
+        out.push(premul_byte(rgba[i + 2], a))
+        out.push(a)
+        i = i + 4
+    }
+    out
+}
+
+pub fn ImageStore.to_byte_data(store: ImageStore, image: Image, format: ImageByteFormat) -> Vec<u8> fails { UiError } {
+    let i = store.require_live(image)?
+    let premul = store.images[i].premul.clone()
+    if format is ImageByteFormat.RawRgba | ImageByteFormat.RawUnmodified {
+        return premul
+    }
+    if format is ImageByteFormat.RawStraightRgba {
+        let out = Vec.with_capacity<u8>(premul.len())
+        let p = 0u64
+        while p + 3 < premul.len() {
+            let a = premul[p + 3]
+            out.push(unpremul_byte(premul[p], a))
+            out.push(unpremul_byte(premul[p + 1], a))
+            out.push(unpremul_byte(premul[p + 2], a))
+            out.push(a)
+            p = p + 4
+        }
+        return out
+    }
+    fail UiError.InvalidArgument
+}
+
+/// `dart:ui` `FrameInfo`.
+@derive(Copy, Eq, Show)
+pub struct FrameInfo {
+    pub duration: pulse_foundation.Duration
+    pub image: Image
+}
+
+/// `dart:ui` `TargetImageSize`.
+@derive(Copy, Eq, Show)
+pub struct TargetImageSize {
+    pub width: Option<i64>
+    pub height: Option<i64>
+}
+
+pub fn TargetImageSize.new(width: Option<i64>, height: Option<i64>) -> TargetImageSize fails { UiError } {
+    if width is .Some(w) {
+        if w <= 0 {
+            fail UiError.InvalidArgument
+        }
+    }
+    if height is .Some(h) {
+        if h <= 0 {
+            fail UiError.InvalidArgument
+        }
+    }
+    TargetImageSize { width, height }
+}
+
+/// `dart:ui` `ImageDescriptor`.
+@derive(Eq, Show)
+pub struct ImageDescriptor {
+    priv width_px: i64
+    priv height_px: i64
+    priv bpp: i64
+    priv rgba: Vec<u8>
+    priv disposed: bool
+}
+
+pub fn ImageDescriptor.width(d: ImageDescriptor) -> i64 {
+    d.width_px
+}
+
+pub fn ImageDescriptor.height(d: ImageDescriptor) -> i64 {
+    d.height_px
+}
+
+pub fn ImageDescriptor.bytes_per_pixel(d: ImageDescriptor) -> i64 {
+    d.bpp
+}
+
+priv fn pixel_size(format: PixelFormat) -> i64 {
+    match format {
+        PixelFormat.Rgba8888 | PixelFormat.Bgra8888 | PixelFormat.RFloat32 => 4,
+        PixelFormat.RgbaFloat32 => 16,
+    }
+}
+
+priv fn byte_or_zero(buffer: Vec<u8>, off: u64) -> u8 {
+    if off < buffer.len() {
+        buffer[off]
+    } else {
+        0
+    }
+}
+
+priv fn raw_to_rgba(buffer: Vec<u8>, width: i64, height: i64, row_bytes: i64, format: PixelFormat) -> Vec<u8> fails { UiError } {
+    let bpp = pixel_size(format)
+    if format is PixelFormat.RgbaFloat32 | PixelFormat.RFloat32 {
+        fail UiError.InvalidArgument
+    }
+    if row_bytes < width * bpp {
+        fail UiError.InvalidArgument
+    }
+    // ImageDescriptor.initRaw does not reject a short buffer; the engine
+    // image_descriptor_test "basic image descriptor - raw" uses 16 bytes for a
+    // 4x4 rgba8888 image. Missing bytes decode as 0.
+    let rgba = Vec.with_capacity<u8>((width * height * 4).to_u64())
+    for y in 0..height.to_u64() {
+        for x in 0..width.to_u64() {
+            let off = y * row_bytes.to_u64() + x * bpp.to_u64()
+            if format is PixelFormat.Rgba8888 {
+                rgba.push(byte_or_zero(buffer, off))
+                rgba.push(byte_or_zero(buffer, off + 1))
+                rgba.push(byte_or_zero(buffer, off + 2))
+                rgba.push(byte_or_zero(buffer, off + 3))
+            } else {
+                rgba.push(byte_or_zero(buffer, off + 2))
+                rgba.push(byte_or_zero(buffer, off + 1))
+                rgba.push(byte_or_zero(buffer, off))
+                rgba.push(byte_or_zero(buffer, off + 3))
+            }
+        }
+    }
+    rgba
+}
+
+/// `ImageDescriptor.raw`. Pixel bytes are treated as already in the given format.
+pub fn ImageDescriptor.raw(buffer: Vec<u8>, width: i64, height: i64, row_bytes: Option<i64>, pixel_format: PixelFormat) -> ImageDescriptor fails { UiError } {
+    if width <= 0 || height <= 0 {
+        fail UiError.InvalidArgument
+    }
+    let bpp = pixel_size(pixel_format)
+    let stride = row_bytes ?? (width * bpp)
+    let rgba = raw_to_rgba(buffer, width, height, stride, pixel_format)?
+    ImageDescriptor { width_px: width, height_px: height, bpp: 4, rgba, disposed: false }
+}
+
+/// `ImageDescriptor.encoded`. PNG is decoded; other formats fail.
+pub fn ImageDescriptor.encoded(buffer: Vec<u8>) -> ImageDescriptor fails { UiError } {
+    if !is_png(buffer) {
+        fail UiError.InvalidArgument
+    }
+    let decoded = decode_png(buffer)?
+    ImageDescriptor {
+        width_px: decoded.width,
+        height_px: decoded.height,
+        bpp: decoded.bytes_per_pixel,
+        rgba: decoded.rgba,
+        disposed: false,
+    }
+}
+
+pub fn ImageDescriptor.dispose(mut d: ImageDescriptor) {
+    d.disposed = true
+    d.rgba = Vec.new<u8>()
+}
+
+priv fn resolve_target(width: i64, height: i64, target_width: Option<i64>, target_height: Option<i64>) -> (i64, i64) {
+    let tw = target_width
+    let th = target_height
+    if tw is .Some(w) {
+        if w <= 0 {
+            tw = .None
+        }
+    }
+    if th is .Some(h) {
+        if h <= 0 {
+            th = .None
+        }
+    }
+    if tw is .None && th is .None {
+        return (width, height)
+    }
+    if tw is .None {
+        let h = th ?? height
+        let w = std.f64.round(h.to_f64() * (width.to_f64() / height.to_f64())).to_i64()
+        return (if w < 1 { 1 } else { w }, h)
+    }
+    if th is .None {
+        let w = tw ?? width
+        let h = (w.to_f64() / (width.to_f64() / height.to_f64())).to_i64()
+        return (w, if h < 1 { 1 } else { h })
+    }
+    (tw ?? width, th ?? height)
+}
+
+priv fn scale_rgba(move src: Vec<u8>, sw: i64, sh: i64, dw: i64, dh: i64) -> Vec<u8> {
+    if sw == dw && sh == dh {
+        return src
+    }
+    let out = Vec.with_capacity<u8>((dw * dh * 4).to_u64())
+    for y in 0..dh.to_u64() {
+        let sy = (y.to_i64() * sh) / dh
+        for x in 0..dw.to_u64() {
+            let sx = (x.to_i64() * sw) / dw
+            let off = ((sy * sw + sx) * 4).to_u64()
+            out.push(src[off])
+            out.push(src[off + 1])
+            out.push(src[off + 2])
+            out.push(src[off + 3])
+        }
+    }
+    out
+}
+
+/// `dart:ui` `Codec`. Holds decoded frames as straight RGBA.
+@derive(Eq, Show)
+pub struct Codec {
+    priv frames: Vec<Vec<u8>>
+    priv width: i64
+    priv height: i64
+    priv repetition: i64
+    priv next: i64
+    priv disposed: bool
+}
+
+pub fn Codec.frame_count(c: Codec) -> i64 {
+    c.frames.len().to_i64()
+}
+
+pub fn Codec.repetition_count(c: Codec) -> i64 {
+    c.repetition
+}
+
+pub fn Codec.dispose(mut c: Codec) {
+    c.disposed = true
+    c.frames = Vec.new<Vec<u8>>()
+}
+
+pub fn Codec.get_next_frame(mut c: Codec, mut store: ImageStore) -> FrameInfo fails { UiError } {
+    if c.disposed || c.frames.is_empty() {
+        fail UiError.InvalidState
+    }
+    let idx = c.next
+    let rgba = c.frames[idx.to_u64()].clone()
+    c.next = c.next + 1
+    if c.next >= c.frames.len().to_i64() {
+        c.next = 0
+    }
+    let image = store.allocate(c.width, c.height, straight_to_premul(rgba))?
+    FrameInfo { duration: pulse_foundation.DURATION_ZERO, image }
+}
+
+/// `ImageDescriptor.instantiateCodec`.
+pub fn ImageDescriptor.instantiate_codec(d: ImageDescriptor, target_width: Option<i64>, target_height: Option<i64>) -> Codec fails { UiError } {
+    if d.disposed {
+        fail UiError.Disposed
+    }
+    let size = resolve_target(d.width_px, d.height_px, target_width, target_height)
+    let rgba = scale_rgba(d.rgba.clone(), d.width_px, d.height_px, size.0, size.1)
+    let frames = Vec.new<Vec<u8>>()
+    frames.push(rgba)
+    Codec { frames, width: size.0, height: size.1, repetition: 0, next: 0, disposed: false }
+}
+
+/// `instantiateImageCodec`. `allowUpscaling` caps targets at the intrinsic size.
+pub fn instantiate_image_codec(list: Vec<u8>, target_width: Option<i64>, target_height: Option<i64>, allow_upscaling: bool) -> Codec fails { UiError } {
+    let descriptor = ImageDescriptor.encoded(list)?
+    let tw = target_width
+    let th = target_height
+    if !allow_upscaling {
+        if tw is .Some(w) {
+            if w > descriptor.width() {
+                tw = .Some(descriptor.width())
+            }
+        }
+        if th is .Some(h) {
+            if h > descriptor.height() {
+                th = .Some(descriptor.height())
+            }
+        }
+    }
+    descriptor.instantiate_codec(tw, th)?
+}
+
+/// `decodeImageFromPixels` / `decodeImageFromPixelsSync`.
+pub fn decode_image_from_pixels(mut store: ImageStore, pixels: Vec<u8>, width: i64, height: i64, format: PixelFormat, row_bytes: Option<i64>) -> Image fails { UiError } {
+    if width <= 0 || height <= 0 {
+        fail UiError.InvalidArgument
+    }
+    let bpp = pixel_size(format)
+    let stride = row_bytes ?? (width * bpp)
+    if pixels.len() < (stride * height).to_u64() {
+        fail UiError.InvalidArgument
+    }
+    let descriptor = ImageDescriptor.raw(pixels, width, height, row_bytes, format)?
+    let codec = descriptor.instantiate_codec(.None, .None)?
+    let frame = codec.get_next_frame(mut store)?
+    frame.image
+}
