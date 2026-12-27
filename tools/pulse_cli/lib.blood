@@ -1,15 +1,333 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+//
+// Pulse developer CLI: doctor, create, test, build, run, devices, analyze.
+// Upstream reference: packages/flutter_tools/lib/src/commands/
+//   (doctor -> doctor.dart, create -> create.dart, devices -> devices.dart,
+//    analyze -> analyze.dart, test -> test.dart, build -> build.dart,
+//    run -> run.dart, version -> version.dart)
+// Pinned upstream commit: 6655482ec06e547f90abf8ae7590466f4415978d.
+
 namespace pulse_cli
 
-/// Placeholder marker replaced by T-015 (Pulse CLI: doctor, create, test, build, run, devices, analyze).
+/// A parsed command-line invocation. `Error` carries a human-readable usage
+/// error (unknown command/flag, missing argument) so parsing stays pure and
+/// side-effect free.
+@derive(Eq, Show)
+pub enum CliCommand {
+    Version,
+    Help { topic: Option<str> },
+    Doctor,
+    Devices,
+    Create { dir: str, name: Option<str>, overwrite: bool },
+    Analyze,
+    Test { args: Vec<str> },
+    Build { release: bool, out: Option<str>, entry: Option<str> },
+    Run { entry: Option<str> },
+    Error { message: str },
+}
+
+/// The Pulse project version, shared with `pulse_foundation`.
 pub fn cli_version() -> str {
     pulse_foundation.pulse_version()
 }
 
-pub fn main() -> u8 {
-    let _v = cli_version()
-    0
+/// Parses the argument vector (arguments after the program name) into a
+/// `CliCommand`. Pure: no effects and no process spawning.
+pub fn parse_args(args: Vec<str>) -> CliCommand {
+    if args.is_empty() {
+        return CliCommand.Help { topic: .None }
+    }
+    match args[0].clone() {
+        "-V" | "--version" => fixed_arity(args, CliCommand.Version),
+        "-h" | "--help" => fixed_arity(args, CliCommand.Help { topic: .None }),
+        "version" => fixed_arity(args, CliCommand.Version),
+        "help" => parse_help(args),
+        "doctor" => fixed_arity(args, CliCommand.Doctor),
+        "devices" => fixed_arity(args, CliCommand.Devices),
+        "create" => parse_create(args),
+        "analyze" => fixed_arity(args, CliCommand.Analyze),
+        "test" => CliCommand.Test { args: args.slice(1, args.len()) },
+        "build" => parse_build(args),
+        "run" => parse_run(args),
+        other => CliCommand.Error { message: unknown_command(other) },
+    }
 }
 
-test "pulse_cli baseline smoke" {
-    assert cli_version() == "0.1.0-bootstrap"
+/// Returns `ok` when a fixed-arity command (which takes no arguments) was
+/// invoked with only its command word, or an `Error` naming the first
+/// unexpected trailing argument otherwise. This mirrors `flutter_tools`'
+/// per-command `argParser` rejecting unknown options/positionals (e.g.
+/// `devices --bogus` must not silently list devices).
+fn fixed_arity(args: Vec<str>, ok: CliCommand) -> CliCommand {
+    if args.len() > 1 {
+        CliCommand.Error { message: unexpected_argument(args[1].clone()) }
+    } else {
+        ok
+    }
+}
+
+/// Parses `pulse help [command]`, rejecting more than one topic.
+fn parse_help(args: Vec<str>) -> CliCommand {
+    if args.len() > 2 {
+        CliCommand.Error { message: unexpected_argument(args[2].clone()) }
+    } else if args.len() == 2 {
+        CliCommand.Help { topic: .Some(args[1].clone()) }
+    } else {
+        CliCommand.Help { topic: .None }
+    }
+}
+
+fn parse_create(args: Vec<str>) -> CliCommand {
+    if args.len() < 2 || args[1].starts_with("-") {
+        return CliCommand.Error { message: "missing directory for `create` (usage: pulse create <dir> [--name <pkg>] [--overwrite])" }
+    }
+    let dir = args[1].clone()
+    let name: Option<str> = .None
+    let overwrite = false
+    let i: u64 = 2
+    while i < args.len() {
+        let flag = args[i].clone()
+        if flag == "--name" {
+            if i + 1 >= args.len() {
+                return CliCommand.Error { message: "missing value for `--name`" }
+            }
+            name = .Some(args[i + 1].clone())
+            i = i + 2
+        } else if flag == "--overwrite" {
+            overwrite = true
+            i = i + 1
+        } else if flag.starts_with("-") {
+            return CliCommand.Error { message: unknown_flag(flag) }
+        } else {
+            return CliCommand.Error { message: "unexpected argument '${flag}'" }
+        }
+    }
+    let pkg = match name {
+        .Some(n) => n.clone(),
+        .None => default_name(dir),
+    }
+    if !valid_package_name(pkg) {
+        return CliCommand.Error { message: invalid_name_message(pkg) }
+    }
+    CliCommand.Create { dir, name, overwrite }
+}
+
+fn parse_build(args: Vec<str>) -> CliCommand {
+    let release = false
+    let out: Option<str> = .None
+    let entry: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i].clone()
+        if flag == "--release" {
+            release = true
+            i = i + 1
+        } else if flag == "-o" {
+            if i + 1 >= args.len() {
+                return CliCommand.Error { message: "missing value for `-o`" }
+            }
+            out = .Some(args[i + 1].clone())
+            i = i + 2
+        } else if flag.starts_with("-") {
+            return CliCommand.Error { message: unknown_flag(flag) }
+        } else {
+            if entry.is_some() {
+                return CliCommand.Error { message: "unexpected extra argument '${flag}'" }
+            }
+            entry = .Some(flag)
+            i = i + 1
+        }
+    }
+    CliCommand.Build { release, out, entry }
+}
+
+fn parse_run(args: Vec<str>) -> CliCommand {
+    let entry: Option<str> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        let flag = args[i].clone()
+        if flag.starts_with("-") {
+            return CliCommand.Error { message: unknown_flag(flag) }
+        }
+        if entry.is_some() {
+            return CliCommand.Error { message: "unexpected extra argument '${flag}'" }
+        }
+        entry = .Some(flag)
+        i = i + 1
+    }
+    CliCommand.Run { entry }
+}
+
+fn unknown_command(name: str) -> str {
+    let m = "unknown command '"
+    m.push(name)
+    m.push("' (run `pulse --help` for usage)")
+    m
+}
+
+fn unexpected_argument(arg: str) -> str {
+    let m = "unexpected argument '"
+    m.push(arg)
+    m.push("'")
+    m
+}
+
+fn unknown_flag(flag: str) -> str {
+    let m = "unknown flag '"
+    m.push(flag)
+    m.push("'")
+    m
+}
+
+/// Top-level help text.
+pub fn help_text() -> str {
+    "Pulse - a complete port of Flutter in Blood
+
+Usage: pulse <command> [options]
+
+Commands:
+  doctor     Check the Pulse development environment
+  devices    List available local target devices
+  create     Scaffold a new Pulse app project
+  analyze    Run `blood check` and `blood lint`
+  test       Run the test suite (forwards to `blood test`)
+  build      Compile a binary (forwards to `blood build`)
+  run        Build and run an app (forwards to `blood run`)
+  version    Print the Pulse version and Blood toolchain
+  help       Show this help, or help for a command
+
+Options:
+  -h, --help     Show this help and exit
+  -V, --version  Print version information and exit
+
+Run `pulse help <command>` for command-specific help."
+}
+
+/// Command-specific help, falling back to the top-level help.
+pub fn help_text_for(topic: str) -> str {
+    match topic {
+        "doctor" => "Usage: pulse doctor\n\nChecks the Blood toolchain, a C/Clang compiler, and the host OS, then prints a structured checklist (flutter doctor style).\n",
+        "devices" => "Usage: pulse devices\n\nLists the local host target (e.g. macos) and the headless target.\n",
+        "create" => "Usage: pulse create <dir> [--name <pkg>] [--overwrite]\n\nScaffolds a buildable Pulse Blood app: package.blood, lib.blood, and app_tests.blood. Refuses to overwrite existing files unless --overwrite is given.\n",
+        "analyze" => "Usage: pulse analyze\n\nRuns `blood check` then `blood lint`.\n",
+        "test" => "Usage: pulse test [args...]\n\nRuns `blood test`, forwarding all arguments (filters, tags, seeds, ...).\n",
+        "build" => "Usage: pulse build [--release] [-o <out>] [entry]\n\nRuns `blood build`, forwarding mode and output.\n",
+        "run" => "Usage: pulse run [entry]\n\nRuns `blood run`.\n",
+        "version" => "Usage: pulse version\n\nPrints the Pulse version and Blood toolchain info.\n",
+        "help" => "Usage: pulse help [command]\n\nPrints this help or command-specific help.\n",
+        _ => help_text(),
+    }
+}
+
+/// Formats `pulse --version` output from the Pulse version and the Blood
+/// toolchain line (the trimmed output of `blood --version`).
+pub fn format_version(pulse_ver: str, blood_info: str) -> str {
+    let s = "Pulse version: "
+    s.push(pulse_ver)
+    s.push("\n")
+    s.push("Blood toolchain: ")
+    s.push(blood_info)
+    s
+}
+
+/// The friendly host target name for an OS (used by `pulse devices` and
+/// `pulse doctor`).
+pub fn host_target_name(os: std.os.Os) -> str {
+    match os {
+        .MacOs => "macos",
+        .Linux => "linux",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+}
+
+/// Formats the `pulse devices` report for the given host OS, with the device
+/// name column padded to the widest entry so the descriptions line up.
+pub fn devices_text(os: std.os.Os) -> str {
+    let host = host_target_name(os)
+    let width: u64 = host.len()
+    if width < "headless".len() {
+        width = "headless".len()
+    }
+    let s = "Available devices:\n"
+    s.push("  ")
+    s.push(pad_name(host, width))
+    s.push("  (host desktop)\n")
+    s.push("  ")
+    s.push(pad_name("headless", width))
+    s.push("  (headless test driver)\n")
+    s
+}
+
+fn pad_name(name: str, width: u64) -> str {
+    let s = name.clone()
+    let n = name.len()
+    while n < width {
+        s.push(" ")
+        n = n + 1
+    }
+    s
+}
+
+fn write_line(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1)
+    b.push_str(s)
+    b.push_str("\n")
+    std.sys.Stdio.write_out(std.bytes.Bytes.into_vec(move b))?
+}
+
+/// Dispatches a parsed command, returning the process exit code. Effectful:
+/// touches the file system (create), runs child processes, and writes output.
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    match parse_args(args) {
+        .Version => {
+            write_line(format_version(cli_version(), blood_toolchain_info()))?
+            0
+        }
+        .Help { topic } => {
+            let text = match topic {
+                .Some(t) => help_text_for(t),
+                .None => help_text(),
+            }
+            write_line(text)?
+            0
+        }
+        .Doctor => {
+            write_line(run_doctor())?
+            0
+        }
+        .Devices => {
+            write_line(devices_text(std.os.target()))?
+            0
+        }
+        .Create { dir, name, overwrite } => {
+            let proj = try { create_project(dir, name, overwrite)? } catch {
+                CreateError.AlreadyExists { path } => {
+                    std.sys.Stdio.eprintln("pulse: ${already_exists_message(path)}")
+                    std.sys.Stdio.eprintln("Run `pulse --help` for usage.")
+                    return 2
+                }
+                _ => ?,
+            }
+            write_line(create_summary(proj))?
+            0
+        }
+        .Analyze => run_analyze()?,
+        .Test { args: forwarded } => run_test(forwarded)?,
+        .Build { release, out, entry } => run_build(release, out, entry)?,
+        .Run { entry } => run_app(entry)?,
+        .Error { message } => {
+            std.sys.Stdio.eprintln("pulse: ${message}")
+            std.sys.Stdio.eprintln("Run `pulse --help` for usage.")
+            2
+        }
+    }
+}
+
+/// CLI entry point. Provides the host effect bundle and returns the exit code.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { run(std.os.args())? } catch { e => { std.sys.Stdio.eprintln("pulse: ${e}"); 1 } }
+    }
 }

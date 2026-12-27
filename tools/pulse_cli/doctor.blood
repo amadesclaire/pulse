@@ -1,0 +1,84 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Upstream reference: packages/flutter_tools/lib/src/commands/doctor.dart
+// (flutter doctor) and packages/flutter_tools/lib/src/doctor.dart.
+
+namespace pulse_cli
+
+/// The outcome of one `pulse doctor` check.
+@derive(Copy, Eq, Show)
+pub enum DoctorStatus {
+    Ok,
+    Missing,
+}
+
+/// A single structured `pulse doctor` checklist line.
+@derive(Eq, Show)
+pub struct DoctorCheck {
+    pub name: str,
+    pub status: DoctorStatus,
+    pub detail: str,
+}
+
+/// Renders the checklist lines (flutter doctor style).
+pub fn format_doctor(checks: Vec<DoctorCheck>) -> str {
+    let s = "Pulse doctor\n\n"
+    for c in checks {
+        s.push("[")
+        s.push(if c.status is .Ok { "✓" } else { "✗" })
+        s.push("] ")
+        s.push(c.name)
+        if c.detail.len() > 0 {
+            s.push("   ")
+            s.push(c.detail)
+        }
+        s.push("\n")
+    }
+    s.push("\n")
+    s
+}
+
+/// Probes the Blood toolchain (`blood --version`).
+pub fn check_blood() -> DoctorCheck needs { std.sys.Process } {
+    check_tool("blood", "--version")
+}
+
+/// Probes a C/Clang compiler (`clang --version`).
+pub fn check_clang() -> DoctorCheck needs { std.sys.Process } {
+    check_tool("clang", "--version")
+}
+
+fn check_tool(program: str, flag: str) -> DoctorCheck needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, flag)
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e =>
+        return DoctorCheck { name: program.clone(), status: .Missing, detail: "${e}" }
+    }
+    if exit_zero(out.status) {
+        DoctorCheck { name: program.clone(), status: .Ok, detail: first_line(out.stdout) }
+    } else {
+        DoctorCheck { name: program.clone(), status: .Missing, detail: first_line(out.stderr) }
+    }
+}
+
+fn first_line(s: str) -> str {
+    let lines = s.trim().lines()
+    if lines.len() == 0 {
+        ""
+    } else {
+        lines[0].clone()
+    }
+}
+
+/// Runs every `pulse doctor` check and formats the checklist.
+pub fn run_doctor() -> str needs { std.sys.Process } {
+    let checks = Vec.new<DoctorCheck>()
+    checks.push(check_blood())
+    checks.push(check_clang())
+    checks.push(DoctorCheck {
+        name: "host OS",
+        status: .Ok,
+        detail: host_target_name(std.os.target()),
+    })
+    format_doctor(checks)
+}

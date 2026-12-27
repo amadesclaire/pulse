@@ -1,0 +1,146 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Upstream reference: packages/flutter_tools/lib/src/commands/
+//   (analyze.dart, test.dart, build.dart, run.dart) - process invocation.
+
+namespace pulse_cli
+
+/// The `blood check` argument vector.
+pub fn check_argv() -> Vec<str> {
+    ["blood", "check"]
+}
+
+/// The `blood lint` argument vector.
+pub fn lint_argv() -> Vec<str> {
+    ["blood", "lint"]
+}
+
+/// Both `pulse analyze` invocations: `blood check` then `blood lint`.
+pub fn analyze_argv() -> Vec<Vec<str>> {
+    let v = Vec.new<Vec<str>>()
+    v.push(check_argv())
+    v.push(lint_argv())
+    v
+}
+
+/// The `blood test` argument vector, forwarding filter arguments.
+pub fn test_argv(args: Vec<str>) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push("blood")
+    v.push("test")
+    v.append_cloned(args)
+    v
+}
+
+/// The `blood build` argument vector, forwarding mode/output/entry.
+pub fn build_argv(release: bool, out: Option<str>, entry: Option<str>) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push("blood")
+    v.push("build")
+    if release {
+        v.push("--release")
+    }
+    match out {
+        .Some(o) => {
+            v.push("-o")
+            v.push(o.clone())
+        }
+        .None => {}
+    }
+    match entry {
+        .Some(e) => v.push(e.clone()),
+        .None => {}
+    }
+    v
+}
+
+/// The `blood run` argument vector, forwarding the entry.
+pub fn run_argv(entry: Option<str>) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push("blood")
+    v.push("run")
+    match entry {
+        .Some(e) => v.push(e.clone()),
+        .None => {}
+    }
+    v
+}
+
+/// Builds a `std.sys.Command` from an argument vector (`argv[0]` is the program).
+pub fn command_from(argv: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(argv[0].clone())
+    let rest = argv.slice(1, argv.len())
+    for a in rest {
+        std.sys.arg(mut cmd, a)
+    }
+    cmd
+}
+
+/// Whether a child exit status is exit code zero.
+pub fn exit_zero(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code: 0 } => true,
+        _ => false,
+    }
+}
+
+/// The exit code a child status maps to (`1` for signals and unknown states).
+pub fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        _ => 1,
+    }
+}
+
+/// Runs `argv` with stdout/stderr inherited, returning the child's exit code.
+pub fn run_command(argv: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command_from(argv)
+    cmd.stdout = std.sys.Stream.Inherit
+    cmd.stderr = std.sys.Stream.Inherit
+    let out = std.sys.Process.run_status(cmd)?
+    exit_code(out.status)
+}
+
+/// The trimmed `blood --version` line, or a descriptive fallback if the
+/// Blood toolchain cannot be run.
+pub fn blood_toolchain_info() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("blood")
+    std.sys.arg(mut cmd, "--version")
+    let out = try { std.sys.Process.run_status(cmd)? } catch { e =>
+        return "blood not found (${e})"
+    }
+    if exit_zero(out.status) {
+        out.stdout.trim()
+    } else {
+        out.stderr.trim()
+    }
+}
+
+/// Runs `blood check` then `blood lint`, returning the first non-zero exit
+/// code (or 0 when both pass).
+pub fn run_analyze() -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let code: u8 = 0
+    for argv in analyze_argv() {
+        let c = run_command(argv)?
+        if c != 0 {
+            return c
+        }
+        code = c
+    }
+    code
+}
+
+/// Runs `blood test` with the forwarded arguments, returning its exit code.
+pub fn run_test(args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    run_command(test_argv(args))?
+}
+
+/// Runs `blood build` with mode/output/entry, returning its exit code.
+pub fn run_build(release: bool, out: Option<str>, entry: Option<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    run_command(build_argv(release, out, entry))?
+}
+
+/// Runs `blood run` with the entry, returning its exit code.
+pub fn run_app(entry: Option<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    run_command(run_argv(entry))?
+}

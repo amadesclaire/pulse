@@ -1,0 +1,498 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Unit tests for the Pulse developer CLI (T-015).
+
+namespace pulse_cli
+
+// -----------------------------------------------------------------------------
+// Argument parsing
+// -----------------------------------------------------------------------------
+
+test "parse_args: empty falls back to help" {
+    assert parse_args([]) is .Help { topic: .None }
+}
+
+test "parse_args: version variants" {
+    assert parse_args(["--version"]) is .Version
+    assert parse_args(["-V"]) is .Version
+    assert parse_args(["version"]) is .Version
+}
+
+test "parse_args: help variants and topic" {
+    assert parse_args(["--help"]) is .Help { topic: .None }
+    assert parse_args(["-h"]) is .Help { topic: .None }
+    assert parse_args(["help"]) is .Help { topic: .None }
+    assert parse_args(["help", "doctor"]) is .Help { topic: .Some("doctor") }
+}
+
+test "parse_args: single-word commands" {
+    assert parse_args(["doctor"]) is .Doctor
+    assert parse_args(["devices"]) is .Devices
+    assert parse_args(["analyze"]) is .Analyze
+}
+
+test "parse_args: create with default and explicit name" {
+    assert parse_args(["create", "my_app"]) is .Create { dir: "my_app", name: .None, overwrite: false }
+    assert parse_args(["create", "my_app", "--name", "pkg"]) is .Create { dir: "my_app", name: .Some("pkg"), overwrite: false }
+    assert parse_args(["create", "./a/b", "--name", "other"]) is .Create { dir: "./a/b", name: .Some("other"), overwrite: false }
+}
+
+test "parse_args: create --overwrite flag" {
+    assert parse_args(["create", "my_app", "--overwrite"]) is .Create { dir: "my_app", name: .None, overwrite: true }
+    assert parse_args(["create", "my_app", "--name", "pkg", "--overwrite"]) is .Create { dir: "my_app", name: .Some("pkg"), overwrite: true }
+}
+
+test "parse_args: test forwards all args" {
+    let c = parse_args(["test", "-k", "filter", "--show-output"])
+    match c {
+        .Test { args } => assert args == ["-k", "filter", "--show-output"],
+        _ => assert false
+    }
+}
+
+test "parse_args: build forwards mode, output, entry" {
+    assert parse_args(["build"]) is .Build { release: false, out: .None, entry: .None }
+    assert parse_args(["build", "--release"]) is .Build { release: true, out: .None, entry: .None }
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
+    assert parse_args(["build", "app.main"]) is .Build { release: false, out: .None, entry: .Some("app.main") }
+    assert parse_args(["build", "--release", "-o", "out.bin", "app.main"]) is .Build { release: true, out: .Some("out.bin"), entry: .Some("app.main") }
+}
+
+test "parse_args: run forwards entry" {
+    assert parse_args(["run"]) is .Run { entry: .None }
+    assert parse_args(["run", "app.main"]) is .Run { entry: .Some("app.main") }
+}
+
+test "parse_args: unknown command is an error" {
+    let c = parse_args(["bogus"])
+    match c {
+        .Error { message } => assert message.contains("bogus"),
+        _ => assert false
+    }
+}
+
+test "parse_args: unknown flag is an error" {
+    let c = parse_args(["--bogus"])
+    match c {
+        .Error { message } => assert message.contains("--bogus"),
+        _ => assert false
+    }
+    let d = parse_args(["build", "--frobnicate"])
+    match d {
+        .Error { message } => assert message.contains("--frobnicate"),
+        _ => assert false
+    }
+}
+
+test "parse_args: unknown short flags are rejected" {
+    // Reviewer P2: `create -x --name valid` must not scaffold a `-x` directory.
+    assert parse_args(["create", "-x", "--name", "valid"]) is .Error { .. }
+    assert parse_args(["create", "-x"]) is .Error { .. }
+    assert parse_args(["create", "ok", "-x"]) is .Error { .. }
+    // build/run must not forward an unsupported short flag as the entry.
+    assert parse_args(["build", "-h"]) is .Error { .. }
+    assert parse_args(["run", "-h"]) is .Error { .. }
+    assert parse_args(["build", "-x"]) is .Error { .. }
+    assert parse_args(["run", "-x"]) is .Error { .. }
+    // The offending flag is named in the error.
+    let c = parse_args(["build", "-h"])
+    match c {
+        .Error { message } => assert message.contains("-h"),
+        _ => assert false
+    }
+    // Supported short flags still parse: -o takes a value for build.
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
+}
+
+test "parse_args: missing create directory is an error" {
+    assert parse_args(["create"]) is .Error { .. }
+    // A leading flag in the directory position is a missing directory, not a
+    // directory literally named `--name`.
+    assert parse_args(["create", "--name", "foo"]) is .Error { .. }
+    assert parse_args(["create", "--name"]) is .Error { .. }
+}
+
+test "parse_args: invalid package names are errors" {
+    // Directory-derived name (hyphenated is the most common case).
+    assert parse_args(["create", "my-app"]) is .Error { .. }
+    assert parse_args(["create", "123abc"]) is .Error { .. }
+    assert parse_args(["create", "my app"]) is .Error { .. }
+    assert parse_args(["create", "foo..bar"]) is .Error { .. }
+    // Explicit --name is validated too.
+    assert parse_args(["create", "ok", "--name", "my-app"]) is .Error { .. }
+    assert parse_args(["create", "ok", "--name", "123abc"]) is .Error { .. }
+    // Valid names (including dotted and underscore-prefixed) pass through.
+    assert parse_args(["create", "my_app"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "my.app"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "_foo"]) is .Create { .. }
+    // The stdlib-reserved name `std` is rejected, both directory-derived and --name.
+    assert parse_args(["create", "std"]) is .Error { .. }
+    assert parse_args(["create", "ok", "--name", "std"]) is .Error { .. }
+    // But a dotted `std.foo` is a distinct package name and builds (reviewer P1).
+    assert parse_args(["create", "std.foo"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "std.foo"]) is .Create { .. }
+}
+
+test "parse_args: Blood reserved words are rejected as package names" {
+    // Directory-derived keyword names (the reviewer repro: create fn/test/_).
+    assert parse_args(["create", "fn"]) is .Error { .. }
+    assert parse_args(["create", "test"]) is .Error { .. }
+    assert parse_args(["create", "_"]) is .Error { .. }
+    assert parse_args(["create", "struct"]) is .Error { .. }
+    assert parse_args(["create", "namespace"]) is .Error { .. }
+    // Explicit --name keyword.
+    assert parse_args(["create", "ok", "--name", "fn"]) is .Error { .. }
+    assert parse_args(["create", "ok", "--name", "true"]) is .Error { .. }
+    // Keyword inside a dotted name.
+    assert parse_args(["create", "ok", "--name", "com.fn"]) is .Error { .. }
+    // Contextual words (accepted as identifiers) still work.
+    assert parse_args(["create", "view"]) is .Create { .. }
+    assert parse_args(["create", "type"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "as"]) is .Create { .. }
+    // Case variants of keywords are ordinary identifiers.
+    assert parse_args(["create", "Fn"]) is .Create { .. }
+    assert parse_args(["create", "Test"]) is .Create { .. }
+}
+
+test "parse_args: invalid name error message names the offending value" {
+    let c = parse_args(["create", "my-app"])
+    match c {
+        .Error { message } => {
+            assert message.contains("my-app")
+            assert message.contains("'.' segment")
+        }
+        _ => assert false
+    }
+}
+
+test "parse_args: missing flag values are errors" {
+    assert parse_args(["create", "x", "--name"]) is .Error { .. }
+    assert parse_args(["build", "-o"]) is .Error { .. }
+}
+
+test "parse_args: extra build/run positionals are errors" {
+    assert parse_args(["build", "a", "b"]) is .Error { .. }
+    assert parse_args(["run", "a", "b"]) is .Error { .. }
+}
+
+test "parse_args: fixed-arity commands reject trailing arguments" {
+    // Reviewer repro: `pulse devices --bogus` must not silently list devices.
+    assert parse_args(["devices", "--bogus"]) is .Error { .. }
+    assert parse_args(["doctor", "extra"]) is .Error { .. }
+    assert parse_args(["analyze", "--bogus"]) is .Error { .. }
+    assert parse_args(["version", "x"]) is .Error { .. }
+    assert parse_args(["--version", "x"]) is .Error { .. }
+    assert parse_args(["-V", "x"]) is .Error { .. }
+    assert parse_args(["--help", "x"]) is .Error { .. }
+    assert parse_args(["-h", "x"]) is .Error { .. }
+    // `help` takes at most one topic.
+    assert parse_args(["help", "a", "b"]) is .Error { .. }
+    // Exactly the command word still parses.
+    assert parse_args(["devices"]) is .Devices
+    assert parse_args(["doctor"]) is .Doctor
+    assert parse_args(["analyze"]) is .Analyze
+    assert parse_args(["version"]) is .Version
+    assert parse_args(["--version"]) is .Version
+    assert parse_args(["--help"]) is .Help { topic: .None }
+    assert parse_args(["help", "doctor"]) is .Help { topic: .Some("doctor") }
+}
+
+test "parse_args: fixed-arity error message names the offending argument" {
+    let c = parse_args(["devices", "--bogus"])
+    match c {
+        .Error { message } => {
+            assert message.contains("--bogus")
+            assert message.contains("unexpected argument")
+        }
+        _ => assert false
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Help / version / devices formatting
+// -----------------------------------------------------------------------------
+
+test "help_text lists every command" {
+    let h = help_text()
+    assert h.contains("Usage: pulse")
+    assert h.contains("doctor")
+    assert h.contains("devices")
+    assert h.contains("create")
+    assert h.contains("analyze")
+    assert h.contains("test")
+    assert h.contains("build")
+    assert h.contains("run")
+    assert h.contains("version")
+    assert h.contains("help")
+}
+
+test "help_text_for gives command help and falls back" {
+    assert help_text_for("create").contains("pulse create <dir>")
+    assert help_text_for("doctor").contains("flutter doctor style")
+    assert help_text_for("nope").contains("Usage: pulse")
+}
+
+test "format_version combines pulse and blood info" {
+    let v = format_version("0.1.0-bootstrap", "blood 0.0.24 (store vintage #e480e909)")
+    assert v.contains("Pulse version: 0.1.0-bootstrap")
+    assert v.contains("Blood toolchain: blood 0.0.24 (store vintage #e480e909)")
+}
+
+test "host_target_name maps every OS" {
+    assert host_target_name(.MacOs) == "macos"
+    assert host_target_name(.Linux) == "linux"
+    assert host_target_name(.Windows) == "windows"
+    assert host_target_name(.Wasm) == "wasm"
+}
+
+test "devices_text lists host target and headless with aligned columns" {
+    let d = devices_text(.MacOs)
+    assert d.contains("macos")
+    assert d.contains("headless")
+    assert devices_text(.Linux).contains("linux")
+    // The `(` descriptions must line up regardless of name width.
+    assert devices_text(.MacOs) == "Available devices:\n  macos     (host desktop)\n  headless  (headless test driver)\n"
+    assert devices_text(.Windows) == "Available devices:\n  windows   (host desktop)\n  headless  (headless test driver)\n"
+    assert devices_text(.Wasm) == "Available devices:\n  wasm      (host desktop)\n  headless  (headless test driver)\n"
+}
+
+// -----------------------------------------------------------------------------
+// Doctor formatting
+// -----------------------------------------------------------------------------
+
+test "format_doctor renders ok and missing checks" {
+    let checks = Vec.new<DoctorCheck>()
+    checks.push(DoctorCheck { name: "blood", status: .Ok, detail: "blood 0.0.24" })
+    checks.push(DoctorCheck { name: "clang", status: .Missing, detail: "not found" })
+    let out = format_doctor(checks)
+    assert out.contains("[✓] blood")
+    assert out.contains("[✗] clang")
+    assert out.contains("blood 0.0.24")
+    assert out.contains("not found")
+}
+
+// -----------------------------------------------------------------------------
+// Command construction (pure)
+// -----------------------------------------------------------------------------
+
+test "analyze_argv is check then lint" {
+    assert analyze_argv() == [["blood", "check"], ["blood", "lint"]]
+}
+
+test "test_argv forwards filter args" {
+    assert test_argv([]) == ["blood", "test"]
+    assert test_argv(["-k", "foo", "--show-output"]) == ["blood", "test", "-k", "foo", "--show-output"]
+}
+
+test "build_argv forwards mode, output, entry" {
+    assert build_argv(false, .None, .None) == ["blood", "build"]
+    assert build_argv(true, .None, .None) == ["blood", "build", "--release"]
+    assert build_argv(false, .Some("out.bin"), .None) == ["blood", "build", "-o", "out.bin"]
+    assert build_argv(true, .Some("out.bin"), .Some("app.main")) == ["blood", "build", "--release", "-o", "out.bin", "app.main"]
+}
+
+test "run_argv forwards entry" {
+    assert run_argv(.None) == ["blood", "run"]
+    assert run_argv(.Some("app.main")) == ["blood", "run", "app.main"]
+}
+
+test "command_from sets program and args" {
+    let cmd = command_from(["blood", "check"])
+    assert cmd.program == "blood"
+    assert cmd.args.len() == 1
+    assert cmd.args[0] == "check"
+}
+
+test "exit_zero and exit_code map statuses" {
+    assert exit_zero(.Code { code: 0 })
+    assert !exit_zero(.Code { code: 2 })
+    assert !exit_zero(.Signal { number: 9 })
+    assert exit_code(.Code { code: 3 }) == 3
+    assert exit_code(.Signal { number: 9 }) == 1
+    assert exit_code(.Unknown) == 1
+}
+
+// -----------------------------------------------------------------------------
+// create: pure file generation
+// -----------------------------------------------------------------------------
+
+test "valid_package_name accepts valid names" {
+    assert valid_package_name("my_app")
+    assert valid_package_name("app")
+    assert valid_package_name("my.app")
+    assert valid_package_name("_foo")
+    assert valid_package_name("MyApp")
+    assert valid_package_name("a1_b2")
+}
+
+test "valid_package_name rejects invalid names" {
+    assert !valid_package_name("")
+    assert !valid_package_name("my-app")
+    assert !valid_package_name("123abc")
+    assert !valid_package_name("1abc")
+    assert !valid_package_name("my app")
+    assert !valid_package_name("foo..bar")
+    assert !valid_package_name(".foo")
+    assert !valid_package_name("foo.")
+}
+
+test "valid_package_name rejects Blood reserved words" {
+    // Reviewer repro: create fn/test/_ must not scaffold an unbuildable project.
+    assert !valid_package_name("fn")
+    assert !valid_package_name("test")
+    assert !valid_package_name("_")
+    assert !valid_package_name("struct")
+    assert !valid_package_name("namespace")
+    assert !valid_package_name("true")
+    assert !valid_package_name("false")
+    assert !valid_package_name("com.fn")
+    // Contextual words are valid identifiers (accepted by blood check).
+    assert valid_package_name("view")
+    assert valid_package_name("type")
+    assert valid_package_name("as")
+    assert valid_package_name("in")
+    // Case variants of keywords are ordinary identifiers.
+    assert valid_package_name("Fn")
+    assert valid_package_name("Test")
+}
+
+test "is_blood_keyword covers every hard keyword and the wildcard" {
+    assert is_blood_keyword("fn")
+    assert is_blood_keyword("test")
+    assert is_blood_keyword("_")
+    assert is_blood_keyword("namespace")
+    assert is_blood_keyword("struct")
+    assert is_blood_keyword("mut")
+    assert is_blood_keyword("Self")
+    assert is_blood_keyword("true")
+    assert is_blood_keyword("false")
+    // Contextual words and ordinary identifiers are not hard keywords.
+    assert !is_blood_keyword("view")
+    assert !is_blood_keyword("as")
+    assert !is_blood_keyword("in")
+    assert !is_blood_keyword("type")
+    assert !is_blood_keyword("app")
+    assert !is_blood_keyword("my_app")
+}
+
+test "is_reserved_package_name and valid_package_name reject std" {
+    assert is_reserved_package_name("std")
+    assert !is_reserved_package_name("std.foo")
+    assert !is_reserved_package_name("stdx")
+    assert !is_reserved_package_name("app")
+    assert !valid_package_name("std")
+    // `std.foo` and `stdx` are distinct names that build cleanly (reviewer P1).
+    assert valid_package_name("std.foo")
+    assert valid_package_name("stdx")
+    assert invalid_name_message("std").contains("'std' is reserved")
+}
+
+test "invalid_name_message and already_exists_message" {
+    assert invalid_name_message("my-app").contains("my-app")
+    assert already_exists_message("x/lib.blood").contains("x/lib.blood")
+    assert already_exists_message("x/lib.blood").contains("--overwrite")
+}
+
+test "default_name takes the last path component" {
+    assert default_name("my_app") == "my_app"
+    assert default_name("./a/b") == "b"
+    assert default_name("a/b/") == "b"
+    assert default_name("") == "pulse_app"
+    assert default_name("/") == "pulse_app"
+}
+
+test "package_file/lib_file/test_file contents" {
+    let pkg = package_file("my_app")
+    assert pkg.contains("name: \"my_app\"")
+    assert pkg.contains("version: \"0.1.0\"")
+    assert pkg.contains("entry: \"my_app.main\"")
+    let lib = lib_file("my_app")
+    assert lib.contains("namespace my_app")
+    assert lib.contains("pub fn main() -> u8")
+    let t = test_file("my_app")
+    assert t.contains("test \"starter smoke test\"")
+    assert t.contains("assert add(1, 1) == 2")
+}
+
+// -----------------------------------------------------------------------------
+// create: effectful (MemFs and real TempDir)
+// -----------------------------------------------------------------------------
+
+test "create_project writes a scaffold in MemFs" {
+    provide { std.sys.MemFs } {
+        let proj = create_project("app/hello", .None, false)?
+        assert proj.name == "hello"
+        assert proj.files.len() == 3
+        assert std.sys.Fs.exists("app/hello/package.blood")?
+        assert std.sys.Fs.exists("app/hello/lib.blood")?
+        assert std.sys.Fs.exists("app/hello/app_tests.blood")?
+        let pkg = std.sys.Fs.read_text("app/hello/package.blood")?
+        assert pkg.contains("name: \"hello\"")
+        assert pkg.contains("entry: \"hello.main\"")
+        let lib = std.sys.Fs.read_text("app/hello/lib.blood")?
+        assert lib.contains("namespace hello")
+        let t = std.sys.Fs.read_text("app/hello/app_tests.blood")?
+        assert t.contains("starter smoke test")
+    }
+}
+
+test "create_project honors --name in MemFs" {
+    provide { std.sys.MemFs } {
+        let proj = create_project("x", .Some("custom_pkg"), false)?
+        assert proj.name == "custom_pkg"
+        let pkg = std.sys.Fs.read_text("x/package.blood")?
+        assert pkg.contains("name: \"custom_pkg\"")
+        assert pkg.contains("entry: \"custom_pkg.main\"")
+    }
+}
+
+test "create_project refuses to overwrite existing files in MemFs" {
+    provide { std.sys.MemFs } {
+        // A pre-existing generated file with user edits (the reviewer repro:
+        // `create good_app`, edit lib.blood, `create good_app` again).
+        std.sys.Fs.make_dir_all("app")?
+        std.sys.write_text("app/lib.blood", "custom user code\n")?
+        let refused = try {
+            create_project("app", .None, false)?
+            false
+        } catch {
+            CreateError.AlreadyExists { path } => path.contains("app/lib.blood"),
+            _ => ?,
+        }
+        assert refused
+        // The user's file is untouched.
+        let lib = std.sys.Fs.read_text("app/lib.blood")?
+        assert lib.contains("custom user code")
+        // And the other generated files were not written either.
+        assert !std.sys.Fs.exists("app/package.blood")?
+    }
+}
+
+test "create_project overwrites when --overwrite is set in MemFs" {
+    provide { std.sys.MemFs } {
+        let first = create_project("app", .None, false)?
+        assert first.name == "app"
+        std.sys.write_text("app/lib.blood", "custom user code\n")?
+        let again = create_project("app", .None, true)?
+        assert again.name == "app"
+        let lib = std.sys.Fs.read_text("app/lib.blood")?
+        assert lib.contains("namespace app")
+    }
+}
+
+test "create_project writes a scaffold in a real temp directory" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pulse_cli_create")?
+        let dir = std.path.join(std.r#test.TempDir.path(tmp), "my_app")
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let proj = create_project(dir, .None, false)?
+        assert proj.name == "my_app"
+        let pkg = std.sys.Fs.read_text(std.path.join(dir, "package.blood"))?
+        assert pkg.contains("name: \"my_app\"")
+        assert pkg.contains("entry: \"my_app.main\"")
+        let lib = std.sys.Fs.read_text(std.path.join(dir, "lib.blood"))?
+        assert lib.contains("namespace my_app")
+        let t = std.sys.Fs.read_text(std.path.join(dir, "app_tests.blood"))?
+        assert t.contains("starter smoke test")
+    }
+}
