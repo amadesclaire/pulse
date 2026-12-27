@@ -1,0 +1,84 @@
+namespace pulse_cupertino
+
+// CupertinoSwitch: a 51x31 pill toggle with a green active track.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/switch.dart
+//     `_kTrackWidth = 51.0`, `_kTrackHeight = 31.0` (L30-31)
+//     `Semantics(toggled: value)` (L751) over a GestureDetector
+//     active track = systemGreen, thumb = white (L680-706).
+//
+// Deviations:
+//   * The active track is always `CupertinoColors.systemGreen` (the T-021 contract's
+//     "green active track"); Flutter's default uses `theme.primaryColor` (blue) via
+//     `applyThemeToAll`. The inactive track uses `secondarySystemFill` (light/dark).
+//   * `Semantics.toggled` is not yet exposed by `pulse_widgets` `Semantics` (its kind
+//     only carries is_button/is_enabled/is_header), so the toggle state is bridged via
+//     the semantics `value` ("on"/"off"). Surfacing `is_toggled` needs a follow-up
+//     pulse_widgets change (see docs/evidence/T-021.md).
+
+/// Track width (`_kTrackWidth`).
+pub const K_SWITCH_TRACK_WIDTH: f64 = 51.0
+/// Track height (`_kTrackHeight`).
+pub const K_SWITCH_TRACK_HEIGHT: f64 = 31.0
+/// Thumb diameter.
+pub const K_SWITCH_THUMB_SIZE: f64 = 27.0
+
+/// `CupertinoSwitch` at `value` (on/off) with a semantics `label`.
+pub fn cupertino_switch(value: bool, label: str, action_id: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    // secondarySystemFill light/dark (colors.dart L452-465) for the inactive track.
+    let inactive_track = if theme.brightness_dark {
+        pulse_display_list.Color { value: 0x51787880 }
+    } else {
+        pulse_display_list.Color { value: 0x28787880 }
+    }
+    let track_color = if value { SYSTEM_GREEN } else { inactive_track }
+    let thumb_alignment = if value {
+        pulse_geometry.ALIGNMENT_CENTER_RIGHT
+    } else {
+        pulse_geometry.ALIGNMENT_CENTER_LEFT
+    }
+
+    // White thumb (a childless rounded DecoratedBox inside a 27x27 SizedBox).
+    let thumb_fill = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.DecoratedBox {
+        decoration: pulse_rendering.BoxDecoration {
+            color: .Some(pulse_display_list.COLOR_WHITE),
+            border_radius: .Some(pulse_geometry.Radius.circular(K_SWITCH_THUMB_SIZE / 2.0)),
+        },
+        child: .None,
+    })
+    let thumb = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.SizedBox {
+        width: .Some(K_SWITCH_THUMB_SIZE),
+        height: .Some(K_SWITCH_THUMB_SIZE),
+        child: .Some(thumb_fill),
+    })
+    let thumb_aligned = pulse_widgets.align(thumb_alignment, thumb)
+
+    let track = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.DecoratedBox {
+        decoration: pulse_rendering.BoxDecoration {
+            color: .Some(track_color),
+            border_radius: .Some(pulse_geometry.Radius.circular(K_SWITCH_TRACK_HEIGHT / 2.0)),
+        },
+        child: .Some(thumb_aligned),
+    })
+    let track_sized = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.SizedBox {
+        width: .Some(K_SWITCH_TRACK_WIDTH),
+        height: .Some(K_SWITCH_TRACK_HEIGHT),
+        child: .Some(track),
+    })
+
+    let semantics = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: label.clone(),
+        value: if value { "on" } else { "off" },
+        hint: "",
+        is_button: false,
+        is_enabled: true,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: false,
+        container: true,
+        child: .Some(track_sized),
+    })
+
+    pulse_widgets.gesture_detector_with_behavior(action_id, pulse_rendering.HitTestBehavior.Opaque, semantics)
+}

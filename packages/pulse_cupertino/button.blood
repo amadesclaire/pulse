@@ -1,0 +1,91 @@
+namespace pulse_cupertino
+
+// CupertinoButton: a 44px-minimum tappable button with an optional filled
+// (rounded pill) background.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/button.dart  CupertinoButton:
+//     Semantics(button: true) (L587) over a ConstrainedBox with
+//     `minWidth/minHeight = kMinInteractiveDimensionCupertino` (44.0, L581-584),
+//     a filled background (primaryColor) when `filled`, and a GestureDetector that
+//     is inert when disabled (`onPressed == null`).
+//
+// Deviation: the corner radius is 8.0 logical px (the T-021 contract's "rounded 8px
+// pill/filled style") rather than Flutter's size-style superellipse radii; a disabled
+// button drops its GestureDetector (Pulse's GestureDetector has no enabled flag) so
+// it registers no tap recognizer, which is the observable "ignores taps" behavior.
+
+/// Minimum tap-target dimension (kMinInteractiveDimensionCupertino).
+pub const K_BUTTON_MIN_SIZE: f64 = 44.0
+/// Corner radius of a filled button's pill.
+pub const K_BUTTON_BORDER_RADIUS: f64 = 8.0
+/// Uniform content padding.
+pub const K_BUTTON_PADDING: f64 = 16.0
+
+/// `CupertinoButton` with a text `label` (and an `action_id` tap target).
+pub fn cupertino_button(label: str, action_id: u64, filled: bool, enabled: bool, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    // Foreground (text) color: white on a filled button, primaryColor otherwise,
+    // grey when disabled.
+    let fg = if filled {
+        pulse_display_list.COLOR_WHITE
+    } else if enabled {
+        theme.primary_color
+    } else {
+        SYSTEM_GREY
+    }
+    // Background color: filled buttons paint the primary color (grey when disabled).
+    let bg: Option<pulse_display_list.Color> = if filled {
+        if enabled {
+            .Some(theme.primary_color)
+        } else {
+            .Some(SYSTEM_GREY)
+        }
+    } else {
+        .None
+    }
+
+    let style = pulse_display_list.TextStyle {
+        color: fg,
+        font_size: 17.0,
+        font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0,
+        letter_spacing: 0.0,
+    }
+    let label_text = pulse_widgets.text_styled(label, style, pulse_display_list.TextAlign.Center)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(K_BUTTON_PADDING), label_text)
+
+    let decorated = match bg {
+        .Some(color) => pulse_widgets.decorated_box(
+            pulse_rendering.BoxDecoration {
+                color: .Some(color),
+                border_radius: .Some(pulse_geometry.Radius.circular(K_BUTTON_BORDER_RADIUS)),
+            },
+            padded,
+        ),
+        .None => padded,
+    }
+
+    let constrained = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(K_BUTTON_MIN_SIZE, std.f64.INFINITY, K_BUTTON_MIN_SIZE, std.f64.INFINITY),
+        decorated,
+    )
+
+    let semantics = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: label.clone(),
+        value: "",
+        hint: "",
+        is_button: true,
+        is_enabled: enabled,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: false,
+        container: true,
+        child: .Some(constrained),
+    })
+
+    if enabled {
+        pulse_widgets.gesture_detector_with_behavior(action_id, pulse_rendering.HitTestBehavior.Opaque, semantics)
+    } else {
+        semantics
+    }
+}

@@ -1,0 +1,44 @@
+namespace pulse_cupertino
+
+// CupertinoNavigationBar: a 44px static iOS navigation bar with a centered title.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/nav_bar.dart
+//     `_kNavBarPersistentHeight = kMinInteractiveDimensionCupertino` = 44.0 (L46, constants.dart L29)
+//     `_PersistentNavigationBar.build` (L1815): SizedBox(height: 44) wrapping the
+//       middle title wrapped in `Semantics(header: true)` (L1822).
+//
+// Deviation: the 0.5px bottom hairline (`_kDefaultNavBarBorder`, nav_bar.dart L108)
+// is omitted because `pulse_rendering.BoxDecoration` only models a uniform border,
+// not a single bottom side.
+
+/// The standard iOS navigation bar height in logical pixels.
+pub const K_NAV_BAR_HEIGHT: f64 = 44.0
+
+/// `CupertinoNavigationBar` with a centered `title` (Semantics header).
+pub fn cupertino_navigation_bar(title: str, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let style = pulse_display_list.TextStyle {
+        color: theme.text_color,
+        font_size: 17.0,
+        font_weight: pulse_display_list.FONT_WEIGHT_W600,
+        height: 1.0,
+        letter_spacing: 0.0,
+    }
+    let title_text = pulse_widgets.text_styled(title, style, pulse_display_list.TextAlign.Center)
+    let centered = pulse_widgets.center(title_text)
+    let header = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: "",
+        value: "",
+        hint: "",
+        is_button: false,
+        is_enabled: false,
+        is_header: true,
+        merge_descendants: false,
+        explicit_child_nodes: false,
+        container: false,
+        child: .Some(centered),
+    })
+    let background = pulse_rendering.BoxDecoration { color: .Some(theme.bar_background_color) }
+    let decorated = pulse_widgets.decorated_box(background, header)
+    pulse_widgets.sized_box(.None, .Some(K_NAV_BAR_HEIGHT), decorated)
+}
