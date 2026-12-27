@@ -1,0 +1,554 @@
+namespace pulse_engine
+
+// PulseEngine: the unified runtime shell that an embedder drives.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   engine/src/flutter/shell/common/engine.h
+//     Engine::SetViewportMetrics, Engine::DispatchPlatformMessage,
+//     Engine::DispatchPointerDataPacket, Engine::ScheduleFrame, Engine::Render
+//   packages/flutter/lib/src/rendering/binding.dart
+//     RendererBinding.handleMetricsChanged (L404) -> scheduleForcedFrame
+//     RendererBinding.performReassemble (L705) -> renderView.reassemble + scheduleWarmUpFrame
+//   packages/flutter/lib/src/widgets/binding.dart
+//     WidgetsBinding.handleLocaleChanged (L1013), performReassemble (L1701),
+//     handlePopRoute / handlePushRoute
+//   packages/flutter/lib/src/widgets/framework.dart
+//     BuildOwner.reassemble (L3466), Element.reassemble (L3767), StatefulElement.reassemble (L5955)
+//   packages/flutter/lib/src/widgets/shortcuts.dart / app.dart  default Tab / Shift+Tab
+//     shortcuts -> NextFocusIntent / PreviousFocusIntent; actions.dart
+//     NextFocusAction.toKeyEventResult
+//
+// Frame path: the WidgetsBinding pipeline (build -> layout -> paint -> semantics)
+// produces a DisplayList; the engine wraps it in a pulse_compositor.Scene (root ->
+// picture layer, Engine::Render's LayerTree) and optionally rasterizes that Scene
+// with pulse_rasterizer.SoftwareRasterizer.
+//
+// TEMPORARY BRIDGE (RenderView configuration): pulse_widgets.WidgetsBinding only
+// reads `viewport_size` when it creates the RenderView and has no
+// `handleMetricsChanged` entry point (its PipelineOwner is private). To relayout on
+// resize without a dependency on private state, the engine mounts the RenderView at a
+// fixed virtual extent (MAX_VIEWPORT_EXTENT) and places the app under
+// Align(topLeft) -> SizedBox(viewport), so the app receives exactly the tight
+// viewport constraints Flutter's RenderView would give it. The root semantics node
+// rect is rewritten to the real viewport. Replacement: add
+// `WidgetsBinding.handle_metrics_changed(size, dpr)` (patch in docs/evidence/T-027.md)
+// and delete `wrap_root` / `fix_root_semantics`. Tested by the resize tests in
+// engine_tests.blood.
+
+/// One frame produced by `pump_frame`.
+pub struct EngineFrame {
+    pub frame_number: u64
+    pub display_list: pulse_display_list.DisplayList
+    pub scene: pulse_compositor.Scene
+    pub semantics_update: pulse_semantics.SemanticsUpdate
+    pub surface: Option<pulse_rasterizer.Surface>
+    pub did_paint: bool
+}
+
+/// `KeyEventResult`.
+@derive(Copy, Eq, Show)
+pub enum KeyEventResult {
+    Handled,
+    Ignored,
+    SkipRemainingHandlers,
+}
+
+/// Registration of a StatefulWidget "class" (builder) for `StatefulHost { tag }`.
+@derive(Copy)
+pub struct StatefulRegistration {
+    pub tag: u64
+    pub spec: pulse_widgets.StatefulWidgetSpec
+}
+
+/// Registration of a GestureDetector `onTap` handler.
+@derive(Copy)
+pub struct TapRegistration {
+    pub action_id: u64
+    pub handler: pulse_widgets.TapHandler
+}
+
+/// New code delivered by a hot reload. Blood has no runtime code swapping inside
+/// one process image, so "new code" is the set of replaced function pointers.
+pub struct HotReloadPatch {
+    pub root: Option<fn(move AppContext) -> pulse_widgets.WidgetNode> = .None
+    pub stateful_widgets: Vec<StatefulRegistration>
+    pub tap_handlers: Vec<TapRegistration>
+}
+
+pub fn HotReloadPatch.new() -> HotReloadPatch {
+    HotReloadPatch {
+        stateful_widgets: Vec.new<StatefulRegistration>(),
+        tap_handlers: Vec.new<TapRegistration>(),
+    }
+}
+
+priv enum RootSource {
+    Unattached,
+    Static(pulse_widgets.WidgetNode),
+    Builder(fn(move AppContext) -> pulse_widgets.WidgetNode),
+}
+
+pub struct PulseEngine {
+    pub dispatcher: PlatformDispatcher
+    pub focus: pulse_text_input.FocusManager
+    pub navigator: pulse_navigation.NavigatorState
+    pub keyboard: pulse_services.HardwareKeyboard
+    priv binding: pulse_widgets.WidgetsBinding
+    priv root: RootSource
+    priv rasterize: bool = false
+    priv background: pulse_display_list.Color = pulse_display_list.COLOR_WHITE
+    /// `scheduleForcedFrame` / `scheduleWarmUpFrame`: draw the next frame even
+    /// when the lifecycle state disables frames.
+    priv forced_frame: bool = false
+    priv root_semantics: Option<pulse_semantics.SemanticsData> = .None
+    priv root_rect_stale: bool = false
+    priv reassembles: u64 = 0
+    priv last_display_list: pulse_display_list.DisplayList
+    priv last_semantics: pulse_semantics.SemanticsUpdate
+    priv errors: Vec<pulse_foundation.FoundationError>
+}
+
+priv fn virtual_view_size() -> pulse_geometry.Size {
+    pulse_geometry.Size.new(MAX_VIEWPORT_EXTENT, MAX_VIEWPORT_EXTENT)
+}
+
+priv fn virtual_view_rect() -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(0.0, 0.0, MAX_VIEWPORT_EXTENT, MAX_VIEWPORT_EXTENT)
+}
+
+priv fn empty_semantics() -> pulse_semantics.SemanticsUpdate {
+    pulse_semantics.SemanticsUpdate {
+        nodes: Vec.new<pulse_semantics.SemanticsData>(),
+        notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
+    }
+}
+
+/// Engine for one view. `config` must hold valid metrics (see `metrics_valid`);
+/// invalid metrics are clamped to an empty viewport and reported via `take_errors`.
+pub fn PulseEngine.new(move config: ViewConfiguration) -> PulseEngine {
+    let errors = Vec.new<pulse_foundation.FoundationError>()
+    let cfg = config
+    if !metrics_valid(cfg.viewport_size, cfg.device_pixel_ratio) {
+        errors.push(pulse_foundation.FoundationError.InvalidArgument)
+        cfg.viewport_size = pulse_geometry.Size.new(0.0, 0.0)
+        cfg.device_pixel_ratio = 1.0
+    }
+    let binding = pulse_widgets.WidgetsBinding.new()
+    binding.viewport_size = virtual_view_size()
+    binding.device_pixel_ratio = cfg.device_pixel_ratio
+    PulseEngine {
+        dispatcher: PlatformDispatcher.new(move cfg),
+        focus: pulse_text_input.FocusManager.new(),
+        navigator: pulse_navigation.NavigatorState.new("/"),
+        keyboard: pulse_services.HardwareKeyboard.new(),
+        binding,
+        root: .Unattached,
+        last_display_list: pulse_display_list.Canvas.new().build(),
+        last_semantics: empty_semantics(),
+        errors,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------
+
+pub fn PulseEngine.has_scheduled_frame(e: PulseEngine) -> bool {
+    e.binding.has_scheduled_frame()
+}
+
+pub fn PulseEngine.frame_number(e: PulseEngine) -> u64 {
+    e.binding.frame_number()
+}
+
+pub fn PulseEngine.frames_enabled(e: PulseEngine) -> bool {
+    e.dispatcher.frames_enabled()
+}
+
+pub fn PulseEngine.is_attached(e: PulseEngine) -> bool {
+    match e.root {
+        .Unattached => false,
+        _ => true,
+    }
+}
+
+/// State value of the mounted StatefulHost owning `state_id`.
+pub fn PulseEngine.state(e: PulseEngine, state_id: u64) -> Option<i64> {
+    e.binding.state(state_id)
+}
+
+pub fn PulseEngine.reassemble_count(e: PulseEngine) -> u64 {
+    e.reassembles
+}
+
+/// Drain errors raised by notifications that have no error channel of their own
+/// (locale, brightness, focus or navigation driven rebuilds) and by gesture
+/// callbacks (`FlutterError.reportError` analogue).
+pub fn PulseEngine.take_errors(mut e: PulseEngine) -> Vec<pulse_foundation.FoundationError> {
+    let out = std.mem.take(mut e.errors)
+    for err in e.binding.take_callback_errors() {
+        out.push(err)
+    }
+    out
+}
+
+/// The `MediaQuery` / `Localizations` / route view a root builder receives.
+pub fn PulseEngine.app_context(e: PulseEngine) -> AppContext {
+    let cfg = e.dispatcher.configuration()
+    let route_name: Option<str> = match e.navigator.current_route() {
+        .Some(r) => r.settings.name.clone(),
+        .None => .None,
+    }
+    AppContext {
+        viewport_size: cfg.viewport_size,
+        device_pixel_ratio: cfg.device_pixel_ratio,
+        padding: cfg.padding,
+        platform_brightness_dark: cfg.platform_brightness_dark,
+        locale: e.dispatcher.locale(),
+        text_direction: e.dispatcher.text_direction(),
+        route_name,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App attach
+// ---------------------------------------------------------------------------
+
+pub fn PulseEngine.register_stateful_widget(mut e: PulseEngine, tag: u64, spec: pulse_widgets.StatefulWidgetSpec) {
+    e.binding.register_stateful_widget(tag, spec)
+}
+
+pub fn PulseEngine.register_tap_handler(mut e: PulseEngine, action_id: u64, handler: pulse_widgets.TapHandler) {
+    e.binding.register_tap_handler(action_id, handler)
+}
+
+/// `runApp` with a root builder that is re-run whenever the platform context
+/// (metrics, locale, brightness, route) changes or on hot reload.
+pub fn PulseEngine.attach_app(mut e: PulseEngine, root: fn(move AppContext) -> pulse_widgets.WidgetNode) fails { pulse_foundation.FoundationError } {
+    e.root = .Builder(root)
+    e.refresh_root()?
+}
+
+/// `runApp` with a fixed widget tree.
+pub fn PulseEngine.mount_widget(mut e: PulseEngine, move widget: pulse_widgets.WidgetNode) fails { pulse_foundation.FoundationError } {
+    e.root = .Static(move widget)
+    e.refresh_root()?
+}
+
+/// Bridge: place the app under tight viewport constraints (see file header).
+priv fn wrap_root(size: pulse_geometry.Size, move app: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode {
+    pulse_widgets.align(
+        pulse_geometry.ALIGNMENT_TOP_LEFT,
+        pulse_widgets.sized_box(.Some(size.width), .Some(size.height), move app),
+    )
+}
+
+priv fn PulseEngine.build_root(e: PulseEngine) -> Option<pulse_widgets.WidgetNode> {
+    let ctx = e.app_context()
+    let size = ctx.viewport_size
+    if e.root is .Builder(f) {
+        let build = f
+        return .Some(wrap_root(size, build(move ctx)))
+    }
+    if e.root is .Static(w) {
+        return .Some(wrap_root(size, w.clone()))
+    }
+    .None
+}
+
+/// Re-run the root builder and reconcile it into the element tree (the
+/// `View` / `MediaQuery` / `Localizations` dependents rebuilding). Schedules a frame.
+priv fn PulseEngine.refresh_root(mut e: PulseEngine) fails { pulse_foundation.FoundationError } {
+    if e.build_root() is .Some(widget) {
+        e.binding.attach_root(move widget)?
+    }
+}
+
+/// `refresh_root` for notifications without an error channel.
+priv fn PulseEngine.refresh_root_logged(mut e: PulseEngine) {
+    let err: Option<pulse_foundation.FoundationError> = try {
+        e.refresh_root()?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if err is .Some(x) {
+        e.errors.push(x)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Platform notifications
+// ---------------------------------------------------------------------------
+
+/// `Engine::SetViewportMetrics` -> `RendererBinding.handleMetricsChanged`: the
+/// new configuration relayouts the tree and a forced frame is scheduled when an
+/// app is attached. Invalid metrics fail `InvalidArgument` and change nothing.
+pub fn PulseEngine.update_metrics(mut e: PulseEngine, new_size: pulse_geometry.Size, dpr: f64) fails { pulse_foundation.FoundationError } {
+    e.dispatcher.handle_metrics_changed(new_size, dpr)?
+    e.binding.device_pixel_ratio = dpr
+    if e.is_attached() {
+        e.root_rect_stale = true
+        e.forced_frame = true
+        e.refresh_root()?
+    }
+}
+
+/// View padding (safe area) change; exposed to builders via `AppContext.padding`.
+pub fn PulseEngine.set_padding(mut e: PulseEngine, padding: pulse_geometry.EdgeInsets) fails { pulse_foundation.FoundationError } {
+    e.dispatcher.handle_padding_changed(padding)?
+    if e.is_attached() {
+        e.forced_frame = true
+        e.refresh_root()?
+    }
+}
+
+/// `PlatformDispatcher.onLocaleChanged` -> `WidgetsBinding.handleLocaleChanged`.
+/// Dependents rebuild only when the resolved locale changes.
+pub fn PulseEngine.set_locale(mut e: PulseEngine, locale: pulse_localizations.Locale) {
+    if e.dispatcher.handle_locale_changed(locale) {
+        e.refresh_root_logged()
+    }
+}
+
+/// `WidgetsApp.supportedLocales`. An empty list is rejected (reported via
+/// `take_errors`) and leaves the previous list in place.
+pub fn PulseEngine.set_supported_locales(mut e: PulseEngine, move supported: Vec<pulse_localizations.Locale>) {
+    let changed = try {
+        e.dispatcher.set_supported_locales(move supported)?
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => { e.errors.push(pulse_foundation.FoundationError.InvalidArgument); false },
+        pulse_foundation.FoundationError.InvalidState => false,
+        pulse_foundation.FoundationError.NotFound => false,
+        pulse_foundation.FoundationError.Disposed => false,
+    }
+    if changed {
+        e.refresh_root_logged()
+    }
+}
+
+/// `onPlatformBrightnessChanged`.
+pub fn PulseEngine.set_platform_brightness(mut e: PulseEngine, dark: bool) {
+    if e.dispatcher.handle_platform_brightness_changed(dark) {
+        e.refresh_root_logged()
+    }
+}
+
+/// Lifecycle change from the embedder. Returns the generated transitions.
+pub fn PulseEngine.set_lifecycle_state(mut e: PulseEngine, state: AppLifecycleState) -> Vec<AppLifecycleState> {
+    e.dispatcher.handle_lifecycle_state(state)
+}
+
+/// `Engine::DispatchPlatformMessage`: deliver a platform message to the
+/// framework and return its reply (see `PlatformDispatcher.dispatch_platform_message`).
+pub fn PulseEngine.send_platform_message(mut e: PulseEngine, channel: str, data: Vec<u8>) -> Option<Vec<u8>> {
+    e.dispatcher.dispatch_platform_message(channel, data)
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+/// `Engine::DispatchPointerDataPacket` -> GestureBinding: hit test, gesture
+/// arena, GestureDetector callbacks (which may call setState and schedule a frame).
+pub fn PulseEngine.dispatch_pointer(mut e: PulseEngine, event: pulse_gestures.PointerEvent) -> Vec<pulse_widgets.ActionTap> {
+    e.binding.handle_pointer_event(event)
+}
+
+/// HardwareKeyboard + the default `WidgetsApp` shortcuts: Tab ->
+/// NextFocusIntent, Shift+Tab -> PreviousFocusIntent (SingleActivator, repeats
+/// included, exact modifiers). Focus changes rebuild the root.
+pub fn PulseEngine.dispatch_key(mut e: PulseEngine, event: pulse_services.KeyEvent) -> KeyEventResult {
+    e.keyboard.handle_key_event(event)
+    if event.kind == .Up || event.logical_key != pulse_services.LOGICAL_KEY_TAB {
+        return .Ignored
+    }
+    if e.keyboard.is_ctrl_pressed() || e.keyboard.is_alt_pressed() || e.keyboard.is_meta_pressed() {
+        return .Ignored
+    }
+    let before = e.focus.primary_focus()
+    let moved = if e.keyboard.is_shift_pressed() { e.focus.previous_focus() } else { e.focus.next_focus() }
+    if moved.is_none() {
+        // NextFocusAction.toKeyEventResult: false -> skipRemainingHandlers.
+        return .SkipRemainingHandlers
+    }
+    if e.focus.primary_focus() != before {
+        e.refresh_root_logged()
+    }
+    .Handled
+}
+
+/// `Navigator.push`; the root rebuilds with the new route.
+pub fn PulseEngine.push_route(mut e: PulseEngine, settings: pulse_navigation.RouteSettings) -> pulse_foundation.NodeId {
+    let id = e.navigator.push(settings)
+    e.refresh_root_logged()
+    id
+}
+
+/// `WidgetsBinding.handlePopRoute` -> `NavigatorState.maybePop`. Returns whether
+/// the pop was handled (false means the platform should handle it, e.g. exit).
+pub fn PulseEngine.pop_route(mut e: PulseEngine) -> bool {
+    let before = e.navigator.history_len()
+    let handled = e.navigator.maybe_pop(.None)
+    if e.navigator.history_len() != before {
+        e.refresh_root_logged()
+    }
+    handled
+}
+
+// ---------------------------------------------------------------------------
+// Frames
+// ---------------------------------------------------------------------------
+
+/// Toggle Scene rasterization through the SoftwareRasterizer.
+pub fn PulseEngine.set_rasterize(mut e: PulseEngine, enabled: bool, background: pulse_display_list.Color) {
+    e.rasterize = enabled
+    e.background = background
+}
+
+/// Advance time by `dt` and, when a frame is scheduled and frames are enabled
+/// (or a forced / warm-up frame is pending), run build -> layout -> paint ->
+/// semantics, compose the Scene and optionally rasterize it. Without a frame
+/// the previous display list and semantics are returned with `did_paint: false`.
+pub fn PulseEngine.pump_frame(mut e: PulseEngine, dt: pulse_foundation.Duration) -> EngineFrame fails { pulse_foundation.FoundationError } {
+    if !e.dispatcher.frames_enabled() && !e.forced_frame {
+        return e.idle_frame()
+    }
+    let before = e.binding.frame_number()
+    let out = e.binding.pump_frame(dt)?
+    if out.frame_number == before {
+        return e.idle_frame()
+    }
+    e.forced_frame = false
+    let semantics_update = e.fix_root_semantics(out.semantics_update)
+    e.last_display_list = out.display_list.clone()
+    e.last_semantics = semantics_update.clone()
+    let scene = compose_scene(out.display_list)
+    let surface: Option<pulse_rasterizer.Surface> = if e.rasterize {
+        let size = e.dispatcher.configuration().viewport_size
+        .Some(pulse_rasterizer.SoftwareRasterizer.rasterize_scene(scene, pixel_extent(size.width), pixel_extent(size.height), e.background))
+    } else {
+        .None
+    }
+    EngineFrame {
+        frame_number: out.frame_number,
+        display_list: out.display_list,
+        scene,
+        semantics_update,
+        surface,
+        did_paint: true,
+    }
+}
+
+priv fn PulseEngine.idle_frame(e: PulseEngine) -> EngineFrame {
+    EngineFrame {
+        frame_number: e.binding.frame_number(),
+        display_list: e.last_display_list.clone(),
+        scene: compose_scene(e.last_display_list),
+        semantics_update: e.last_semantics.clone(),
+        surface: .None,
+        did_paint: false,
+    }
+}
+
+/// `Engine::Render`: the frame's layer tree. Pulse paints one picture per frame,
+/// so the Scene is Root -> Picture(display_list) at the origin.
+pub fn compose_scene(display_list: pulse_display_list.DisplayList) -> pulse_compositor.Scene {
+    let b = pulse_compositor.SceneBuilder.new()
+    let _picture = b.add_picture(pulse_geometry.OFFSET_ZERO, display_list.clone())
+    b.build()
+}
+
+priv fn pixel_extent(logical: f64) -> u32 {
+    std.f64.ceil(logical).to_u64().to_u32()
+}
+
+/// Bridge: rewrite the virtual RenderView's root semantics rect to the real
+/// viewport, and re-emit the root after a metrics change (Flutter's root node
+/// rect follows `RenderView.size`, so a resize updates it).
+priv fn PulseEngine.fix_root_semantics(mut e: PulseEngine, update: pulse_semantics.SemanticsUpdate) -> pulse_semantics.SemanticsUpdate {
+    let size = e.dispatcher.configuration().viewport_size
+    let view_rect = pulse_geometry.Rect.from_ltrb(0.0, 0.0, size.width, size.height)
+    let nodes = Vec.new<pulse_semantics.SemanticsData>()
+    let found = false
+    for n in update.nodes {
+        let m = n.clone()
+        if m.rect == virtual_view_rect() {
+            m.rect = view_rect
+            e.root_semantics = .Some(m.clone())
+            found = true
+        }
+        nodes.push(move m)
+    }
+    if !found && e.root_rect_stale {
+        if e.root_semantics is .Some(r) {
+            let root = r.clone()
+            root.rect = view_rect
+            e.root_semantics = .Some(root.clone())
+            let with_root = Vec.new<pulse_semantics.SemanticsData>()
+            with_root.push(move root)
+            for n in nodes {
+                with_root.push(n.clone())
+            }
+            nodes = move with_root
+        }
+    }
+    e.root_rect_stale = false
+    pulse_semantics.SemanticsUpdate { nodes, notifications: update.notifications.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// Hot reload
+// ---------------------------------------------------------------------------
+
+/// `BindingBase.reassembleApplication` with no code changes.
+pub fn PulseEngine.reassemble(mut e: PulseEngine) -> EngineFrame fails { pulse_foundation.FoundationError } {
+    e.hot_reload(HotReloadPatch.new())?
+}
+
+/// Hot reload: install the patch's new builders / handlers, then
+/// `WidgetsBinding.performReassemble` (root rebuild + `BuildOwner.reassemble`:
+/// every mounted element is marked dirty, State objects are kept) and
+/// `RendererBinding.performReassemble` (`scheduleWarmUpFrame`: the frame is drawn
+/// now, even if the lifecycle state disables frames). StatefulHost State values
+/// survive because elements are updated in place; a spec's `initial_state` is
+/// only used for newly created State. Fails `InvalidState` before an app is attached.
+pub fn PulseEngine.hot_reload(mut e: PulseEngine, move patch: HotReloadPatch) -> EngineFrame fails { pulse_foundation.FoundationError } {
+    if !e.is_attached() {
+        fail pulse_foundation.FoundationError.InvalidState
+    }
+    for r in patch.stateful_widgets {
+        e.binding.register_stateful_widget(r.tag, r.spec)
+    }
+    for t in patch.tap_handlers {
+        e.binding.register_tap_handler(t.action_id, t.handler)
+    }
+    if patch.root is .Some(f) {
+        e.root = .Builder(f)
+    }
+    e.refresh_root()?
+    if e.binding.root_element_id() is .Some(view) {
+        mark_subtree_dirty(mut e.binding, view)
+        // Schedules the frame through the mounted root (Element.markNeedsBuild).
+        e.binding.mark_state_dirty(view)
+    }
+    e.reassembles = e.reassembles + 1
+    e.forced_frame = true
+    e.pump_frame(pulse_foundation.DURATION_ZERO)?
+}
+
+/// `Element.reassemble`: markNeedsBuild on the element and all descendants.
+priv fn mark_subtree_dirty(mut b: pulse_widgets.WidgetsBinding, id: pulse_foundation.NodeId) {
+    let .Some(el) = b.element(id) else {
+        return
+    }
+    if el.mounted {
+        b.mark_element_dirty(id)
+    }
+    for child in el.children {
+        mark_subtree_dirty(mut b, child)
+    }
+}

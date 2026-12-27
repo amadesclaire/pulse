@@ -1,0 +1,168 @@
+namespace pulse_engine
+
+// View configuration, app lifecycle and the per-build app context.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   engine/src/flutter/lib/ui/platform_dispatcher.dart
+//     FlutterView metrics (physicalSize / devicePixelRatio / padding),
+//     PlatformDispatcher.locale / platformBrightness, enum AppLifecycleState (L2358)
+//   packages/flutter/lib/src/scheduler/binding.dart
+//     SchedulerBinding.handleAppLifecycleStateChanged (L414)
+//   packages/flutter/lib/src/services/binding.dart
+//     ServicesBinding._generateStateTransitions (L313), _parseAppLifecycleMessage (L447)
+//   packages/flutter/lib/src/painting/alignment.dart  AlignmentDirectional.resolve
+
+/// Largest logical viewport extent (exclusive) accepted by `update_metrics`.
+/// See the RenderView bridge note in engine.blood.
+pub const MAX_VIEWPORT_EXTENT: f64 = 16384.0
+
+/// Metrics and platform settings for the single Pulse view (the subset of
+/// `FlutterView` + `PlatformDispatcher` state the framework reads). Sizes are
+/// logical pixels; `device_pixel_ratio` maps them to physical pixels.
+@derive(Eq, Show)
+pub struct ViewConfiguration {
+    pub viewport_size: pulse_geometry.Size
+    pub device_pixel_ratio: f64
+    pub padding: pulse_geometry.EdgeInsets = pulse_geometry.EDGE_INSETS_ZERO
+    pub platform_brightness_dark: bool = false
+    pub locale: pulse_localizations.Locale
+}
+
+/// `ViewConfiguration` with dart:ui defaults: zero padding, light brightness
+/// and locale `en_US` (`PlatformDispatcher.locale` default).
+pub fn ViewConfiguration.new(viewport_size: pulse_geometry.Size, device_pixel_ratio: f64) -> ViewConfiguration {
+    ViewConfiguration {
+        viewport_size,
+        device_pixel_ratio,
+        locale: pulse_localizations.Locale.from_subtags("en", .None, .Some("US")),
+    }
+}
+
+/// Valid metrics: finite, non-negative sizes below `MAX_VIEWPORT_EXTENT` and a
+/// finite positive device pixel ratio.
+pub fn metrics_valid(size: pulse_geometry.Size, dpr: f64) -> bool {
+    let w = size.width
+    let h = size.height
+    std.f64.is_finite(w) && std.f64.is_finite(h) && w >= 0.0 && h >= 0.0
+        && w < MAX_VIEWPORT_EXTENT && h < MAX_VIEWPORT_EXTENT
+        && std.f64.is_finite(dpr) && dpr > 0.0
+}
+
+/// `dart:ui AppLifecycleState`, declared in upstream order (the order drives
+/// `generate_state_transitions`).
+@derive(Copy, Eq, Show)
+pub enum AppLifecycleState {
+    Detached,
+    Resumed,
+    Inactive,
+    Hidden,
+    Paused,
+}
+
+/// `AppLifecycleState.values.indexOf(state)`.
+pub fn AppLifecycleState.index(s: AppLifecycleState) -> u64 {
+    match s {
+        .Detached => 0,
+        .Resumed => 1,
+        .Inactive => 2,
+        .Hidden => 3,
+        .Paused => 4,
+    }
+}
+
+priv fn lifecycle_from_index(i: u64) -> AppLifecycleState {
+    match i {
+        0 => .Detached,
+        1 => .Resumed,
+        2 => .Inactive,
+        3 => .Hidden,
+        _ => .Paused,
+    }
+}
+
+/// `SchedulerBinding.handleAppLifecycleStateChanged`: frames are enabled only
+/// for resumed and inactive.
+pub fn AppLifecycleState.frames_enabled(s: AppLifecycleState) -> bool {
+    match s {
+        .Resumed | .Inactive => true,
+        .Hidden | .Paused | .Detached => false,
+    }
+}
+
+/// `ServicesBinding._parseAppLifecycleMessage` (SystemChannels.lifecycle).
+pub fn AppLifecycleState.parse_message(message: str) -> Option<AppLifecycleState> {
+    match message {
+        "AppLifecycleState.resumed" => .Some(.Resumed),
+        "AppLifecycleState.inactive" => .Some(.Inactive),
+        "AppLifecycleState.hidden" => .Some(.Hidden),
+        "AppLifecycleState.paused" => .Some(.Paused),
+        "AppLifecycleState.detached" => .Some(.Detached),
+        _ => .None,
+    }
+}
+
+/// `ServicesBinding._generateStateTransitions`: the intermediate states the
+/// framework walks through so observers never see an illegal jump (for example
+/// resumed -> paused goes through inactive and hidden).
+pub fn generate_state_transitions(previous: Option<AppLifecycleState>, state: AppLifecycleState) -> Vec<AppLifecycleState> {
+    let out = Vec.new<AppLifecycleState>()
+    let .Some(prev) = previous else {
+        out.push(state)
+        return out
+    }
+    if prev == state {
+        return out
+    }
+    let p = prev.index()
+    let s = state.index()
+    if state == .Detached {
+        for i in (p + 1)..5 {
+            out.push(lifecycle_from_index(i))
+        }
+        out.push(.Detached)
+    } else if p > s {
+        // Walk downwards: previousIndex-1 .. stateIndex (insert(0) in upstream).
+        let i = p
+        while i > s {
+            i = i - 1
+            out.push(lifecycle_from_index(i))
+        }
+    } else {
+        for i in (p + 1)..(s + 1) {
+            out.push(lifecycle_from_index(i))
+        }
+    }
+    out
+}
+
+/// What a root builder can read from the platform: the analogue of the
+/// `MediaQuery` (from `View`) and `Localizations` / `Directionality`
+/// inherited widgets that `runApp` + `WidgetsApp` place above the app.
+@derive(Eq, Show)
+pub struct AppContext {
+    pub viewport_size: pulse_geometry.Size
+    pub device_pixel_ratio: f64
+    pub padding: pulse_geometry.EdgeInsets
+    pub platform_brightness_dark: bool
+    /// Locale resolved against the supported locales.
+    pub locale: pulse_localizations.Locale
+    pub text_direction: pulse_display_list.TextDirection
+    /// `ModalRoute.settings.name` of the current Navigator route.
+    pub route_name: Option<str>
+}
+
+/// `AlignmentDirectional.topStart.resolve(textDirection)`.
+pub fn AppContext.top_start(c: AppContext) -> pulse_geometry.Alignment {
+    match c.text_direction {
+        .Ltr => pulse_geometry.ALIGNMENT_TOP_LEFT,
+        .Rtl => pulse_geometry.ALIGNMENT_TOP_RIGHT,
+    }
+}
+
+/// `AlignmentDirectional.topEnd.resolve(textDirection)`.
+pub fn AppContext.top_end(c: AppContext) -> pulse_geometry.Alignment {
+    match c.text_direction {
+        .Ltr => pulse_geometry.ALIGNMENT_TOP_RIGHT,
+        .Rtl => pulse_geometry.ALIGNMENT_TOP_LEFT,
+    }
+}

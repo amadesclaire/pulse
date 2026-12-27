@@ -1,0 +1,233 @@
+namespace pulse_engine
+
+// PlatformDispatcher: the platform-facing state the framework observes.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   engine/src/flutter/lib/ui/platform_dispatcher.dart
+//     PlatformDispatcher.onMetricsChanged / _updateWindowMetrics,
+//     onLocaleChanged / _updateLocales, onPlatformBrightnessChanged,
+//     sendPlatformMessage / _dispatchPlatformMessage
+//   packages/flutter/lib/src/services/binding.dart
+//     ServicesBinding lifecycle handling (SystemChannels.lifecycle, L303-311)
+//   packages/flutter/lib/src/services/binary_messenger.dart  (via pulse_services.ChannelRouter)
+//   packages/flutter/lib/src/widgets/app.dart  basicLocaleListResolution, default
+//     supportedLocales = [Locale('en', 'US')]
+//
+// Blood mapping: Dart's `VoidCallback? onMetricsChanged` style hooks become an
+// ordered `PlatformEvent` log (Blood stored fns cannot capture state); the
+// PulseEngine reacts to each change synchronously and the log is what
+// WidgetsBindingObserver-style consumers read (`take_events`).
+
+/// One platform notification, in delivery order.
+@derive(Eq, Show)
+pub enum PlatformEvent {
+    /// `onMetricsChanged`.
+    MetricsChanged { viewport_size: pulse_geometry.Size, device_pixel_ratio: f64 },
+    /// `onMetricsChanged` for a view padding change.
+    PaddingChanged { padding: pulse_geometry.EdgeInsets },
+    /// `onLocaleChanged`; carries the resolved app locale.
+    LocaleChanged { locale: pulse_localizations.Locale },
+    /// `onPlatformBrightnessChanged`.
+    BrightnessChanged { dark: bool },
+    /// `WidgetsBindingObserver.didChangeAppLifecycleState`, one per generated transition.
+    LifecycleChanged { state: AppLifecycleState },
+}
+
+/// Reserved channel name of `SystemChannels.lifecycle`.
+pub const LIFECYCLE_CHANNEL: str = "flutter/lifecycle"
+
+pub struct PlatformDispatcher {
+    priv configuration: ViewConfiguration
+    priv lifecycle: Option<AppLifecycleState>
+    priv supported_locales: Vec<pulse_localizations.Locale>
+    priv events: Vec<PlatformEvent>
+    priv channel_errors: Vec<pulse_services.CodecError>
+    /// Framework-side binary messenger (`ServicesBinding.defaultBinaryMessenger`).
+    pub messenger: pulse_services.ChannelRouter
+    /// Localizations resolved for the current locale (`Localizations.of`).
+    pub localizations: pulse_localizations.LocalizationsRegistry
+}
+
+priv fn default_supported_locales() -> Vec<pulse_localizations.Locale> {
+    let v = Vec.new<pulse_localizations.Locale>()
+    v.push(pulse_localizations.Locale.from_subtags("en", .None, .Some("US")))
+    v
+}
+
+priv fn resolve(platform_locale: pulse_localizations.Locale, supported: Vec<pulse_localizations.Locale>) -> pulse_localizations.LocalizationsRegistry {
+    let preferred = Vec.new<pulse_localizations.Locale>()
+    preferred.push(platform_locale.clone())
+    pulse_localizations.LocalizationsRegistry.new(preferred, supported)
+}
+
+pub fn PlatformDispatcher.new(move config: ViewConfiguration) -> PlatformDispatcher {
+    let supported = default_supported_locales()
+    let localizations = resolve(config.locale, supported)
+    PlatformDispatcher {
+        configuration: move config,
+        lifecycle: .None,
+        supported_locales: move supported,
+        events: Vec.new<PlatformEvent>(),
+        channel_errors: Vec.new<pulse_services.CodecError>(),
+        messenger: pulse_services.ChannelRouter.new(),
+        localizations,
+    }
+}
+
+pub fn PlatformDispatcher.configuration(d: PlatformDispatcher) -> ViewConfiguration {
+    d.configuration.clone()
+}
+
+/// `SchedulerBinding.lifecycleState` (`None` until the platform reports one).
+pub fn PlatformDispatcher.lifecycle_state(d: PlatformDispatcher) -> Option<AppLifecycleState> {
+    d.lifecycle
+}
+
+/// `PlatformDispatcher.locale`: the locale the platform reported.
+pub fn PlatformDispatcher.platform_locale(d: PlatformDispatcher) -> pulse_localizations.Locale {
+    d.configuration.locale.clone()
+}
+
+/// The app locale after `basicLocaleListResolution` against the supported locales.
+pub fn PlatformDispatcher.locale(d: PlatformDispatcher) -> pulse_localizations.Locale {
+    d.localizations.locale.clone()
+}
+
+/// `Directionality.of` for the resolved locale.
+pub fn PlatformDispatcher.text_direction(d: PlatformDispatcher) -> pulse_display_list.TextDirection {
+    d.localizations.widgets.text_direction
+}
+
+pub fn PlatformDispatcher.supported_locales(d: PlatformDispatcher) -> Vec<pulse_localizations.Locale> {
+    d.supported_locales.clone()
+}
+
+/// `WidgetsApp.supportedLocales`. Empty input is rejected (upstream asserts
+/// `supportedLocales.isNotEmpty`). Returns whether the resolved locale changed.
+pub fn PlatformDispatcher.set_supported_locales(mut d: PlatformDispatcher, move supported: Vec<pulse_localizations.Locale>) -> bool fails { pulse_foundation.FoundationError } {
+    if supported.is_empty() {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    d.supported_locales = move supported
+    d.re_resolve_locale()
+}
+
+priv fn PlatformDispatcher.re_resolve_locale(mut d: PlatformDispatcher) -> bool {
+    let before = d.localizations.locale.clone()
+    d.localizations = resolve(d.configuration.locale, d.supported_locales)
+    if d.localizations.locale != before {
+        d.events.push(.LocaleChanged { locale: d.localizations.locale.clone() })
+        return true
+    }
+    false
+}
+
+/// `_updateWindowMetrics` + `onMetricsChanged`. Upstream always notifies, so
+/// identical metrics still produce an event.
+pub fn PlatformDispatcher.handle_metrics_changed(mut d: PlatformDispatcher, size: pulse_geometry.Size, dpr: f64) fails { pulse_foundation.FoundationError } {
+    if !metrics_valid(size, dpr) {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    d.configuration.viewport_size = size
+    d.configuration.device_pixel_ratio = dpr
+    d.events.push(.MetricsChanged { viewport_size: size, device_pixel_ratio: dpr })
+}
+
+/// View padding change (also delivered through `onMetricsChanged` upstream).
+pub fn PlatformDispatcher.handle_padding_changed(mut d: PlatformDispatcher, padding: pulse_geometry.EdgeInsets) fails { pulse_foundation.FoundationError } {
+    if !padding.is_non_negative() {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    d.configuration.padding = padding
+    d.events.push(.PaddingChanged { padding })
+}
+
+/// `_updateLocales` + `onLocaleChanged`. Returns whether the resolved app
+/// locale changed (only then do dependents rebuild).
+pub fn PlatformDispatcher.handle_locale_changed(mut d: PlatformDispatcher, locale: pulse_localizations.Locale) -> bool {
+    d.configuration.locale = locale.clone()
+    d.re_resolve_locale()
+}
+
+/// `onPlatformBrightnessChanged`. Returns whether the value changed.
+pub fn PlatformDispatcher.handle_platform_brightness_changed(mut d: PlatformDispatcher, dark: bool) -> bool {
+    if d.configuration.platform_brightness_dark == dark {
+        return false
+    }
+    d.configuration.platform_brightness_dark = dark
+    d.events.push(.BrightnessChanged { dark })
+    true
+}
+
+/// `ServicesBinding._handleLifecycleMessage`: generate the legal transitions to
+/// `state`, apply each in order and return them.
+pub fn PlatformDispatcher.handle_lifecycle_state(mut d: PlatformDispatcher, state: AppLifecycleState) -> Vec<AppLifecycleState> {
+    let steps = generate_state_transitions(d.lifecycle, state)
+    for s in steps {
+        d.lifecycle = .Some(s)
+        d.events.push(.LifecycleChanged { state: s })
+    }
+    steps
+}
+
+/// Whether the scheduler may produce frames (`SchedulerBinding.framesEnabled`).
+/// True before any lifecycle state is reported (upstream `_framesEnabled = true`).
+pub fn PlatformDispatcher.frames_enabled(d: PlatformDispatcher) -> bool {
+    match d.lifecycle {
+        .Some(s) => s.frames_enabled(),
+        .None => true,
+    }
+}
+
+/// Deliver a platform message to the framework side (`_dispatchPlatformMessage`
+/// -> `ServicesBinding.defaultBinaryMessenger.handlePlatformMessage`).
+///
+/// * `flutter/lifecycle` carries a UTF-8 `AppLifecycleState.*` string
+///   (StringCodec); it is applied here and answered with no reply.
+/// * Channels with a method-call handler decode the StandardMethodCodec call
+///   and reply with an encoded envelope.
+/// * Other channels go to the binary handler, if any.
+/// A codec failure is recorded (`take_channel_errors`, the analogue of
+/// `FlutterError.reportError`) and answered with no reply, like upstream.
+pub fn PlatformDispatcher.dispatch_platform_message(mut d: PlatformDispatcher, channel: str, data: Vec<u8>) -> Option<Vec<u8>> {
+    if channel == LIFECYCLE_CHANNEL {
+        // StringCodec.decodeMessage: invalid UTF-8 is a FormatException upstream.
+        let decoded: Option<str> = try { .Some(std.text.from_utf8_slice(data)?) } catch {
+            std.Malformed => {
+                d.channel_errors.push(pulse_services.CodecError.MessageCorrupted)
+                .None
+            },
+        }
+        if decoded is .Some(text) {
+            if AppLifecycleState.parse_message(text) is .Some(state) {
+                let _steps = d.handle_lifecycle_state(state)
+            }
+        }
+        return .None
+    }
+    if d.messenger.has_method_call_handler(channel) {
+        let err: Option<pulse_services.CodecError> = .None
+        let reply = try {
+            d.messenger.handle_platform_message(channel, data)?
+        } catch {
+            pulse_services.CodecError.MessageCorrupted => { err = .Some(.MessageCorrupted); .None },
+            pulse_services.CodecError.InvalidMethodCall => { err = .Some(.InvalidMethodCall); .None },
+            pulse_services.CodecError.InvalidEnvelope => { err = .Some(.InvalidEnvelope); .None },
+        }
+        if err is .Some(e) {
+            d.channel_errors.push(e)
+        }
+        return reply
+    }
+    d.messenger.send(channel, .Some(data.clone()))
+}
+
+/// Drain the ordered platform notifications.
+pub fn PlatformDispatcher.take_events(mut d: PlatformDispatcher) -> Vec<PlatformEvent> {
+    std.mem.take(mut d.events)
+}
+
+/// Drain codec errors raised while dispatching platform messages.
+pub fn PlatformDispatcher.take_channel_errors(mut d: PlatformDispatcher) -> Vec<pulse_services.CodecError> {
+    std.mem.take(mut d.channel_errors)
+}

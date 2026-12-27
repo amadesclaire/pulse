@@ -1,6 +1,34 @@
 namespace pulse_engine
 
-/// Placeholder marker replaced by T-027 (Unified PulseEngine runtime shell, PlatformDispatcher, and hot-reload reassemble).
+// pulse_engine: unified PulseEngine runtime shell, PlatformDispatcher and hot
+// reload (T-027).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   engine/src/flutter/lib/ui/platform_dispatcher.dart   -> platform_dispatcher.blood, config.blood
+//   engine/src/flutter/shell/common/engine.h              -> engine.blood (PulseEngine)
+//   packages/flutter/lib/src/widgets/binding.dart         -> engine.blood (performReassemble,
+//                                                            handleLocaleChanged, handlePopRoute)
+//   packages/flutter/lib/src/rendering/binding.dart       -> engine.blood (handleMetricsChanged,
+//                                                            performReassemble warm-up frame)
+//   packages/flutter/lib/src/services/binding.dart        -> config.blood (lifecycle transitions)
+//
+// API mapping (Dart -> Blood):
+//   ViewConfiguration / FlutterView metrics      -> ViewConfiguration
+//   AppLifecycleState                            -> AppLifecycleState
+//   PlatformDispatcher.on*Changed callbacks      -> PlatformDispatcher.handle_* + PlatformEvent log
+//   ServicesBinding.defaultBinaryMessenger       -> PlatformDispatcher.messenger (pulse_services.ChannelRouter)
+//   Localizations / Directionality / MediaQuery  -> AppContext passed to the root builder
+//   runApp(widget)                               -> PulseEngine.attach_app(builder) / mount_widget(widget)
+//   Engine::SetViewportMetrics                   -> PulseEngine.update_metrics
+//   Engine::DispatchPointerDataPacket            -> PulseEngine.dispatch_pointer
+//   Engine::DispatchPlatformMessage              -> PulseEngine.send_platform_message
+//   Engine::Render (LayerTree)                   -> EngineFrame.scene (+ optional rasterized surface)
+//   BindingBase.reassembleApplication            -> PulseEngine.reassemble / hot_reload(patch)
+//
+// Deviations are listed in docs/evidence/T-027.md.
+
+/// Retained from the scaffold so existing smoke checks keep working.
 pub fn engine_ready() -> bool {
     let _o = pulse_geometry.OFFSET_ZERO
     true
