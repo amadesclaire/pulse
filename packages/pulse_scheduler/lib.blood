@@ -87,6 +87,15 @@ pub fn SchedulerBinding.schedule_forced_frame(mut s: SchedulerBinding) {
     s.scheduled = true
 }
 
+/// Mirrors Flutter's `framesEnabled` setter: re-enabling frames requests a
+/// frame. Direct writes to the pub `frames_enabled` field are the host's
+/// escape hatch and do not request a frame. Upstream: SchedulerBinding._setFramesEnabledState.
+pub fn SchedulerBinding.set_frames_enabled(mut s: SchedulerBinding, enabled: bool) {
+    if s.frames_enabled == enabled { return }
+    s.frames_enabled = enabled
+    if enabled { s.schedule_frame() }
+}
+
 pub fn SchedulerBinding.ensure_visual_update(mut s: SchedulerBinding) {
     if s.phase is .Idle | .PostFrameCallbacks { s.schedule_frame() }
 }

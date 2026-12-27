@@ -40,6 +40,14 @@ pub fn Ticker.start(mut t: Ticker, mut s: SchedulerBinding) -> u64 fails { pulse
     t.active = true
     t.canceled = false
     t.request(mut s)
+    // Flutter sets _startTime = currentFrameTimeStamp when a ticker starts while
+    // a frame is in progress (after idle, before postFrameCallbacks), so the
+    // first tick measures elapsed from the frame the ticker was started in,
+    // not from the first delivered tick. Upstream: Ticker.start.
+    let phase = s.scheduler_phase()
+    if phase is .TransientCallbacks | .MidFrameMicrotasks | .PersistentCallbacks {
+        t.origin = .Some(s.current_frame_timestamp())
+    }
     t.pending
 }
 

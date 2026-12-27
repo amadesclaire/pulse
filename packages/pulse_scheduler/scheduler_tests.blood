@@ -209,3 +209,53 @@ test "post-frame visual update and reset after warmup" {
     assert s.current_frame_timestamp() == us(6)
     let _ = s.handle_draw_frame()
 }
+
+test "muted ticker stops requesting frames" {
+    let h = TestScheduler.new()
+    let t = Ticker.new(7)
+    assert (t.start(mut h.binding) ?? 0) > 0
+    assert h.binding.has_scheduled_frame()
+    // Muting cancels the pending callback: the frame still runs, but the
+    // ticker no longer fires in it (Flutter: muted => unscheduleTick).
+    t.set_muted_with_binding(mut h.binding, true)
+    assert t.is_active() && !t.is_ticking()
+    let muted = h.pump_frame(us(1))
+    assert muted.is_empty()
+    assert !h.binding.has_scheduled_frame()
+    // Unmuting reschedules the tick and requests a new frame.
+    t.set_muted_with_binding(mut h.binding, false)
+    assert t.is_ticking()
+    assert h.binding.has_scheduled_frame()
+    let resumed = h.pump_frame(us(1))
+    assert resumed.len() == 1 && resumed[0].tag == 7
+    t.stop(mut h.binding, false)
+}
+
+test "Ticker started during a frame measures from mid-frame timestamp" {
+    let s = SchedulerBinding.new()
+    s.begin_frame(.Some(us(100)))
+    s.draw_frame_persistent()
+    let t = Ticker.new(9)
+    // Starting during persistent callbacks adopts the current frame timestamp
+    // as the ticker's start time (Flutter: Ticker.start sets _startTime).
+    assert (t.start(mut s) ?? 0) > 0
+    s.step_draw_frame_post()
+    s.finish_frame()
+    let events = s.begin_frame(.Some(us(116)))
+    assert events.len() == 1 && events[0].tag == 9 && events[0].timestamp == us(16)
+    // Elapsed is measured from the mid-frame start (us 0), not from this tick.
+    assert t.on_frame(mut s, events[0].timestamp) == .Some(us(16))
+    let _ = s.handle_draw_frame()
+    t.stop(mut s, false)
+}
+
+test "set_frames_enabled re-enables frame scheduling like Flutter" {
+    let s = SchedulerBinding.new()
+    s.set_frames_enabled(false)
+    s.schedule_frame()
+    assert !s.has_scheduled_frame()
+    s.set_frames_enabled(true)
+    assert s.has_scheduled_frame()
+    s.set_frames_enabled(true)
+    assert s.has_scheduled_frame()
+}
