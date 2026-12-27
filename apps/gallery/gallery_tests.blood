@@ -786,3 +786,13 @@ test "Layout Demo renders the saturation ColorFilter result" {
     let expected = pulse_ui.ColorFilter.saturation(0.0).apply(primary) ?? primary
     assert has_text(f.display_list, "Saturation ${expected.to_argb32()}")
 }
+
+// ---------------------------------------------------------------------------
+// T-050 Metal GPU + native macOS window verification
+// ---------------------------------------------------------------------------
+
+test "metal-check verifies Metal GPU pixels, macOS window and NSAccessibility" {
+    provide { std.sys.Host, pulse_macos.Host, pulse_metal.MetalHost } {
+        assert run_metal_check()?
+    }
+}

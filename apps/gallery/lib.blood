@@ -1026,8 +1026,134 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     w.failed == 0
 }
 
+fn host_pixel(c: pulse_display_list.Color) -> u32 {
+    (c.red().to_u32() << 24) | (c.green().to_u32() << 16) | (c.blue().to_u32() << 8) | c.alpha().to_u32()
+}
+
+fn surface_matches_host(handle: i32, surface: pulse_rasterizer.Surface) -> bool needs { pulse_macos.Host } {
+    if pulse_macos.surface_size(handle) != pulse_geometry.Size.new(surface.width.to_f64(), surface.height.to_f64()) {
+        return false
+    }
+    for y in 0..surface.height {
+        for x in 0..surface.width {
+            if pulse_macos.pixel(handle, x.to_i32(), y.to_i32()) != host_pixel(surface.get_pixel(x, y)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn drain_host_pointers(handle: i32, mut app: GalleryApp) -> Vec<pulse_widgets.ActionTap> needs { pulse_macos.Host } fails { pulse_foundation.FoundationError } {
+    let taps = Vec.new<pulse_widgets.ActionTap>()
+    loop {
+        if pulse_macos.poll_pointer(handle) is .Some(p) {
+            let pos = pulse_geometry.Offset.new(p.x, p.y)
+            let event = match p.phase {
+                1 => pulse_gestures.PointerEvent.down(1, pos),
+                2 => pulse_gestures.PointerEvent.move_ev(1, pos, pulse_geometry.OFFSET_ZERO),
+                3 => pulse_gestures.PointerEvent.up(1, pos),
+                _ => pulse_gestures.PointerEvent.cancel(1, pos),
+            }
+            for t in app.engine.dispatch_pointer(event) {
+                let _ = app.handle_tap(t)?
+                taps.push(t.clone())
+            }
+        } else {
+            break
+        }
+    }
+    taps
+}
+
+/// Open a native macOS window, rasterize the gallery home frame with the Metal
+/// GPU backend, present those pixels on the AppKit surface, and verify
+/// NSAccessibility plus a host pointer tap through to `/counter`.
+pub fn run_metal_check() -> bool needs { std.sys.Stdio, pulse_macos.Host, pulse_metal.MetalHost } fails { std.sys.IoError, pulse_foundation.FoundationError, std.Malformed, pulse_metal.MetalError } {
+    let w = Walk { failed: 0, lines: Vec.new<str>() }
+    record(mut w, "Metal device is available", pulse_macos.metal_available())
+    let name = pulse_macos.metal_device_name()?
+    record(mut w, "Metal device reports a name", name.len() > 0)
+
+    let handle = pulse_macos.open(800, 600, true)
+    record(mut w, "native macOS window opens", handle != 0 && pulse_macos.has_window(handle))
+    if handle == 0 {
+        let summary = "Pulse Gallery Metal check\n"
+        summary.push("steps=${w.lines.len()} failed=${w.failed}\n")
+        for line in w.lines {
+            summary.push(line)
+            summary.push("\n")
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str(summary))?
+        return false
+    }
+    defer pulse_macos.close(handle)
+
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = app.pump(ms(16))?
+    pulse_macos.sync(handle, f.semantics_update)?
+    let before = pulse_macos.metal_shader_runs()
+    let hash = pulse_macos.raster_metal(handle, f.display_list, pulse_display_list.COLOR_WHITE)?
+    let gpu = pulse_metal.MetalRasterizer.rasterize_display_list(f.display_list, 800, 600, pulse_display_list.COLOR_WHITE)?
+    let counter = find_button(f.semantics_update, "Counter Demo")
+    record(mut w, "Metal kernels submitted for the home frame", pulse_macos.metal_shader_runs() > before && hash != 0)
+    record(mut w, "macOS surface pixels match the Metal GPU surface", surface_matches_host(handle, gpu))
+    record(mut w, "home Metal surface is non-empty", gpu.count_non_color_pixels(pulse_display_list.COLOR_WHITE) > 0)
+
+    let ax_ok = match counter {
+        .Some(n) => pulse_macos.matches(handle, n.id.raw, true, n.label, n.value)? && pulse_macos.frame_matches(handle, n.id.raw, n.rect),
+        .None => false,
+    }
+    record(mut w, "NSAccessibility exposes Counter Demo on the Metal surface", ax_ok)
+
+    match counter {
+        .Some(n) => {
+            let p = n.rect.center()
+            pulse_macos.send(handle, p.dx, p.dy, 1)
+            pulse_macos.send(handle, p.dx, p.dy, 3)
+            for _ in 0..8 {
+                let _ = pulse_macos.pump(handle)
+            }
+            let taps = drain_host_pointers(handle, mut app)?
+            let f2 = app.pump(ms(16))?
+            pulse_macos.sync(handle, f2.semantics_update)?
+            let hash2 = pulse_macos.raster_metal(handle, f2.display_list, pulse_display_list.COLOR_WHITE)?
+            let gpu2 = pulse_metal.MetalRasterizer.rasterize_display_list(f2.display_list, 800, 600, pulse_display_list.COLOR_WHITE)?
+            record(mut w, "host pointer tap pushes /counter", did_tap(taps, NAV_COUNTER) && app.route() == "/counter")
+            record(mut w, "counter Metal frame presents on the macOS surface", hash2 != 0 && hash2 != hash && surface_matches_host(handle, gpu2))
+            let count_ax = match find_button(f2.semantics_update, "Count 0") {
+                .Some(b) => pulse_macos.matches(handle, b.id.raw, true, b.label, b.value)?,
+                .None => false,
+            }
+            record(mut w, "NSAccessibility updates to the counter screen", count_ax && has_text(f2.display_list, "Count 0"))
+        },
+        .None => {
+            record(mut w, "host pointer tap pushes /counter", false)
+            record(mut w, "counter Metal frame presents on the macOS surface", false)
+            record(mut w, "NSAccessibility updates to the counter screen", false)
+        },
+    }
+
+    let summary = "Pulse Gallery Metal check\n"
+    summary.push("device=$name\n")
+    summary.push("steps=${w.lines.len()} failed=${w.failed}\n")
+    for line in w.lines {
+        summary.push(line)
+        summary.push("\n")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(summary))?
+    w.failed == 0
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, pulse_macos.Host, pulse_metal.MetalHost } {
+        let args = std.os.args()
+        for a in args {
+            if a == "--metal-check" {
+                return if run_metal_check() ?? false { 0 } else { 1 }
+            }
+        }
         if run_walkthrough() ?? false { 0 } else { 1 }
     }
 }
