@@ -5,8 +5,10 @@ namespace pulse_rasterizer
 //   engine/src/flutter/lib/ui/painting.dart  Shadow.convertRadiusToSigma
 //     radius > 0 ? radius * 0.57735 + 0.5 : 0
 // Flutter Authors, BSD-3-Clause, THIRD_PARTY_NOTICES.md.
-// Blur is a separable Gaussian of the inflated, offset RRect mask so the
-// software and Metal paths can share one deterministic kernel.
+// Blur is a separable Gaussian (radius ceil(3σ)) of the inflated, offset RRect
+// mask sampled over the surface padded by that radius, so off-surface parts of
+// the caster contribute exactly as in Flutter. The software and Metal paths
+// share this one deterministic kernel.
 
 /// Port of `dart:ui` `Shadow` / Flutter `BoxShadow` (normal blur style).
 @derive(Copy, Eq, Show)
@@ -30,9 +32,8 @@ priv fn gauss(x: f64, sigma: f64) -> f64 {
     std.f64.exp(-(x * x) / (2.0 * sigma * sigma))
 }
 
-priv fn blur_mask(src: Vec<f64>, width: u32, height: u32, sigma: f64) -> Vec<f64> {
-    if sigma <= 0.0 { return src.clone() }
-    let radius = std.f64.ceil(sigma * 3.0).to_u64()
+/// Normalized Gaussian taps for offsets `-radius..=radius`.
+priv fn gaussian_kernel(sigma: f64, radius: u64) -> Vec<f64> {
     let kernel = Vec.new<f64>()
     let sum: f64 = 0.0
     for i in 0..(radius * 2 + 1) {
@@ -43,55 +44,78 @@ priv fn blur_mask(src: Vec<f64>, width: u32, height: u32, sigma: f64) -> Vec<f64
     for i in 0..kernel.len() {
         kernel[i] = kernel[i] / sum
     }
-    let tmp = std.Vec.filled<f64>(src.len(), 0.0)
-    for y in 0..height.to_u64() {
-        for x in 0..width.to_u64() {
-            let acc: f64 = 0.0
-            for k in 0..kernel.len() {
-                let sx = x.to_i64() + k.to_i64() - radius.to_i64()
-                if sx >= 0 && sx < width.to_i64() {
-                    acc = acc + src[y * width.to_u64() + sx.to_u64()] * kernel[k]
-                }
-            }
-            tmp[y * width.to_u64() + x] = acc
-        }
-    }
-    let out = std.Vec.filled<f64>(src.len(), 0.0)
-    for y in 0..height.to_u64() {
-        for x in 0..width.to_u64() {
-            let acc: f64 = 0.0
-            for k in 0..kernel.len() {
-                let sy = y.to_i64() + k.to_i64() - radius.to_i64()
-                if sy >= 0 && sy < height.to_i64() {
-                    acc = acc + tmp[sy.to_u64() * width.to_u64() + x] * kernel[k]
-                }
-            }
-            out[y * width.to_u64() + x] = acc
-        }
-    }
-    move out
+    move kernel
+}
+
+/// Pixel index range `[lo, hi)` (in a domain of `n` pixels whose pixel 0 has
+/// its left edge at device coordinate `-pad`) whose centers can lie in
+/// `[a, b)`. Non-finite edges clamp to the domain.
+priv fn domain_range(a: f64, b: f64, pad: u64, n: u64) -> std.Range {
+    let lo = std.f64.ceil(a - 0.5) + pad.to_f64()
+    let hi = std.f64.ceil(b - 0.5) + pad.to_f64()
+    let l = if !(lo > 0.0) { 0 } else if lo >= n.to_f64() { n } else { lo.to_u64() }
+    let h = if !(hi > 0.0) { 0 } else if hi >= n.to_f64() { n } else { hi.to_u64() }
+    if h < l { l..l } else { l..h }
 }
 
 /// Blurred coverage mask (0..1) for `shadow` over a `width`×`height` surface.
 /// This single deterministic f64 kernel is the ground truth shared by the software
 /// and Metal paths (see `box_shadow_alphas`).
+///
+/// Flutter blurs the whole caster regardless of the viewport, so the caster is
+/// sampled over the surface padded by the kernel radius `ceil(3σ)` on every side:
+/// every tap the separable blur reads for an on-surface pixel is then a real
+/// sample of the caster, and the result equals blurring the unbounded plane.
 pub fn box_shadow_mask(width: u32, height: u32, shape: pulse_geometry.RRect, shadow: BoxShadow) -> Vec<f64> {
-    let count = width.to_u64() * height.to_u64()
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let count = w * h
     if shadow.color.is_transparent() {
         return std.Vec.filled<f64>(count, 0.0)
     }
     let caster = shape.inflate(shadow.spread_radius).shift(shadow.offset)
-    let mask = std.Vec.filled<f64>(count, 0.0)
-    for y in 0..height.to_u64() {
-        for x in 0..width.to_u64() {
-            let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    let sigma = convert_radius_to_sigma(shadow.blur_radius)
+    let pad: u64 = if sigma > 0.0 { std.f64.ceil(sigma * 3.0).to_u64() } else { 0 }
+    let ew = w + pad * 2
+    let eh = h + pad * 2
+    let mask = std.Vec.filled<f64>(ew * eh, 0.0)
+    for ey in domain_range(caster.top, caster.bottom, pad, eh) {
+        let py = ey.to_f64() - pad.to_f64() + 0.5
+        for ex in domain_range(caster.left, caster.right, pad, ew) {
+            let p = pulse_geometry.Offset.new(ex.to_f64() - pad.to_f64() + 0.5, py)
             if caster.contains(p) {
-                mask[y * width.to_u64() + x] = 1.0
+                mask[ey * ew + ex] = 1.0
             }
         }
     }
-    let sigma = convert_radius_to_sigma(shadow.blur_radius)
-    blur_mask(mask, width, height, sigma)
+    if pad == 0 {
+        return move mask
+    }
+    let kernel = gaussian_kernel(sigma, pad)
+    // Horizontal pass over every padded row, output columns = surface columns.
+    // Surface column x reads padded columns x..=x+2*pad.
+    let tmp = std.Vec.filled<f64>(w * eh, 0.0)
+    for ey in 0..eh {
+        for x in 0..w {
+            let acc: f64 = 0.0
+            for k in 0..kernel.len() {
+                acc = acc + mask[ey * ew + x + k] * kernel[k]
+            }
+            tmp[ey * w + x] = acc
+        }
+    }
+    // Vertical pass: surface row y reads padded rows y..=y+2*pad.
+    let out = std.Vec.filled<f64>(count, 0.0)
+    for y in 0..h {
+        for x in 0..w {
+            let acc: f64 = 0.0
+            for k in 0..kernel.len() {
+                acc = acc + tmp[(y + k) * w + x] * kernel[k]
+            }
+            out[y * w + x] = acc
+        }
+    }
+    move out
 }
 
 /// Per-pixel shadow alpha (0..255) over `width`×`height`, quantized from the shared

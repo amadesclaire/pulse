@@ -275,3 +275,87 @@ test "GPU empty gradient is a no-op like software" {
         assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0).matches
     }
 }
+
+test "GPU fill edge just past a pixel center matches software exactly" {
+    // Reviewer repro (T-043 round 3): f32 edge conversion flipped column x=2.
+    provide { MetalHost } {
+        let c = pulse_display_list.Canvas.new()
+        c.draw_rect(pulse_geometry.Rect.from_ltrb(2.50000001, 1.0, 6.0, 6.0), pulse_display_list.Paint.fill(INK))
+        let dl = c.build()
+        let sw = pulse_rasterizer.SoftwareRasterizer.rasterize_display_list(dl, 8, 8, BG)
+        let gpu = MetalRasterizer.rasterize_display_list(dl, 8, 8, BG)?
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert diff.differing_pixels == 0
+        assert sw.get_pixel(2, 3) == BG && sw.get_pixel(3, 3) == INK
+    }
+}
+
+test "GPU fractional rrect stroke fills and clips match software exactly" {
+    provide { MetalHost } {
+        let c = pulse_display_list.Canvas.new()
+        let _a = c.save()
+        c.clip_rrect(pulse_geometry.RRect.from_ltrb_xy(0.3, 1.7, 31.2, 30.9, 7.4, 5.1))
+        c.clip_rect(pulse_geometry.Rect.from_ltrb(0.0, 0.49999999, 29.50000001, 32.0))
+        c.clip_rrect(pulse_geometry.RRect.from_ltrb_xy(2.50000001, 0.0, 32.0, 27.49999999, 9.0, 9.0))
+        c.draw_rrect(pulse_geometry.RRect.from_ltrb_xy(1.1, 1.1, 30.6, 30.6, 10.2, 4.7), pulse_display_list.Paint.stroke(INK, 2.3))
+        c.draw_rrect(pulse_geometry.RRect.from_ltrb_xy(6.25, 6.75, 25.333333, 24.1, 5.5000001, 4.4999999), pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED))
+        c.draw_rect(pulse_geometry.Rect.from_ltrb(2.50000001, 1.0, 12.49999999, 12.0), pulse_display_list.Paint.stroke(pulse_display_list.COLOR_BLUE, 1.0000001))
+        c.draw_rect(pulse_geometry.Rect.from_ltrb(14.5, 14.5, 18.5, 18.5), pulse_display_list.Paint.fill(pulse_display_list.Color.new(0x8000ff00)))
+        c.restore()
+        c.draw_text("Q", pulse_geometry.Offset.new(17.3, 17.7), pulse_display_list.TextStyle.new().with_font_size(9.1).with_color(INK))
+        let dl = c.build()
+        let sw = pulse_rasterizer.SoftwareRasterizer.rasterize_display_list(dl, 32, 32, BG)
+        let gpu = MetalRasterizer.rasterize_display_list(dl, 32, 32, BG)?
+        assert sw.count_non_color_pixels(BG) > 100
+        let diff = pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0)
+        assert diff.differing_pixels == 0
+    }
+}
+
+test "GPU gradient rect with fractional edges matches software coverage" {
+    provide { MetalHost } {
+        let g = pulse_rasterizer.LinearGradient.linear(
+            pulse_geometry.Offset.new(0.0, 0.0),
+            pulse_geometry.Offset.new(0.0, 8.0),
+            [INK, INK],
+            [],
+            pulse_rasterizer.TileMode.Clamp)
+        let rect = pulse_geometry.Rect.from_ltrb(2.50000001, 0.49999999, 6.49999999, 7.50000001)
+        let sw = pulse_rasterizer.Surface.new(8, 8, BG)
+        pulse_rasterizer.draw_linear_gradient(mut sw, rect, g)
+        let gpu = pulse_rasterizer.Surface.new(8, 8, BG)
+        fill_linear_gradient(mut gpu, rect, g)?
+        assert pulse_rasterizer.GoldenDiff.diff_surfaces(sw, gpu, 0).differing_pixels == 0
+        assert sw.get_pixel(2, 3) == BG && sw.get_pixel(3, 3) == INK && sw.get_pixel(6, 3) == BG
+    }
+}
+
+test "GPU shadow crossing the surface edge matches the on-screen reference" {
+    provide { MetalHost } {
+        let shadow = pulse_rasterizer.BoxShadow.new(INK, pulse_geometry.OFFSET_ZERO, 10.0, 0.0)
+        let gpu = pulse_rasterizer.Surface.new(16, 16, BG)
+        fill_box_shadow(mut gpu, pulse_geometry.RRect.from_ltrb_xy(-40.0, -40.0, 8.0, 8.0, 0.0, 0.0), shadow)?
+        let full = pulse_rasterizer.Surface.new(96, 96, BG)
+        pulse_rasterizer.draw_box_shadow(mut full, pulse_geometry.RRect.from_ltrb_xy(0.0, 0.0, 48.0, 48.0, 0.0, 0.0), shadow)
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                assert gpu.get_pixel(x, y) == full.get_pixel(x + 40, y + 40)
+            }
+        }
+    }
+}
+
+test "GPU gradient with non-finite geometry paints nothing like software" {
+    provide { MetalHost } {
+        let g = pulse_rasterizer.LinearGradient.linear(
+            pulse_geometry.Offset.new(-std.f64.INFINITY, 0.0),
+            pulse_geometry.Offset.new(8.0, 0.0),
+            [INK, BG],
+            [],
+            pulse_rasterizer.TileMode.Clamp)
+        let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 8.0)
+        let gpu = pulse_rasterizer.Surface.new(8, 8, pulse_display_list.COLOR_RED)
+        fill_linear_gradient(mut gpu, rect, g)?
+        assert gpu == pulse_rasterizer.Surface.new(8, 8, pulse_display_list.COLOR_RED)
+    }
+}

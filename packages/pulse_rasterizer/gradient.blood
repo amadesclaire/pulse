@@ -113,6 +113,12 @@ pub fn sample_stops(colors: Vec<pulse_display_list.Color>, stops: Vec<f64>, t: f
     if t >= stops[last] {
         return colors[last]
     }
+    // NaN fails every comparison above; Flutter's `lastIndexWhere` would return
+    // -1 and throw. Pulse paints nothing (transparent) instead of reading past
+    // the end of `stops`.
+    if t.is_nan() {
+        return pulse_display_list.COLOR_TRANSPARENT
+    }
     let i: u64 = last
     while stops[i] > t {
         i = i - 1
@@ -142,26 +148,27 @@ pub fn RadialGradient.sample(g: RadialGradient, p: pulse_geometry.Offset) -> Opt
     }
 }
 
-priv fn pixel_edge(v: f64) -> u64 {
-    std.f64.ceil(v - 0.5).to_u64()
+/// Gradient geometry that can produce NaN parameters (non-finite start, end,
+/// center or radius) paints nothing on every backend.
+pub fn LinearGradient.is_finite(g: LinearGradient) -> bool {
+    g.start.is_finite() && g.end.is_finite()
 }
 
-priv fn paint_bounds(s: Surface, rect: pulse_geometry.Rect) -> pulse_geometry.Rect {
-    rect.intersect(pulse_geometry.Rect.from_ltrb(0.0, 0.0, s.width.to_f64(), s.height.to_f64()))
+pub fn RadialGradient.is_finite(g: RadialGradient) -> bool {
+    g.center.is_finite() && g.radius.is_finite()
 }
 
 /// Fill `rect` with a linear gradient, sampling pixel centers.
 pub fn draw_linear_gradient(mut s: Surface, rect: pulse_geometry.Rect, g: LinearGradient) {
-    let bounds = paint_bounds(s, rect)
-    if bounds.is_empty() || !bounds.is_finite() { return }
-    for y in pixel_edge(bounds.top)..pixel_edge(bounds.bottom) {
-        for x in pixel_edge(bounds.left)..pixel_edge(bounds.right) {
-            if x >= s.width.to_u64() || y >= s.height.to_u64() { continue }
+    if g.colors.len() == 0 || !g.is_finite() { return }
+    let b = pixel_bounds(s.width, s.height, rect)
+    if b.is_empty() { return }
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
             let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            if p.dx < rect.left || p.dx >= rect.right || p.dy < rect.top || p.dy >= rect.bottom { continue }
             match g.sample(p) {
                 .None => {},
-                .Some(c) => s.blend_pixel(x.to_u32(), y.to_u32(), c),
+                .Some(c) => s.blend_pixel(x, y, c),
             }
         }
     }
@@ -169,16 +176,15 @@ pub fn draw_linear_gradient(mut s: Surface, rect: pulse_geometry.Rect, g: Linear
 
 /// Fill `rect` with a radial gradient, sampling pixel centers.
 pub fn draw_radial_gradient(mut s: Surface, rect: pulse_geometry.Rect, g: RadialGradient) {
-    let bounds = paint_bounds(s, rect)
-    if bounds.is_empty() || !bounds.is_finite() { return }
-    for y in pixel_edge(bounds.top)..pixel_edge(bounds.bottom) {
-        for x in pixel_edge(bounds.left)..pixel_edge(bounds.right) {
-            if x >= s.width.to_u64() || y >= s.height.to_u64() { continue }
+    if g.colors.len() == 0 || !g.is_finite() { return }
+    let b = pixel_bounds(s.width, s.height, rect)
+    if b.is_empty() { return }
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
             let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            if p.dx < rect.left || p.dx >= rect.right || p.dy < rect.top || p.dy >= rect.bottom { continue }
             match g.sample(p) {
                 .None => {},
-                .Some(c) => s.blend_pixel(x.to_u32(), y.to_u32(), c),
+                .Some(c) => s.blend_pixel(x, y, c),
             }
         }
     }

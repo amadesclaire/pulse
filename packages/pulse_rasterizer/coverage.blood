@@ -1,0 +1,115 @@
+namespace pulse_rasterizer
+
+// Single-source pixel coverage for solid fills and gradients (T-043).
+//
+// Every inside/outside decision is made here in f64 with the same predicates
+// the per-pixel software loop used (`RRect.contains` at pixel centers, half-open
+// edges). The software rasterizer and the Metal backend both consume the result,
+// so a GPU kernel never re-derives geometry in f32. This mirrors Impeller, where
+// geometry is tessellated on the CPU (`Geometry::GetPositionBuffer`) and the GPU
+// only shades and blends covered pixels (solid_color_contents.cc).
+
+/// Per-row half-open pixel spans for one draw. Row `r` (device row `top + r`)
+/// paints `x0 <= x < x1` except the hole `h0 <= x < h1` (a stroke's inner shape).
+/// Valid because the shape, every rounded clip and the stroke's inner shape are
+/// convex, so each row of pixel centers they cover is contiguous.
+@derive(Eq, Show)
+pub struct CoverageSpans {
+    pub top: u32
+    pub row_count: u32
+    /// Four entries per row: `x0, x1, h0, h1`.
+    pub spans: Vec<i32>
+}
+
+/// Integer pixel rectangle `x0 <= x < x1`, `y0 <= y < y1`.
+@derive(Copy, Eq, Show)
+pub struct PixelBounds {
+    pub x0: u32
+    pub y0: u32
+    pub x1: u32
+    pub y1: u32
+}
+
+pub fn PixelBounds.is_empty(b: PixelBounds) -> bool {
+    b.x0 >= b.x1 || b.y0 >= b.y1
+}
+
+/// First pixel whose center reaches the half-open boundary `v`, clamped at 0.
+priv fn center_edge(v: f64) -> u64 {
+    let e = std.f64.ceil(v - 0.5)
+    if e <= 0.0 { 0 } else { e.to_u64() }
+}
+
+/// Pixels whose centers lie in `rect ∩ [0, width) × [0, height)`.
+pub fn pixel_bounds(width: u32, height: u32, rect: pulse_geometry.Rect) -> PixelBounds {
+    let none = PixelBounds { x0: 0, y0: 0, x1: 0, y1: 0 }
+    let b = rect.intersect(pulse_geometry.Rect.from_ltrb(0.0, 0.0, width.to_f64(), height.to_f64()))
+    if b.is_empty() || !b.is_finite() { return none }
+    let x1 = std.num.min(center_edge(b.right), width.to_u64())
+    let y1 = std.num.min(center_edge(b.bottom), height.to_u64())
+    PixelBounds { x0: center_edge(b.left).to_u32(), y0: center_edge(b.top).to_u32(), x1: x1.to_u32(), y1: y1.to_u32() }
+}
+
+priv fn center(x: u64, py: f64) -> pulse_geometry.Offset {
+    pulse_geometry.Offset.new(x.to_f64() + 0.5, py)
+}
+
+priv fn covers(square: bool, outer: pulse_geometry.RRect, curves: Vec<pulse_geometry.RRect>, p: pulse_geometry.Offset) -> bool {
+    if !square && !outer.contains(p) { return false }
+    for curve in curves {
+        if !curve.contains(p) { return false }
+    }
+    true
+}
+
+/// Coverage of `shape` drawn with `paint` inside the device `clip` rectangle and
+/// every rounded clip in `curves`. Stroke geometry follows the software
+/// rasterizer: outer = shape inflated by half the stroke width (square corners
+/// stay square), inner hole = radii-scaled shape deflated by the same amount.
+pub fn coverage_spans(clip: pulse_geometry.Rect, curves: Vec<pulse_geometry.RRect>, shape: pulse_geometry.RRect, paint: pulse_display_list.Paint) -> CoverageSpans {
+    let outer = shape
+    let inner = shape
+    let stroke = paint.style == pulse_display_list.PaintingStyle.Stroke
+    let square = shape.is_rect()
+    if stroke {
+        let half = if paint.stroke_width == 0.0 { 0.5 } else { paint.stroke_width / 2.0 }
+        if square {
+            outer = pulse_geometry.RRect.from_rect_xy(shape.outer_rect().inflate(half), 0.0, 0.0)
+        } else {
+            outer = shape.scale_radii().inflate(half)
+        }
+        inner = shape.scale_radii().deflate(half)
+    }
+    let spans = Vec.new<i32>()
+    let bounds = clip.intersect(outer.outer_rect())
+    if bounds.is_empty() || !bounds.is_finite() {
+        return CoverageSpans { top: 0, row_count: 0, spans: move spans }
+    }
+    let left = center_edge(bounds.left)
+    let right = center_edge(bounds.right)
+    let top = center_edge(bounds.top)
+    let bottom = center_edge(bounds.bottom)
+    if bottom <= top {
+        return CoverageSpans { top: 0, row_count: 0, spans: move spans }
+    }
+    for y in top..bottom {
+        let py = y.to_f64() + 0.5
+        let a = left
+        while a < right && !covers(square, outer, curves, center(a, py)) { a = a + 1 }
+        let b = right
+        while b > a && !covers(square, outer, curves, center(b - 1, py)) { b = b - 1 }
+        let h0 = a
+        let h1 = a
+        if stroke {
+            h0 = a
+            while h0 < b && !inner.contains(center(h0, py)) { h0 = h0 + 1 }
+            h1 = b
+            while h1 > h0 && !inner.contains(center(h1 - 1, py)) { h1 = h1 - 1 }
+        }
+        spans.push(a.to_i32())
+        spans.push(b.to_i32())
+        spans.push(h0.to_i32())
+        spans.push(h1.to_i32())
+    }
+    CoverageSpans { top: top.to_u32(), row_count: (bottom - top).to_u32(), spans: move spans }
+}

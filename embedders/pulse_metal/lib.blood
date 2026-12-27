@@ -15,19 +15,13 @@ extern service MetalHost {
     fn is_available() -> i32 = "pulse_metal_is_available"
     fn device_name(mut out: [u8]) -> i32 = "pulse_metal_device_name"
     fn shader_runs() -> u64 = "pulse_metal_shader_runs"
-    fn fill(mut pixels: [u8], width: u32, height: u32,
-            left: f64, top: f64, right: f64, bottom: f64,
-            cr: u8, cg: u8, cb: u8, ca: u8,
-            clip_l: f64, clip_t: f64, clip_r: f64, clip_b: f64,
-            stroke: i32, stroke_width: f64, is_rrect: i32,
-            radii: [f64], clips: [f64]) -> i32 = "pulse_metal_fill"
+    fn fill(mut pixels: [u8], width: u32, height: u32, top: u32, rows: u32,
+            cr: u8, cg: u8, cb: u8, ca: u8, spans: [i32]) -> i32 = "pulse_metal_fill"
     fn gradient(mut pixels: [u8], width: u32, height: u32,
-                left: f64, top: f64, right: f64, bottom: f64,
+                x0: u32, y0: u32, x1: u32, y1: u32,
                 start_x: f64, start_y: f64, end_x: f64, end_y: f64,
                 tile_mode: i32, radial: i32, radius: f64,
-                stops: [f64], colors: [u8],
-                clip_l: f64, clip_t: f64, clip_r: f64, clip_b: f64,
-                clips: [f64]) -> i32 = "pulse_metal_gradient"
+                stops: [f64], colors: [u8]) -> i32 = "pulse_metal_gradient"
     fn shadow(mut pixels: [u8], width: u32, height: u32,
               cr: u8, cg: u8, cb: u8, ca: u8, alphas: [u8]) -> i32 = "pulse_metal_shadow"
 }
@@ -52,38 +46,6 @@ pub fn device_name() -> str needs { MetalHost } fails { std.Malformed, MetalErro
 priv fn check(code: i32) -> i32 fails { MetalError } {
     if code < 0 { fail MetalError.Native { code } }
     code
-}
-
-priv fn radii_of(r: pulse_geometry.RRect) -> Vec<f64> {
-    let v = Vec.with_capacity<f64>(8)
-    v.push(r.tl.x)
-    v.push(r.tl.y)
-    v.push(r.tr.x)
-    v.push(r.tr.y)
-    v.push(r.br.x)
-    v.push(r.br.y)
-    v.push(r.bl.x)
-    v.push(r.bl.y)
-    move v
-}
-
-priv fn pack_clips(curves: Vec<pulse_geometry.RRect>) -> Vec<f64> {
-    let v = Vec.new<f64>()
-    for c in curves {
-        v.push(c.left)
-        v.push(c.top)
-        v.push(c.right)
-        v.push(c.bottom)
-        v.push(c.tl.x)
-        v.push(c.tl.y)
-        v.push(c.tr.x)
-        v.push(c.tr.y)
-        v.push(c.br.x)
-        v.push(c.br.y)
-        v.push(c.bl.x)
-        v.push(c.bl.y)
-    }
-    move v
 }
 
 priv fn tile_code(mode: pulse_rasterizer.TileMode) -> i32 {
@@ -112,51 +74,39 @@ pub fn fill_rect(mut s: pulse_rasterizer.Surface, rect: pulse_geometry.Rect, col
         pulse_geometry.Rect.from_ltrb(0.0, 0.0, s.width.to_f64(), s.height.to_f64()), Vec.new<pulse_geometry.RRect>())?
 }
 
+/// Coverage is decided on the CPU in f64 by the same `coverage_spans` the
+/// software rasterizer uses; the GPU kernel blends exactly those pixels.
 priv fn fill_shape(mut s: pulse_rasterizer.Surface, shape: pulse_geometry.RRect, paint: pulse_display_list.Paint, clip: pulse_geometry.Rect, curves: Vec<pulse_geometry.RRect>) -> i32 needs { MetalHost } fails { MetalError } {
-    let positive = pulse_geometry.Rect.from_ltrb(
-        std.f64.min(shape.left, shape.right), std.f64.min(shape.top, shape.bottom),
-        std.f64.max(shape.left, shape.right), std.f64.max(shape.top, shape.bottom))
-    let radii = radii_of(shape)
-    let clips = pack_clips(curves)
-    let stroke: i32 = if paint.style == pulse_display_list.PaintingStyle.Stroke { 1 } else { 0 }
-    let is_rrect: i32 = if shape.is_rect() { 0 } else { 1 }
+    let cov = pulse_rasterizer.coverage_spans(clip, curves, shape, paint)
+    if cov.row_count == 0 || paint.color.is_transparent() { return 0 }
     check(MetalHost.fill(
-        mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height,
-        positive.left, positive.top, positive.right, positive.bottom,
+        mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height, cov.top, cov.row_count,
         paint.color.red(), paint.color.green(), paint.color.blue(), paint.color.alpha(),
-        clip.left, clip.top, clip.right, clip.bottom,
-        stroke, paint.stroke_width, is_rrect,
-        radii, clips))?
+        cov.spans))?
 }
 
 pub fn fill_linear_gradient(mut s: pulse_rasterizer.Surface, rect: pulse_geometry.Rect, g: pulse_rasterizer.LinearGradient) -> i32 needs { MetalHost } fails { MetalError } {
-    if g.colors.len() == 0 {
-        return 0
-    }
-    let clips = Vec.new<f64>()
+    if g.colors.len() == 0 || !g.is_finite() { return 0 }
+    let b = pulse_rasterizer.pixel_bounds(s.width, s.height, rect)
+    if b.is_empty() { return 0 }
     check(MetalHost.gradient(
         mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height,
-        rect.left, rect.top, rect.right, rect.bottom,
+        b.x0, b.y0, b.x1, b.y1,
         g.start.dx, g.start.dy, g.end.dx, g.end.dy,
         tile_code(g.tile_mode), 0, 0.0,
-        g.stops, color_bytes(g.colors),
-        0.0, 0.0, s.width.to_f64(), s.height.to_f64(),
-        clips))?
+        g.stops, color_bytes(g.colors)))?
 }
 
 pub fn fill_radial_gradient(mut s: pulse_rasterizer.Surface, rect: pulse_geometry.Rect, g: pulse_rasterizer.RadialGradient) -> i32 needs { MetalHost } fails { MetalError } {
-    if g.colors.len() == 0 {
-        return 0
-    }
-    let clips = Vec.new<f64>()
+    if g.colors.len() == 0 || !g.is_finite() { return 0 }
+    let b = pulse_rasterizer.pixel_bounds(s.width, s.height, rect)
+    if b.is_empty() { return 0 }
     check(MetalHost.gradient(
         mut std.Vec.view_of_mut(mut s.pixels), s.width, s.height,
-        rect.left, rect.top, rect.right, rect.bottom,
+        b.x0, b.y0, b.x1, b.y1,
         g.center.dx, g.center.dy, g.center.dx, g.center.dy,
         tile_code(g.tile_mode), 1, g.radius,
-        g.stops, color_bytes(g.colors),
-        0.0, 0.0, s.width.to_f64(), s.height.to_f64(),
-        clips))?
+        g.stops, color_bytes(g.colors)))?
 }
 
 pub fn fill_box_shadow(mut s: pulse_rasterizer.Surface, shape: pulse_geometry.RRect, shadow: pulse_rasterizer.BoxShadow) -> i32 needs { MetalHost } fails { MetalError } {

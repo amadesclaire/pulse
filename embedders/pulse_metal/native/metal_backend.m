@@ -1,6 +1,8 @@
 // Pulse macOS Metal GPU rasterizer. Context setup follows Impeller
 // impeller/renderer/backend/metal/context_mtl.mm (MTLCreateSystemDefaultDevice).
-// Solid fills follow impeller/entity/contents/solid_color_contents.cc.
+// Solid fills follow impeller/entity/contents/solid_color_contents.cc: geometry
+// (here: per-row coverage spans) is produced on the CPU in f64 and the GPU
+// shades/blends covered pixels.
 // Linear gradient t follows impeller/entity/shaders/gradients/linear_gradient_fill.frag.
 // Flutter Authors, BSD-3-Clause.
 #import <Foundation/Foundation.h>
@@ -12,25 +14,18 @@
 typedef struct {
     uint32_t width;
     uint32_t height;
-    float left, top, right, bottom;
-    float cr, cg, cb, ca;
-    float clip_l, clip_t, clip_r, clip_b;
-    float stroke;
-    float stroke_width;
-    float is_rrect;
-    float radii[8];
-    float clip_count;
+    uint32_t top;
+    uint32_t rows;
+    uint32_t cr, cg, cb, ca;
 } PulseFillUniforms;
 
 typedef struct {
     uint32_t width;
     uint32_t height;
-    float left, top, right, bottom;
+    uint32_t x0, y0, x1, y1;
     float start_x, start_y, end_x, end_y;
     float tile_mode;
     float color_count;
-    float clip_l, clip_t, clip_r, clip_b;
-    float clip_count;
     float radial;
     float radius;
 } PulseGradientUniforms;
@@ -58,56 +53,19 @@ static NSString *const kPulseMetalSource = @
 "#include <metal_stdlib>\n"
 "using namespace metal;\n"
 "struct FillU {\n"
-"  uint width; uint height;\n"
-"  float left, top, right, bottom;\n"
-"  float cr, cg, cb, ca;\n"
-"  float clip_l, clip_t, clip_r, clip_b;\n"
-"  float stroke; float stroke_width; float is_rrect;\n"
-"  float radii[8];\n"
-"  float clip_count;\n"
+"  uint width; uint height; uint top; uint rows;\n"
+"  uint cr, cg, cb, ca;\n"
 "};\n"
 "struct GradU {\n"
 "  uint width; uint height;\n"
-"  float left, top, right, bottom;\n"
+"  uint x0, y0, x1, y1;\n"
 "  float start_x, start_y, end_x, end_y;\n"
-"  float tile_mode; float color_count;\n"
-"  float clip_l, clip_t, clip_r, clip_b;\n"
-"  float clip_count; float radial; float radius;\n"
+"  float tile_mode; float color_count; float radial; float radius;\n"
 "};\n"
 "struct ShadowU {\n"
 "  uint width; uint height;\n"
 "  float cr, cg, cb, ca;\n"
 "};\n"
-"static float scale_min(float minv, float r1, float r2, float limit) {\n"
-"  float sum = r1 + r2;\n"
-"  if (sum > limit && sum != 0.0) return min(minv, limit / sum);\n"
-"  return minv;\n"
-"}\n"
-"static bool rrect_contains(float l, float t, float r, float b, thread float *radii, float px, float py) {\n"
-"  if (px < l || px >= r || py < t || py >= b) return false;\n"
-"  float w = r - l; float h = b - t;\n"
-"  float scale = 1.0;\n"
-"  scale = scale_min(scale, radii[7], radii[1], h);\n"
-"  scale = scale_min(scale, radii[0], radii[2], w);\n"
-"  scale = scale_min(scale, radii[3], radii[5], h);\n"
-"  scale = scale_min(scale, radii[4], radii[6], w);\n"
-"  float tlx = radii[0] * scale, tly = radii[1] * scale;\n"
-"  float trx = radii[2] * scale, tryv = radii[3] * scale;\n"
-"  float brx = radii[4] * scale, bry = radii[5] * scale;\n"
-"  float blx = radii[6] * scale, bly = radii[7] * scale;\n"
-"  float x = 0.0, y = 0.0, rx = 0.0, ry = 0.0;\n"
-"  if (px < l + tlx && py < t + tly) { x = px - l - tlx; y = py - t - tly; rx = tlx; ry = tly; }\n"
-"  else if (px > r - trx && py < t + tryv) { x = px - r + trx; y = py - t - tryv; rx = trx; ry = tryv; }\n"
-"  else if (px > r - brx && py > b - bry) { x = px - r + brx; y = py - b + bry; rx = brx; ry = bry; }\n"
-"  else if (px < l + blx && py > b - bly) { x = px - l - blx; y = py - b + bly; rx = blx; ry = bly; }\n"
-"  else return true;\n"
-"  if (rx <= 0.0 || ry <= 0.0) return false;\n"
-"  x = x / rx; y = y / ry;\n"
-"  return !(x * x + y * y > 1.0);\n"
-"}\n"
-"static bool square_contains(float l, float t, float r, float b, float px, float py) {\n"
-"  return px >= l && px < r && py >= t && py < b;\n"
-"}\n"
 "static uchar channel(uchar src, uchar dst, uint a, uint b) {\n"
 "  return (uchar)((src * a + dst * b + (a + b) / 2) / (a + b));\n"
 "}\n"
@@ -122,39 +80,20 @@ static NSString *const kPulseMetalSource = @
 "  px[1] = channel(sg, dg, a, b);\n"
 "  px[2] = channel(sb, db, a, b);\n"
 "}\n"
-"static bool clips_ok(float px, float py, float clip_l, float clip_t, float clip_r, float clip_b, float clip_count, constant float *clips) {\n"
-"  if (!(px >= clip_l && px < clip_r && py >= clip_t && py < clip_b)) return false;\n"
-"  int n = (int)clip_count;\n"
-"  for (int i = 0; i < n; i++) {\n"
-"    float rr[8];\n"
-"    for (int k = 0; k < 8; k++) rr[k] = clips[i*12+4+k];\n"
-"    if (!rrect_contains(clips[i*12+0], clips[i*12+1], clips[i*12+2], clips[i*12+3], rr, px, py)) return false;\n"
-"  }\n"
-"  return true;\n"
-"}\n"
+// Coverage arrives as per-row integer spans computed in f64 by
+// pulse_rasterizer.coverage_spans, so no geometry is re-derived in f32 here.
 "kernel void pulse_fill(device uchar *pixels [[buffer(0)]],\n"
 "                       constant FillU &u [[buffer(1)]],\n"
-"                       constant float *clips [[buffer(2)]],\n"
+"                       constant int *spans [[buffer(2)]],\n"
 "                       uint2 gid [[thread_position_in_grid]]) {\n"
-"  if (gid.x >= u.width || gid.y >= u.height) return;\n"
-"  float px = (float)gid.x + 0.5; float py = (float)gid.y + 0.5;\n"
-"  if (!clips_ok(px, py, u.clip_l, u.clip_t, u.clip_r, u.clip_b, u.clip_count, clips)) return;\n"
-"  float radii[8]; for (int i=0;i<8;i++) radii[i]=u.radii[i];\n"
-"  bool inside = false;\n"
-"  if (u.stroke > 0.5) {\n"
-"    float stroke_half = u.stroke_width == 0.0 ? 0.5 : u.stroke_width / 2.0;\n"
-"    float ol = u.left - stroke_half, ot = u.top - stroke_half, orr = u.right + stroke_half, ob = u.bottom + stroke_half;\n"
-"    float outer_r[8]; float inner_r[8];\n"
-"    for (int i=0;i<8;i++) { outer_r[i] = max(0.0, radii[i] + stroke_half); inner_r[i] = max(0.0, radii[i] - stroke_half); }\n"
-"    bool in_outer = u.is_rrect > 0.5 ? rrect_contains(ol, ot, orr, ob, outer_r, px, py) : square_contains(ol, ot, orr, ob, px, py);\n"
-"    float il = u.left + stroke_half, it = u.top + stroke_half, ir = u.right - stroke_half, ib = u.bottom - stroke_half;\n"
-"    bool in_inner = (ir > il && ib > it) && (u.is_rrect > 0.5 ? rrect_contains(il, it, ir, ib, inner_r, px, py) : square_contains(il, it, ir, ib, px, py));\n"
-"    inside = in_outer && !in_inner;\n"
-"  } else {\n"
-"    inside = u.is_rrect > 0.5 ? rrect_contains(u.left, u.top, u.right, u.bottom, radii, px, py) : square_contains(u.left, u.top, u.right, u.bottom, px, py);\n"
-"  }\n"
-"  if (!inside) return;\n"
-"  device uchar *p = pixels + ((gid.y * u.width + gid.x) * 4);\n"
+"  if (gid.x >= u.width || gid.y >= u.rows) return;\n"
+"  uint y = u.top + gid.y;\n"
+"  if (y >= u.height) return;\n"
+"  int x = (int)gid.x;\n"
+"  constant int *s = spans + gid.y * 4;\n"
+"  if (x < s[0] || x >= s[1]) return;\n"
+"  if (x >= s[2] && x < s[3]) return;\n"
+"  device uchar *p = pixels + ((y * u.width + gid.x) * 4);\n"
 "  blend(p, (uchar)u.cr, (uchar)u.cg, (uchar)u.cb, (uchar)u.ca);\n"
 "}\n"
 "static float tile_t(float t, float mode, thread bool *ok) {\n"
@@ -176,6 +115,7 @@ static NSString *const kPulseMetalSource = @
 "  if (t >= stops[n-1]) { int i=n-1; *a=(uchar)cols[i*4]; *r=(uchar)cols[i*4+1]; *g=(uchar)cols[i*4+2]; *b=(uchar)cols[i*4+3]; return; }\n"
 "  int i = n - 1;\n"
 "  while (i > 0 && stops[i] > t) i--;\n"
+"  if (i >= n - 1) { *r=*g=*b=*a=0; return; }\n"
 "  float span = stops[i+1]-stops[i];\n"
 "  float local = span == 0.0 ? 0.0 : (t-stops[i])/span;\n"
 "  float a0=cols[i*4]/255.0, r0=cols[i*4+1]/255.0, g0=cols[i*4+2]/255.0, b0=cols[i*4+3]/255.0;\n"
@@ -189,12 +129,10 @@ static NSString *const kPulseMetalSource = @
 "                           constant GradU &u [[buffer(1)]],\n"
 "                           constant float *stops [[buffer(2)]],\n"
 "                           constant float *cols [[buffer(3)]],\n"
-"                           constant float *clips [[buffer(4)]],\n"
 "                           uint2 gid [[thread_position_in_grid]]) {\n"
 "  if (gid.x >= u.width || gid.y >= u.height) return;\n"
+"  if (gid.x < u.x0 || gid.x >= u.x1 || gid.y < u.y0 || gid.y >= u.y1) return;\n"
 "  float px = (float)gid.x + 0.5; float py = (float)gid.y + 0.5;\n"
-"  if (!clips_ok(px, py, u.clip_l, u.clip_t, u.clip_r, u.clip_b, u.clip_count, clips)) return;\n"
-"  if (!(px >= u.left && px < u.right && py >= u.top && py < u.bottom)) return;\n"
 "  float t;\n"
 "  if (u.radial > 0.5) {\n"
 "    float dx = px - u.start_x; float dy = py - u.start_y;\n"
@@ -286,116 +224,81 @@ static int submit(void (^encode)(id<MTLComputeCommandEncoder>)) {
 }
 
 int32_t pulse_metal_fill(uint8_t *pixels, size_t pixels_len, uint32_t width, uint32_t height,
-                         double left, double top, double right, double bottom,
+                         uint32_t top, uint32_t rows,
                          uint8_t cr, uint8_t cg, uint8_t cb, uint8_t ca,
-                         double clip_l, double clip_t, double clip_r, double clip_b,
-                         int32_t stroke, double stroke_width, int32_t is_rrect,
-                         const double *radii, size_t radii_len,
-                         const double *clips, size_t clips_len) {
+                         const int32_t *spans, size_t spans_len) {
     if (!pixels || pixels_len < (size_t)width * (size_t)height * 4) return -1;
+    if (rows == 0 || width == 0) return 0;
+    if (!spans || spans_len < (size_t)rows * 4) return -1;
+    if ((uint64_t)top + rows > height) return -1;
     if (!pulse_metal_init()) return -3;
     PulseFillUniforms u;
     memset(&u, 0, sizeof(u));
-    u.width = width; u.height = height;
-    u.left = (float)left; u.top = (float)top; u.right = (float)right; u.bottom = (float)bottom;
+    u.width = width; u.height = height; u.top = top; u.rows = rows;
     u.cr = cr; u.cg = cg; u.cb = cb; u.ca = ca;
-    u.clip_l = (float)clip_l; u.clip_t = (float)clip_t; u.clip_r = (float)clip_r; u.clip_b = (float)clip_b;
-    u.stroke = stroke ? 1.f : 0.f;
-    u.stroke_width = (float)stroke_width;
-    u.is_rrect = is_rrect ? 1.f : 0.f;
-    if (radii && radii_len >= 8) {
-        for (int i = 0; i < 8; i++) u.radii[i] = (float)radii[i];
-    }
-    uint32_t clip_count = (uint32_t)(clips_len / 12);
-    u.clip_count = (float)clip_count;
-    // Upload a clip buffer sized to the real clip count so every rounded clip is
-    // applied (software has no limit; the GPU previously truncated at 8).
-    size_t clip_floats = (size_t)clip_count * 12;
-    if (clip_floats == 0) clip_floats = 1;
-    float *clip_f = (float *)calloc(clip_floats, sizeof(float));
-    if (!clip_f) return -1;
-    if (clips && clip_count > 0) {
-        for (uint32_t i = 0; i < clip_count * 12; i++) clip_f[i] = (float)clips[i];
-    }
-    size_t clip_bytes = clip_floats * sizeof(float);
+    size_t span_bytes = (size_t)rows * 4 * sizeof(int32_t);
     __block int rc = 0;
     @autoreleasepool {
         id<MTLBuffer> pix = [g_device newBufferWithBytes:pixels length:pixels_len options:MTLResourceStorageModeShared];
         id<MTLBuffer> uni = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> cl = [g_device newBufferWithBytes:clip_f length:clip_bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> sp = [g_device newBufferWithBytes:spans length:span_bytes options:MTLResourceStorageModeShared];
         rc = submit(^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:g_fill];
             [enc setBuffer:pix offset:0 atIndex:0];
             [enc setBuffer:uni offset:0 atIndex:1];
-            [enc setBuffer:cl offset:0 atIndex:2];
-            dispatch2d(g_fill, enc, width, height);
+            [enc setBuffer:sp offset:0 atIndex:2];
+            dispatch2d(g_fill, enc, width, rows);
         });
         if (rc == 0) memcpy(pixels, pix.contents, pixels_len);
     }
-    free(clip_f);
     return rc;
 }
 
 int32_t pulse_metal_gradient(uint8_t *pixels, size_t pixels_len, uint32_t width, uint32_t height,
-                             double left, double top, double right, double bottom,
+                             uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
                              double start_x, double start_y, double end_x, double end_y,
                              int32_t tile_mode, int32_t radial, double radius,
                              const double *stops, size_t stops_len,
-                             const uint8_t *colors, size_t colors_len,
-                             double clip_l, double clip_t, double clip_r, double clip_b,
-                             const double *clips, size_t clips_len) {
+                             const uint8_t *colors, size_t colors_len) {
     if (!pixels || pixels_len < (size_t)width * (size_t)height * 4) return -1;
-    if (!pulse_metal_init()) return -3;
+    if (x1 > width || y1 > height) return -1;
     uint32_t n = (uint32_t)stops_len;
-    if (n == 0 || colors_len < n * 4) return -1;
+    if (n == 0 || !stops || !colors || colors_len < (size_t)n * 4) return -1;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    if (!pulse_metal_init()) return -3;
     PulseGradientUniforms u;
     memset(&u, 0, sizeof(u));
     u.width = width; u.height = height;
-    u.left = (float)left; u.top = (float)top; u.right = (float)right; u.bottom = (float)bottom;
+    u.x0 = x0; u.y0 = y0; u.x1 = x1; u.y1 = y1;
     u.start_x = (float)start_x; u.start_y = (float)start_y;
     u.end_x = (float)end_x; u.end_y = (float)end_y;
     u.tile_mode = (float)tile_mode;
     u.color_count = (float)n;
-    u.clip_l = (float)clip_l; u.clip_t = (float)clip_t; u.clip_r = (float)clip_r; u.clip_b = (float)clip_b;
     u.radial = radial ? 1.f : 0.f;
     u.radius = (float)radius;
-    uint32_t clip_count = (uint32_t)(clips_len / 12);
-    u.clip_count = (float)clip_count;
-    // Upload a clip buffer sized to the real clip count so every rounded clip is
-    // applied (software has no limit; the GPU previously truncated at 8).
-    size_t clip_floats = (size_t)clip_count * 12;
-    if (clip_floats == 0) clip_floats = 1;
     float *stop_f = (float *)calloc(n, sizeof(float));
-    float *col_f = (float *)calloc(n * 4, sizeof(float));
-    float *clip_f = (float *)calloc(clip_floats, sizeof(float));
-    if (!stop_f || !col_f || !clip_f) { free(stop_f); free(col_f); free(clip_f); return -1; }
+    float *col_f = (float *)calloc((size_t)n * 4, sizeof(float));
+    if (!stop_f || !col_f) { free(stop_f); free(col_f); return -1; }
     for (uint32_t i = 0; i < n; i++) stop_f[i] = (float)stops[i];
     for (uint32_t i = 0; i < n * 4; i++) col_f[i] = (float)colors[i];
-    if (clips && clip_count > 0) {
-        for (uint32_t i = 0; i < clip_count * 12; i++) clip_f[i] = (float)clips[i];
-    }
-    size_t clip_bytes = clip_floats * sizeof(float);
     __block int rc = 0;
     @autoreleasepool {
         id<MTLBuffer> pix = [g_device newBufferWithBytes:pixels length:pixels_len options:MTLResourceStorageModeShared];
         id<MTLBuffer> uni = [g_device newBufferWithBytes:&u length:sizeof(u) options:MTLResourceStorageModeShared];
         id<MTLBuffer> st = [g_device newBufferWithBytes:stop_f length:n * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> co = [g_device newBufferWithBytes:col_f length:n * 4 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> cl = [g_device newBufferWithBytes:clip_f length:clip_bytes options:MTLResourceStorageModeShared];
+        id<MTLBuffer> co = [g_device newBufferWithBytes:col_f length:(size_t)n * 4 * sizeof(float) options:MTLResourceStorageModeShared];
         rc = submit(^(id<MTLComputeCommandEncoder> enc) {
             [enc setComputePipelineState:g_gradient];
             [enc setBuffer:pix offset:0 atIndex:0];
             [enc setBuffer:uni offset:0 atIndex:1];
             [enc setBuffer:st offset:0 atIndex:2];
             [enc setBuffer:co offset:0 atIndex:3];
-            [enc setBuffer:cl offset:0 atIndex:4];
             dispatch2d(g_gradient, enc, width, height);
         });
         if (rc == 0) memcpy(pixels, pix.contents, pixels_len);
     }
     free(stop_f);
     free(col_f);
-    free(clip_f);
     return rc;
 }
 

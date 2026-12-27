@@ -312,3 +312,126 @@ test "rounded clip golden still matches fill after restore" {
     assert GoldenDiff.diff_surfaces(s, filled, 0).matches
     assert s.fnv1a_hash() == filled.fnv1a_hash()
 }
+
+test "shadow blur includes caster area outside the surface" {
+    // Reviewer repro (T-043 round 3): a caster crossing the surface edge must blur
+    // exactly like the same geometry fully on-screen (Flutter blurs the whole shape).
+    let shadow = BoxShadow.new(INK, pulse_geometry.OFFSET_ZERO, 10.0, 0.0)
+    let clipped = box_shadow_alphas(16, 16, pulse_geometry.RRect.from_ltrb_xy(-40.0, -40.0, 8.0, 8.0, 0.0, 0.0), shadow)
+    let full = box_shadow_alphas(96, 96, pulse_geometry.RRect.from_ltrb_xy(0.0, 0.0, 48.0, 48.0, 0.0, 0.0), shadow)
+    assert full[40 * 96 + 40] == 200
+    assert clipped[0] == full[40 * 96 + 40]
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            assert clipped[y * 16 + x] == full[(y + 40) * 96 + x + 40]
+        }
+    }
+}
+
+test "shadow from a caster entirely off-surface still reaches the edge" {
+    let shadow = BoxShadow.new(INK, pulse_geometry.OFFSET_ZERO, 6.0, 0.0)
+    let a = box_shadow_alphas(8, 8, pulse_geometry.RRect.from_ltrb_xy(-12.0, 0.0, -1.0, 8.0, 0.0, 0.0), shadow)
+    assert a[4 * 8] > 0
+    assert a[4 * 8] > a[4 * 8 + 7]
+}
+
+test "sample_stops with NaN t is transparent instead of out of bounds" {
+    let colors = Vec.new<pulse_display_list.Color>()
+    colors.push(INK)
+    colors.push(BG)
+    let stops = Vec.new<f64>()
+    stops.push(0.0)
+    stops.push(1.0)
+    assert sample_stops(colors, stops, std.f64.NAN) == pulse_display_list.COLOR_TRANSPARENT
+}
+
+test "gradient with non-finite geometry paints nothing" {
+    let g = LinearGradient.linear(
+        pulse_geometry.Offset.new(-std.f64.INFINITY, 0.0),
+        pulse_geometry.Offset.new(8.0, 0.0),
+        [INK, BG],
+        [],
+        TileMode.Clamp)
+    let s = Surface.new(8, 8, pulse_display_list.COLOR_RED)
+    draw_linear_gradient(mut s, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 8.0, 8.0), g)
+    assert s == Surface.new(8, 8, pulse_display_list.COLOR_RED)
+}
+
+// Independent oracle: the pre-span per-pixel predicate loop (every pixel center
+// tested against the shape, the stroke hole and each rounded clip in f64).
+priv fn brute_covered(clip: pulse_geometry.Rect, curves: Vec<pulse_geometry.RRect>, shape: pulse_geometry.RRect, paint: pulse_display_list.Paint, x: u64, y: u64) -> bool {
+    let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
+    if p.dx < clip.left || p.dx >= clip.right || p.dy < clip.top || p.dy >= clip.bottom { return false }
+    let stroke = paint.style == pulse_display_list.PaintingStyle.Stroke
+    let half = if paint.stroke_width == 0.0 { 0.5 } else { paint.stroke_width / 2.0 }
+    let outer = shape
+    if stroke {
+        outer = if shape.is_rect() {
+            pulse_geometry.RRect.from_rect_xy(shape.outer_rect().inflate(half), 0.0, 0.0)
+        } else {
+            shape.scale_radii().inflate(half)
+        }
+    }
+    if !outer.contains(p) { return false }
+    if stroke && shape.scale_radii().deflate(half).contains(p) { return false }
+    for c in curves {
+        if !c.contains(p) { return false }
+    }
+    true
+}
+
+priv fn span_covered(cov: CoverageSpans, x: u64, y: u64) -> bool {
+    if y < cov.top.to_u64() || y >= cov.top.to_u64() + cov.row_count.to_u64() { return false }
+    let r = y - cov.top.to_u64()
+    let xi = x.to_i32()
+    xi >= cov.spans[r * 4] && xi < cov.spans[r * 4 + 1] && !(xi >= cov.spans[r * 4 + 2] && xi < cov.spans[r * 4 + 3])
+}
+
+test "coverage spans equal the per-pixel predicate oracle for fractional rrects strokes and clips" {
+    let curves = Vec.new<pulse_geometry.RRect>()
+    curves.push(pulse_geometry.RRect.from_ltrb_xy(0.3, 1.7, 31.2, 30.9, 7.4, 5.1))
+    curves.push(pulse_geometry.RRect.from_ltrb_xy(2.50000001, 0.0, 32.0, 27.49999999, 9.0, 9.0))
+    let clip = pulse_geometry.Rect.from_ltrb(0.0, 0.49999999, 29.50000001, 32.0)
+    let shapes = Vec.new<pulse_geometry.RRect>()
+    shapes.push(pulse_geometry.RRect.from_ltrb_xy(1.1, 1.1, 30.6, 30.6, 10.2, 4.7))
+    shapes.push(pulse_geometry.RRect.from_ltrb_xy(6.25, 6.75, 25.333333, 24.1, 5.5000001, 4.4999999))
+    shapes.push(pulse_geometry.RRect.from_ltrb_xy(2.50000001, 1.0, 12.49999999, 12.0, 0.0, 0.0))
+    shapes.push(pulse_geometry.RRect.from_ltrb_xy(-5.0, -5.0, 40.0, 40.0, 30.0, 30.0))
+    shapes.push(pulse_geometry.RRect.from_ltrb_xy(10.0, 10.0, 11.0, 30.0, 0.5, 0.5))
+    let paints = Vec.new<pulse_display_list.Paint>()
+    paints.push(pulse_display_list.Paint.fill(INK))
+    paints.push(pulse_display_list.Paint.stroke(INK, 2.3))
+    paints.push(pulse_display_list.Paint.stroke(INK, 0.0))
+    paints.push(pulse_display_list.Paint.stroke(INK, 1.0000001))
+    let checked: u64 = 0
+    let covered: u64 = 0
+    for shape in shapes {
+        for paint in paints {
+            for n in 0..3u64 {
+                let cs = Vec.new<pulse_geometry.RRect>()
+                for i in 0..n {
+                    if i < curves.len() { cs.push(curves[i]) }
+                }
+                let cov = coverage_spans(clip, cs, shape, paint)
+                for y in 0..32u64 {
+                    for x in 0..32u64 {
+                        let want = brute_covered(clip, cs, shape, paint, x, y)
+                        assert span_covered(cov, x, y) == want
+                        checked = checked + 1
+                        if want { covered = covered + 1 }
+                    }
+                }
+            }
+        }
+    }
+    assert checked == 5 * 4 * 3 * 1024
+    assert covered > 5000
+}
+
+test "fractional rect edge just past a pixel center is excluded" {
+    let c = pulse_display_list.Canvas.new()
+    c.draw_rect(pulse_geometry.Rect.from_ltrb(2.50000001, 1.0, 6.0, 6.0), pulse_display_list.Paint.fill(INK))
+    let s = rasterize_display_list(c.build(), 8, 8, BG)
+    assert s.get_pixel(2, 3) == BG && s.get_pixel(3, 3) == INK && s.get_pixel(5, 3) == INK
+    assert s.count_non_color_pixels(BG) == 15
+}

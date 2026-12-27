@@ -60,42 +60,21 @@ priv fn fill(mut s: Surface, state: State, curves: Vec<pulse_geometry.RRect>, re
     draw(mut s, state, curves, pulse_geometry.RRect.from_rect_xy(rect, 0.0, 0.0), pulse_display_list.Paint.fill(color))
 }
 
-// Convert a half-open boundary to the first pixel whose center reaches it.
-priv fn edge(v: f64) -> u64 {
-    std.f64.ceil(v - 0.5).to_u64()
-}
-
-priv fn visible(curves: Vec<pulse_geometry.RRect>, p: pulse_geometry.Offset) -> bool {
-    for curve in curves {
-        if !curve.contains(p) { return false }
-    }
-    true
-}
-
+// Coverage comes from the shared `coverage_spans` (coverage.blood) so the Metal
+// backend makes identical f64 inside/outside decisions.
 priv fn draw(mut s: Surface, state: State, curves: Vec<pulse_geometry.RRect>, shape: pulse_geometry.RRect, paint: pulse_display_list.Paint) {
-    let outer = shape
-    let inner = shape
-    let stroke = paint.style == pulse_display_list.PaintingStyle.Stroke
-    let square = shape.is_rect()
-    if stroke {
-        let half = if paint.stroke_width == 0.0 { 0.5 } else { paint.stroke_width / 2.0 }
-        if square {
-            outer = pulse_geometry.RRect.from_rect_xy(shape.outer_rect().inflate(half), 0.0, 0.0)
-        } else {
-            outer = shape.scale_radii().inflate(half)
-        }
-        inner = shape.scale_radii().deflate(half)
-    }
-    let bounds = state.clip.intersect(outer.outer_rect())
-    if bounds.is_empty() || !bounds.is_finite() { return }
-    let left = edge(bounds.left)
-    let right = edge(bounds.right)
-    for y in edge(bounds.top)..edge(bounds.bottom) {
-        for x in left..right {
-            let p = pulse_geometry.Offset.new(x.to_f64() + 0.5, y.to_f64() + 0.5)
-            if !square && !outer.contains(p) { continue }
-            if stroke && inner.contains(p) { continue }
-            if visible(curves, p) { s.blend_pixel(x.to_u32(), y.to_u32(), paint.color) }
+    let cov = coverage_spans(state.clip, curves, shape, paint)
+    for r in 0..cov.row_count.to_u64() {
+        let y = cov.top + r.to_u32()
+        let x0 = cov.spans[r * 4]
+        let x1 = cov.spans[r * 4 + 1]
+        let h0 = cov.spans[r * 4 + 2]
+        let h1 = cov.spans[r * 4 + 3]
+        if x0 >= x1 { continue }
+        for x in x0.to_u64()..x1.to_u64() {
+            let xi = x.to_i32()
+            if xi >= h0 && xi < h1 { continue }
+            s.blend_pixel(x.to_u32(), y, paint.color)
         }
     }
 }
