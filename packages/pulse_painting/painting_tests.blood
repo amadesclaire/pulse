@@ -321,27 +321,88 @@ test "BoxBorder.paint non-uniform left-only draws the left band" {
     }
 }
 
-test "BoxBorder.paint single-color non-uniform with radius uses stroke bands" {
-    // Single visible color + non-zero radius routes through paintNonUniformBorder;
-    // Pulse approximates the drawDRRect ring with per-side stroke-inset/outset bands.
+// Count coverage for one isolated border, following pulse_rasterizer/replay.blood
+// draw and visible. Keep the expected samples independent of the recorded ops.
+priv fn border_coverage(dl: pulse_display_list.DisplayList, x: f64, y: f64) -> u64 {
+    let point = pulse_geometry.Offset.new(x, y)
+    let hits = 0u64
+    let visible = true
+    for op in dl.ops {
+        if op is .ClipRRect { rrect } { visible = rrect.contains(point) }
+        if op is .ClipRect { rect } { visible = rect.contains(point) }
+        if !visible { continue }
+        if op is .DrawRect { rect, paint } {
+            assert paint.color.alpha() == 128
+            if rect.contains(point) { hits = hits + 1 }
+        }
+        if op is .DrawRRect { rrect, paint } {
+            assert paint.color.alpha() == 128
+            if paint.style == pulse_display_list.PaintingStyle.Fill {
+                if rrect.contains(point) { hits = hits + 1 }
+            } else {
+                let half = paint.stroke_width / 2.0
+                let shape = rrect.scale_radii()
+                if shape.inflate(half).contains(point) && !shape.deflate(half).contains(point) {
+                    hits = hits + 1
+                }
+            }
+        }
+    }
+    hits
+}
+
+priv fn corner_border(radius: f64, align: f64) -> pulse_display_list.DisplayList {
+    let color = pulse_display_list.Color.new(0x80ff0000)
     let c = pulse_display_list.Canvas.new()
     let b = BoxBorder {
-        top: BorderSide.new(pulse_display_list.COLOR_RED, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
-        right: BorderSide.new(pulse_display_list.COLOR_RED, 4.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        top: BorderSide.new(color, 2.0, BorderStyle.Solid, align),
+        right: BorderSide.new(color, 4.0, BorderStyle.Solid, align),
         bottom: BORDER_SIDE_NONE,
         left: BORDER_SIDE_NONE,
     }
-    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), Option.Some(BorderRadius.circular(5.0)))
+    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), .Some(BorderRadius.circular(radius)))
+    assert c.save_count() == 1
+    pulse_display_list.Canvas.build(move c)
+}
+
+test "BoxBorder review translucent corner blends once" {
+    let dl = corner_border(1.0, STROKE_ALIGN_INSIDE)
+    assert border_coverage(dl, 17.5, 1.5) == 1
+    assert border_coverage(dl, 15.5, 2.5) == 0
+}
+
+test "BoxBorder review rounded outer and elliptical inner boundaries" {
+    let dl = corner_border(5.0, STROKE_ALIGN_INSIDE)
+    assert border_coverage(dl, 19.5, 0.5) == 0
+    // Inner top-right ellipse centered at (15,5), radii (1,3).
+    assert border_coverage(dl, 15.9, 2.5) == 1
+    assert border_coverage(dl, 15.5, 2.5) == 0
+    assert border_coverage(dl, 10.5, 9.5) == 0
+}
+
+test "BoxBorder review outside alignment extends around the corner" {
+    let dl = corner_border(5.0, STROKE_ALIGN_OUTSIDE)
+    assert border_coverage(dl, 20.5, -0.5) == 1
+    assert border_coverage(dl, 23.5, -1.5) == 0
+    assert border_coverage(dl, 19.5, 5.5) == 0
+}
+
+test "BoxBorder review collapsed hole fills the rounded exterior once" {
+    let c = pulse_display_list.Canvas.new()
+    let color = pulse_display_list.Color.new(0x80ff0000)
+    let b = BoxBorder.symmetric(
+        BorderSide.new(color, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        BorderSide.new(color, 6.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+    )
+    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), .Some(BorderRadius.circular(5.0)))
     let dl = pulse_display_list.Canvas.build(move c)
-    assert dl.op_count() == 2
-    assert dl.ops[0] == pulse_display_list.DisplayOp.DrawRect {
-        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 20.0, 2.0),
-        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED),
-    }
-    assert dl.ops[1] == pulse_display_list.DisplayOp.DrawRect {
-        rect: pulse_geometry.Rect.from_ltrb(16.0, 0.0, 20.0, 10.0),
-        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED),
-    }
+    assert border_coverage(dl, 10.5, 5.5) == 1
+    assert border_coverage(dl, 0.5, 0.5) == 0
+}
+
+test "BoxBorder review square corner blends once" {
+    let dl = corner_border(0.0, STROKE_ALIGN_INSIDE)
+    assert border_coverage(dl, 17.5, 1.5) == 1
 }
 
 test "BoxBorder.paint non-uniform hairline side draws a zero-width stroke" {
