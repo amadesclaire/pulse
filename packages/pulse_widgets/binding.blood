@@ -282,6 +282,9 @@ pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode
             set_children_ids(mut b, view_id, move one_id(child_id))
             b.user_root = .Some(child_id)
             sync_render_children(mut b, view_id)?
+            // Unique state ownership is part of the attach pass (finalizeTree
+            // point). A failure must roll back the rejected hosts.
+            check_unique_state_owners(b)?
             .None
         } catch {
             pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
@@ -305,6 +308,7 @@ pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode
                 set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
             }
             sync_render_children(mut b, view_id)?
+            check_unique_state_owners(b)?
             .None
         } catch {
             pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
@@ -313,20 +317,27 @@ pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode
             pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
         }
         if update_err is .Some(err) {
+            drop_invalid_unique_state_root(mut b, view_id)?
             drop_unmounted_user_root(mut b, view_id)?
             compact_gestures_if_idle(mut b)
             fail_foundation(err)?
         }
     }
-    check_unique_state_owners(b)?
     compact_gestures_if_idle(mut b)
     b.scheduler.schedule_frame()
 }
 
 /// `State.setState`: mark the element dirty and schedule a frame. Does not rebuild or paint.
+/// Flutter `Element.markNeedsBuild` (framework.dart L5352) returns for inactive
+/// elements, so a removed host must not schedule a frame.
 pub fn WidgetsBinding.mark_state_dirty(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId) {
-    b.mark_element_dirty(element_id)
-    b.scheduler.schedule_frame()
+    let el = b.elements.lookup(element_id)
+    if el is .Some(e) {
+        if e.mounted {
+            b.mark_element_dirty(element_id)
+            b.scheduler.schedule_frame()
+        }
+    }
 }
 
 pub fn WidgetsBinding.mark_element_dirty(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId) {
@@ -708,6 +719,22 @@ priv fn abort_first_attach(mut b: WidgetsBinding, view_id: pulse_foundation.Node
     compact_gestures_if_idle(mut b)
 }
 
+/// Root replacement applied a tree whose StatefulHosts share a `state_id`.
+/// Unmount that rejected tree so the State alias is not left accessible.
+priv fn drop_invalid_unique_state_root(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    if unique_state_owners_ok(b) {
+        return
+    }
+    if b.user_root is .Some(uid) {
+        if b.elements.lookup(uid).is_some() {
+            unmount_element(mut b, uid)?
+            b.user_root = .None
+            set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+            sync_render_children(mut b, view_id)?
+        }
+    }
+}
+
 /// After a failed root replacement the previous user root may already have
 /// been unmounted. Drop that dangling id so the View has no missing child.
 priv fn drop_unmounted_user_root(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
@@ -853,15 +880,22 @@ priv fn dispose_host_state(mut b: WidgetsBinding, element_id: pulse_foundation.N
 
 /// End of a reconciliation pass (Flutter `finalizeTree` point): each `state_id`
 /// must be owned by at most one mounted StatefulHost.
-priv fn check_unique_state_owners(b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+priv fn unique_state_owners_ok(b: WidgetsBinding) -> bool {
     let seen = Map.new<u64, bool>()
     for eid in b.state_id_of_host.keys_view() {
         if b.state_id_of_host.lookup(eid) is .Some(sid) {
             if seen.contains(sid) {
-                fail pulse_foundation.FoundationError.InvalidState
+                return false
             }
             seen.insert(sid, true)
         }
+    }
+    true
+}
+
+priv fn check_unique_state_owners(b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    if !unique_state_owners_ok(b) {
+        fail pulse_foundation.FoundationError.InvalidState
     }
 }
 

@@ -975,3 +975,82 @@ test "review: update Column with a later sibling failure rolls back the new Gest
     assert b.live_recognizer_count(7) == 0
     assert b.registered_recognizer_count() == 0
 }
+
+// ---------------------------------------------------------------------------
+// Review r6 regressions: unique-state attachment rollback, and dirty marks on
+// removed elements
+// ---------------------------------------------------------------------------
+
+test "review: failed duplicate state_id attachment drops the rejected State and recovers" {
+    // Review r6 P1: attach_root validated unique state ownership after the
+    // rollback boundary. Two differently keyed hosts with state_id 9 raised
+    // InvalidState, but state(9) still returned live State.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    let outcome: u64 = try {
+        b.attach_root(column_min([keyed_host("A", 9), keyed_host("B", 9)]))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert b.host_element_for_state(9).is_none()
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.state(9).is_none()
+}
+
+test "review: replacing a mounted unique host with two hosts on one state_id rolls back the rejected State" {
+    // Same unique-owner check on root replacement: the invalid new tree must
+    // not leave state(9) accessible after InvalidState.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([keyed_host("A", 9)]))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    assert b.state(9) == .Some(0)
+    let outcome: u64 = try {
+        b.attach_root(column_min([keyed_host("B", 9), keyed_host("A", 9)]))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert b.host_element_for_state(9).is_none()
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+}
+
+test "review: mark_state_dirty on a removed host does not schedule a frame" {
+    // Review r6 P2: mark_state_dirty scheduled a frame even when
+    // mark_element_dirty ignored an unmounted element. Flutter
+    // Element.markNeedsBuild (framework.dart L5352) returns for inactive
+    // elements.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(stateful_host(9, 99))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    let host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert host != pulse_foundation.NODE_ID_NONE
+    b.attach_root(text("gone"))?
+    let gone = b.pump_frame(dt())?
+    assert has_text(gone.display_list, "gone")
+    assert !b.has_scheduled_frame()
+    assert b.element(host).is_none()
+    b.mark_state_dirty(host)
+    assert !b.has_scheduled_frame()
+    let idle = b.pump_frame(dt())?
+    assert idle.frame_number == gone.frame_number
+    assert has_text(idle.display_list, "gone")
+}
