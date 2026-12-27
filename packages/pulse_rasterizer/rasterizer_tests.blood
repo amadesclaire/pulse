@@ -1,0 +1,171 @@
+namespace pulse_rasterizer
+
+test "straight alpha source over translucent blue" {
+    let s = Surface.new(1, 1, pulse_display_list.Color.new(0x800000ff))
+    s.blend_pixel(0, 0, pulse_display_list.Color.new(0x80ff0000))
+    assert s.get_pixel(0, 0).to_argb32() == 0xc0aa0055
+}
+
+priv const INK: pulse_display_list.Color = pulse_display_list.COLOR_BLACK
+priv const BG: pulse_display_list.Color = pulse_display_list.COLOR_WHITE
+
+test "RGBA order FNV vector P6 header and bounds" {
+    let c = pulse_display_list.Color.new(0x04010203)
+    let s = Surface.new(1, 1, c)
+    s.set_pixel(1, 0, BG)
+    assert s.get_pixel(0, 1).alpha() == 0
+    assert s.fnv1a_hash() == 0xbe7a5e775165785d
+    assert s.to_ppm_bytes() == std.bytes.of_str("P6\n1 1\n255\n\x01\x02\x03")
+}
+
+test "golden tolerance includes alpha and counts each pixel once" {
+    let a = Surface.new(2, 1, BG)
+    let b = a.clone()
+    b.set_pixel(1, 0, pulse_display_list.Color.new(0xfafcfdff))
+    let d = GoldenDiff.diff_surfaces(a, b, 2)
+    assert d.total_pixels == 2 && d.differing_pixels == 1 && d.diff_ratio == 0.5
+    assert !d.matches && d.max_delta == 5
+    assert diff_surfaces(a, b, 5).matches
+    assert !diff_surfaces(a, b, 4).matches
+    assert !diff_surfaces(a, Surface.new(1, 2, BG), 255).matches
+    let empty = Surface.new(0, 0, BG)
+    assert diff_surfaces(empty, empty, 0).diff_ratio == 0.0
+}
+
+priv fn render(move c: pulse_display_list.Canvas) -> Surface {
+    rasterize_display_list(c.build(), 16, 16, BG)
+}
+
+test "nested translated clips stay in device coordinates across restore" {
+    let c = pulse_display_list.Canvas.new()
+    let _a = c.save()
+    c.translate(2.0, 3.0)
+    c.clip_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 4.0, 4.0))
+    let _b = c.save()
+    c.translate(2.0, -1.0)
+    c.clip_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 3.0))
+    c.draw_color(INK)
+    c.restore()
+    let dot = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 1.0, 1.0)
+    c.draw_rect(dot, pulse_display_list.Paint.new())
+    c.restore()
+    c.draw_rect(dot, pulse_display_list.Paint.new())
+    let s = render(move c)
+    assert s.count_non_color_pixels(BG) == 6
+    assert s.get_pixel(0, 0) == INK && s.get_pixel(2, 3) == INK
+    assert s.get_pixel(4, 3) == INK && s.get_pixel(5, 4) == INK
+    assert s.get_pixel(6, 4) == BG && s.get_pixel(4, 2) == BG
+}
+
+priv fn circle() -> pulse_geometry.RRect {
+    pulse_geometry.RRect.from_ltrb_xy(2.0, 2.0, 12.0, 12.0, 5.0, 5.0)
+}
+
+test "rounded clip matches fill and restore removes curved boundary" {
+    let c = pulse_display_list.Canvas.new()
+    let _a = c.save()
+    c.clip_rrect(circle())
+    c.translate(10.0, 0.0)
+    c.draw_color(INK)
+    c.restore()
+    c.draw_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 1.0, 1.0), pulse_display_list.Paint.new())
+    let s = render(move c)
+    assert s.get_pixel(0, 0) == INK
+    s.set_pixel(0, 0, BG)
+    let f = pulse_display_list.Canvas.new()
+    f.draw_rrect(circle(), pulse_display_list.Paint.new())
+    assert render(move f) == s
+    assert s.get_pixel(2, 2) == BG && s.get_pixel(7, 7) == INK
+    assert s.count_non_color_pixels(BG) == 80
+}
+
+test "centered stroke subtracts inner shape with square and circular corners" {
+    let p = pulse_display_list.Paint.stroke(INK, 2.0)
+    let c = pulse_display_list.Canvas.new()
+    c.draw_rect(circle().outer_rect(), p)
+    let square = render(move c)
+    assert square.count_non_color_pixels(BG) == 80
+    assert square.get_pixel(1, 1) == INK && square.get_pixel(3, 3) == BG
+    let r = pulse_display_list.Canvas.new()
+    r.draw_rrect(circle(), p)
+    let ring = render(move r)
+    assert ring.get_pixel(1, 1) == BG && ring.get_pixel(1, 7) == INK
+    assert ring.get_pixel(3, 3) == INK && ring.get_pixel(3, 7) == BG
+}
+
+priv fn label(text: str, size: f64) -> Surface {
+    let c = pulse_display_list.Canvas.new()
+    c.draw_text(text, pulse_geometry.OFFSET_ZERO, pulse_display_list.TextStyle.new().with_font_size(size).with_color(INK))
+    rasterize_display_list(c.build(), 144, 16, BG)
+}
+
+test "bitmap text deterministic distinct and scaled" {
+    let zero = label("0", 7.0)
+    let one = label("1", 7.0)
+    assert zero.fnv1a_hash() != one.fnv1a_hash()
+    assert !diff_surfaces(zero, one, 0).matches
+    assert zero.get_pixel(1, 3) == INK && one.get_pixel(1, 3) == BG
+    let word = label("Increment", 7.0)
+    assert word == label("Increment", 7.0)
+    assert word.count_non_color_pixels(BG) > 70
+    assert label("Increment", 14.0).count_non_color_pixels(BG) == 4 * word.count_non_color_pixels(BG)
+}
+
+test "flattened scene translates picture and culls zero opacity" {
+    let b = pulse_compositor.SceneBuilder.new()
+    let c = pulse_display_list.Canvas.new()
+    c.draw_rect(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 2.0, 2.0), pulse_display_list.Paint.new())
+    let dl = c.build()
+    let _a = b.add_picture(pulse_geometry.Offset.new(3.0, 2.0), dl.clone())
+    let _b = b.push_opacity(0, pulse_geometry.OFFSET_ZERO)
+    let _c = b.add_picture(pulse_geometry.OFFSET_ZERO, move dl)
+    let scene = b.build()
+    let s = SoftwareRasterizer.rasterize_scene(scene, 6, 6, BG)
+    assert s == SoftwareRasterizer.rasterize_display_list(scene.flatten(), 6, 6, BG)
+    assert s.count_non_color_pixels(BG) == 4 && s.get_pixel(3, 2) == INK
+    assert s.get_pixel(0, 0) == BG
+}
+
+test "reversed rectangle edges and fractional pixel centers" {
+    let c = pulse_display_list.Canvas.new()
+    c.draw_rect(pulse_geometry.Rect.from_ltrb(2.5, 1.5, -1.5, 0.5), pulse_display_list.Paint.new())
+    let s = render(move c)
+    assert s.count_non_color_pixels(BG) == 2
+    assert s.get_pixel(1, 0) == INK && s.get_pixel(2, 0) == BG
+}
+
+test "intersect two translated round clips and blend once on opaque white" {
+    let c = pulse_display_list.Canvas.new()
+    c.clip_rrect(circle())
+    c.translate(3.0, 0.0)
+    c.clip_rrect(circle())
+    c.draw_color(INK.with_alpha(128))
+    let s = render(move c)
+    for y in 0..16u64 {
+        for x in 0..16u64 {
+            let dx = x.to_f64() - 6.5
+            let dy = y.to_f64() - 6.5
+            let inside = dx * dx + dy * dy <= 25.0 && (dx - 3.0) * (dx - 3.0) + dy * dy <= 25.0
+            let expected = if inside { pulse_display_list.Color.new(0xff7f7f7f) } else { BG }
+            assert s.get_pixel(x.to_u32(), y.to_u32()) == expected
+        }
+    }
+}
+
+test "transparent source preserves hidden RGB and opaque source replaces it" {
+    let hidden = pulse_display_list.Color.new(0x00010203)
+    let s = Surface.new(1, 1, hidden)
+    s.blend_pixel(0, 0, BG.with_alpha(0))
+    assert s.get_pixel(0, 0) == hidden
+    s.blend_pixel(0, 0, INK.with_alpha(1))
+    assert s.get_pixel(0, 0) == INK.with_alpha(1)
+    s.blend_pixel(0, 0, BG)
+    assert s.get_pixel(0, 0) == BG
+}
+
+test "seven pixel slashed zero golden on white" {
+    let c = pulse_display_list.Canvas.new()
+    c.draw_text("0", pulse_geometry.OFFSET_ZERO, pulse_display_list.TextStyle.new().with_font_size(7.0).with_color(INK))
+    let s = rasterize_display_list(c.build(), 7, 7, BG)
+    assert s.fnv1a_hash() == 0x46815c353cdcdc58
+}

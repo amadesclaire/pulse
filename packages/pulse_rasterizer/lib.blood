@@ -1,11 +1,132 @@
 namespace pulse_rasterizer
 
-/// Placeholder marker replaced by T-018 (Pure-Blood software RGBA8888 DisplayList & Scene rasterizer + pixel golden diff).
-pub fn package_ready() -> bool {
-    let _c = pulse_display_list.COLOR_BLACK
-    true
+/// Row-major straight RGBA. Out-of-bounds reads return transparent black,
+/// writes have no effect.
+@derive(Eq)
+pub struct Surface {
+    pub width: u32
+    pub height: u32
+    pub pixels: Vec<u8>
 }
 
-test "pulse_rasterizer baseline smoke" {
-    assert package_ready()
+pub fn Surface.new(width: u32, height: u32, clear_color: pulse_display_list.Color) -> Surface {
+    let count = width.to_u64() * height.to_u64()
+    let pixels = Vec.with_capacity<u8>(count * 4)
+    for i in 0..count {
+        pixels.push(clear_color.red())
+        pixels.push(clear_color.green())
+        pixels.push(clear_color.blue())
+        pixels.push(clear_color.alpha())
+    }
+    Surface { width, height, pixels: move pixels }
+}
+
+priv fn index(s: Surface, x: u32, y: u32) -> u64 {
+    (y.to_u64() * s.width.to_u64() + x.to_u64()) * 4
+}
+
+pub fn Surface.get_pixel(s: Surface, x: u32, y: u32) -> pulse_display_list.Color {
+    if x >= s.width || y >= s.height { return pulse_display_list.Color.new(0) }
+    let i = index(s, x, y)
+    pulse_display_list.Color.from_argb(s.pixels[i + 3], s.pixels[i], s.pixels[i + 1], s.pixels[i + 2])
+}
+
+pub fn Surface.set_pixel(mut s: Surface, x: u32, y: u32, color: pulse_display_list.Color) {
+    if x >= s.width || y >= s.height { return }
+    let i = index(s, x, y)
+    s.pixels[i] = color.red()
+    s.pixels[i + 1] = color.green()
+    s.pixels[i + 2] = color.blue()
+    s.pixels[i + 3] = color.alpha()
+}
+
+// Keep both alpha weights in units of 1/65025 until final rounding.
+priv fn channel(src: u8, dst: u8, a: u32, b: u32) -> u8 {
+    ((src.to_u32() * a + dst.to_u32() * b + (a + b) / 2) / (a + b)).to_u8()
+}
+
+pub fn Surface.blend_pixel(mut s: Surface, x: u32, y: u32, src: pulse_display_list.Color) {
+    if src.is_transparent() { return }
+    if src.is_opaque() {
+        s.set_pixel(x, y, src)
+        return
+    }
+    let dst = s.get_pixel(x, y)
+    let a = src.alpha().to_u32() * 255
+    let b = dst.alpha().to_u32() * (255 - src.alpha().to_u32())
+    s.set_pixel(x, y, pulse_display_list.Color.from_argb(
+        ((a + b + 127) / 255).to_u8(),
+        channel(src.red(), dst.red(), a, b),
+        channel(src.green(), dst.green(), a, b),
+        channel(src.blue(), dst.blue(), a, b)))
+}
+
+pub fn Surface.fnv1a_hash(s: Surface) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for byte in s.pixels {
+        hash = std.u64.wrapping_mul(hash ^ byte.to_u64(), 1099511628211)
+    }
+    hash
+}
+
+pub fn Surface.count_non_color_pixels(s: Surface, bg: pulse_display_list.Color) -> u64 {
+    let count: u64 = 0
+    for i in 0..(s.pixels.len() / 4) {
+        let j = i * 4
+        if s.pixels[j] != bg.red() || s.pixels[j + 1] != bg.green() ||
+           s.pixels[j + 2] != bg.blue() || s.pixels[j + 3] != bg.alpha() {
+            count = count + 1
+        }
+    }
+    count
+}
+
+pub fn Surface.to_ppm_bytes(s: Surface) -> Vec<u8> {
+    let bytes = std.bytes.of_str("P6\n${s.width} ${s.height}\n255\n")
+    for i in 0..(s.pixels.len() / 4) {
+        bytes.push(s.pixels[i * 4])
+        bytes.push(s.pixels[i * 4 + 1])
+        bytes.push(s.pixels[i * 4 + 2])
+    }
+    move bytes
+}
+
+@derive(Copy, Eq, Show)
+pub struct PixelDiff {
+    pub total_pixels: u64
+    pub differing_pixels: u64
+    pub max_delta: u8
+    pub diff_ratio: f64
+    pub matches: bool
+}
+
+/// Different dimensions invalidate the entire larger image, regardless of tolerance.
+pub fn diff_surfaces(a: Surface, b: Surface, max_channel_delta: u8) -> PixelDiff {
+    let total = a.pixels.len() / 4
+    if a.width != b.width || a.height != b.height {
+        if b.pixels.len() / 4 > total { total = b.pixels.len() / 4 }
+        return PixelDiff { total_pixels: total, differing_pixels: total, max_delta: 255, diff_ratio: 1.0, matches: false }
+    }
+    let peak: u8 = 0
+    let different: u64 = 0
+    for i in 0..total {
+        let exceeds = false
+        for j in 0..4u64 {
+            let x = a.pixels[i * 4 + j]
+            let y = b.pixels[i * 4 + j]
+            let delta = if x > y { x - y } else { y - x }
+            if delta > peak { peak = delta }
+            if delta > max_channel_delta { exceeds = true }
+        }
+        if exceeds { different = different + 1 }
+    }
+    let ratio = if total == 0 { 0.0 } else { different.to_f64() / total.to_f64() }
+    PixelDiff { total_pixels: total, differing_pixels: different, max_delta: peak, diff_ratio: ratio, matches: different == 0 }
+}
+
+@derive(Copy)
+pub struct GoldenDiff {}
+
+pub fn GoldenDiff.diff_surfaces(a: Surface, b: Surface, max_channel_delta: u8) -> PixelDiff {
+    diff_surfaces(a, b, max_channel_delta)
 }
