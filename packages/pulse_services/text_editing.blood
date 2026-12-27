@@ -74,18 +74,31 @@ pub fn TextRange.is_normalized(r: TextRange) -> bool {
     r.end >= r.start
 }
 
+// Only slice at scalar boundaries, including for externally supplied ranges.
+fn TextRange.fits(r: TextRange, text: str) -> bool {
+    if !r.is_valid() || !r.is_normalized() || r.end > text.len().to_i64() {
+        return false
+    }
+    let start = r.start.to_u64()
+    let end = r.end.to_u64()
+    text.floor_char_boundary(start) == start && text.floor_char_boundary(end) == end
+}
+
 /// `textBefore`: the text before this range.
 pub fn TextRange.text_before(r: TextRange, text: str) -> str {
+    if !r.fits(text) { return "" }
     text[0..r.start.to_u64()].clone()
 }
 
 /// `textInside`: the text inside this range.
 pub fn TextRange.text_inside(r: TextRange, text: str) -> str {
+    if !r.fits(text) { return "" }
     text[r.start.to_u64()..r.end.to_u64()].clone()
 }
 
 /// `textAfter`: the text after this range.
 pub fn TextRange.text_after(r: TextRange, text: str) -> str {
+    if !r.fits(text) { return "" }
     text[r.end.to_u64()..text.len()].clone()
 }
 
@@ -232,13 +245,13 @@ pub fn TextEditingValue.copy_with(v: TextEditingValue, move text: str, selection
 
 /// `isComposingRangeValid`: the composing range is normalized and within text.
 pub fn TextEditingValue.is_composing_range_valid(v: TextEditingValue) -> bool {
-    v.composing.is_valid() && v.composing.is_normalized() && v.composing.end <= v.text.len().to_i64()
+    v.composing.fits(v.text)
 }
 
 /// `replaced(replacementRange, replacementString)`: replace a text range,
 /// adjusting the selection and composing ranges to track the same substrings.
 pub fn TextEditingValue.replaced(v: TextEditingValue, replacement_range: TextRange, replacement_string: str) -> TextEditingValue {
-    if !replacement_range.is_valid() {
+    if !replacement_range.fits(v.text) {
         return v.clone()
     }
     let new_text = splice(v.text, replacement_range.start, replacement_range.end, replacement_string)
@@ -249,8 +262,8 @@ pub fn TextEditingValue.replaced(v: TextEditingValue, replacement_range: TextRan
     let adjusted_selection = TextSelection.new(
         adjust_index(v.selection.base_offset, replacement_range, replacement_string),
         adjust_index(v.selection.extent_offset, replacement_range, replacement_string),
-        v.selection.affinity,
-        v.selection.is_directional,
+        .Downstream,
+        false,
     )
     let adjusted_composing = TextRange.new(
         adjust_index(v.composing.start, replacement_range, replacement_string),
@@ -266,7 +279,7 @@ pub fn TextEditingValue.replaced(v: TextEditingValue, replacement_range: TextRan
 /// Inserts `inserted` at the current selection (replacing it if non-empty),
 /// placing a collapsed caret just after the inserted text.
 pub fn TextEditingValue.insert_text(v: TextEditingValue, inserted: str) -> TextEditingValue {
-    if !v.selection.is_valid() {
+    if !TextRange.new(v.selection.start(), v.selection.end()).fits(v.text) {
         return v.clone()
     }
     let start = v.selection.start()
@@ -279,7 +292,7 @@ pub fn TextEditingValue.insert_text(v: TextEditingValue, inserted: str) -> TextE
 /// Deletes the current selection, or (when collapsed) the character before the
 /// caret. Never splits a multi-byte UTF-8 character.
 pub fn TextEditingValue.backspace(v: TextEditingValue) -> TextEditingValue {
-    if !v.selection.is_valid() {
+    if !TextRange.new(v.selection.start(), v.selection.end()).fits(v.text) {
         return v.clone()
     }
     let start = v.selection.start()
@@ -299,7 +312,7 @@ pub fn TextEditingValue.backspace(v: TextEditingValue) -> TextEditingValue {
 /// Deletes the current selection, or (when collapsed) the character after the
 /// caret. Never splits a multi-byte UTF-8 character.
 pub fn TextEditingValue.delete_forward(v: TextEditingValue) -> TextEditingValue {
-    if !v.selection.is_valid() {
+    if !TextRange.new(v.selection.start(), v.selection.end()).fits(v.text) {
         return v.clone()
     }
     let start = v.selection.start()
@@ -324,10 +337,10 @@ pub fn TextEditingValue.select_all(v: TextEditingValue) -> TextEditingValue {
 }
 
 /// Moves the caret (collapsed selection) to the given `offset`, clamped to
-/// `[0, text.len()]`.
+/// `[0, text.len()]` and rounded down to a UTF-8 boundary.
 pub fn TextEditingValue.move_cursor(v: TextEditingValue, offset: i64) -> TextEditingValue {
     let len = v.text.len().to_i64()
-    let clamped = clamp(offset, 0, len)
+    let clamped = v.text.floor_char_boundary(clamp(offset, 0, len).to_u64()).to_i64()
     TextEditingValue.new(v.text.clone(), TextSelection.collapsed(clamped, .Downstream), v.composing)
 }
 

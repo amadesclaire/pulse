@@ -552,6 +552,8 @@ fn read_string_value(data: [u8], pos: u64) -> (StandardValue, u64) fails { Codec
 }
 
 fn read_list(data: [u8], pos: u64, n: u64) -> (Vec<StandardValue>, u64) fails { CodecError } {
+    // Each encoded value needs at least one tag byte.
+    if pos + n > data.len() { fail CodecError.MessageCorrupted }
     let xs = Vec.with_capacity<StandardValue>(n)
     let p = pos
     for _ in 0..n {
@@ -563,6 +565,8 @@ fn read_list(data: [u8], pos: u64, n: u64) -> (Vec<StandardValue>, u64) fails { 
 }
 
 fn read_map(data: [u8], pos: u64, n: u64) -> (Vec<(StandardValue, StandardValue)>, u64) fails { CodecError } {
+    // Each encoded value needs at least one tag byte.
+    if pos + n * 2 > data.len() { fail CodecError.MessageCorrupted }
     let pairs = Vec.with_capacity<(StandardValue, StandardValue)>(n)
     let p = pos
     for _ in 0..n {

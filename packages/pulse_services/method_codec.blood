@@ -103,8 +103,12 @@ pub fn StandardMethodCodec.decode_envelope(_c: StandardMethodCodec, data: [u8]) 
         let (details, p4) = read_value(data, p3)?
         // Accept and discard an optional 4th element (native stacktrace).
         let end = if p4 < data.len() {
-            let (_, p5) = read_value(data, p4)?
-            p5
+            let (trace, p5) = read_value(data, p4)?
+            match trace {
+                .Null => p5,
+                .String(_) => p5,
+                _ => fail CodecError.InvalidEnvelope,
+            }
         } else {
             p4
         }

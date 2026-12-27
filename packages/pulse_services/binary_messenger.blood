@@ -85,6 +85,21 @@ pub fn ChannelRouter.dispatch_method_call(mut r: ChannelRouter, channel: str, mo
     }
 }
 
+/// Decode an incoming standard method call and encode the framework reply.
+/// An unregistered channel has no reply and consumes no method call.
+pub fn ChannelRouter.handle_platform_message(mut r: ChannelRouter, channel: str, data: [u8]) -> Option<Vec<u8>> fails { CodecError } {
+    if !r.has_method_call_handler(channel) {
+        return Option.None
+    }
+    let codec = StandardMethodCodec.new()
+    let call = codec.decode_method_call(data)?
+    match r.dispatch_method_call(channel, move call) {
+        .None => Option.None,
+        .Some(.Success(value)) => Option.Some(codec.encode_success_envelope(value)),
+        .Some(.Error { code, message, details }) => Option.Some(codec.encode_error_envelope(code, message, details)),
+    }
+}
+
 /// A snapshot of every method call dispatched so far, in order.
 pub fn ChannelRouter.captured_calls(r: ChannelRouter) -> Vec<CapturedCall> {
     r.captured_calls.clone()
@@ -148,6 +163,7 @@ pub enum MethodInvocationResult {
         details: StandardValue
     },
     MissingPlugin,
+    CodecError(CodecError),
 }
 
 /// A named method channel using the standard method codec.
@@ -161,24 +177,29 @@ pub fn MethodChannel.new(move name: str) -> MethodChannel {
 
 /// Invokes `method` on this channel with `arguments`.
 ///
-/// The method call is encoded with the standard codec (and its bytes are
-/// recorded as a sent message), then dispatched through the router's method
-/// handler. A missing handler yields `MissingPlugin`; an error envelope yields
-/// `PlatformError`.
+/// A binary platform handler takes precedence over a local method mock.
+/// Missing replies yield MissingPlugin. Malformed replies yield CodecError.
 pub fn MethodChannel.invoke_method(ch: MethodChannel, mut r: ChannelRouter, move method: str, move arguments: StandardValue) -> MethodInvocationResult {
-    let call = MethodCall.new(method.clone(), arguments.clone())
-    let bytes = StandardMethodCodec.encode_method_call(StandardMethodCodec.new(), call)
-    r.sent_messages.push(SentMessage.new(ch.name.clone(), bytes))
-    let dispatch_call = MethodCall.new(method, arguments)
-    match r.method_handlers.lookup(ch.name.clone()) {
-        .None => MethodInvocationResult.MissingPlugin,
-        .Some(h) => {
-            let f = h
-            match f(dispatch_call) {
-                .Success(v) => MethodInvocationResult.Success(v),
-                .Error { code, message, details } => MethodInvocationResult.PlatformError { code, message, details },
-            }
-        },
+    let codec = StandardMethodCodec.new()
+    let call = MethodCall.new(method, arguments)
+    let bytes = codec.encode_method_call(call.clone())
+    let reply = if r.binary_handlers.contains(ch.name) {
+        match r.send(ch.name, Option.Some(bytes)) {
+            .None => return MethodInvocationResult.MissingPlugin,
+            .Some(data) => try { codec.decode_envelope(data)? } catch {
+                e => return MethodInvocationResult.CodecError(e),
+            },
+        }
+    } else {
+        r.sent_messages.push(SentMessage.new(ch.name.clone(), bytes))
+        match r.dispatch_method_call(ch.name, move call) {
+            .None => return MethodInvocationResult.MissingPlugin,
+            .Some(envelope) => envelope,
+        }
+    }
+    match reply {
+        .Success(v) => MethodInvocationResult.Success(v),
+        .Error { code, message, details } => MethodInvocationResult.PlatformError { code, message, details },
     }
 }
 

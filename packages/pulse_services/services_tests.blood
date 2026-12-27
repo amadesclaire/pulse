@@ -622,3 +622,152 @@ test "HardwareKeyboard validates duplicate down/up events" {
     let repeat = KeyEvent.repeat(LOGICAL_KEY_A, Option.None, pulse_foundation.DURATION_ZERO)
     assert !k.is_event_regular(repeat)  // repeat for a not-pressed key is irregular
 }
+
+test "StandardMessageCodec pads signed integer lists from the message origin" {
+    let codec = StandardMessageCodec.new()
+    let a = Vec.new<i32>()
+    a.push(0x12345678)
+    let b = Vec.new<i64>()
+    b.push(0x0102030405060708)
+    assert_bytes(codec.encode(StandardValue.Int32List(a.clone())), [9u8, 1, 0, 0, 0x78, 0x56, 0x34, 0x12])
+    assert_bytes(codec.encode(StandardValue.Int64List(b.clone())), [10u8, 1, 0, 0, 0, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1])
+    let items = Vec.new<StandardValue>()
+    items.push(StandardValue.Int32List(a))
+    items.push(StandardValue.Int64List(b))
+    let value = StandardValue.List(items)
+    assert_bytes(codec.encode(value.clone()), [12u8, 2, 9, 1, 0x78, 0x56, 0x34, 0x12, 10, 1, 0, 0, 0, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1])
+    try { check_roundtrip(value)? } catch { _ => assert false }
+}
+
+// platform_channel_test.dart, incoming success and expressive error.
+test "MethodChannel handles incoming calls, replacement and removal" {
+    let r = ChannelRouter.new()
+    let ch = MethodChannel.new("ch7")
+    MethodChannel.set_method_call_handler(ch, mut r, Option.Some({ move c => say_hello_handler(c) }))
+    match r.dispatch_method_call("ch7", MethodCall.new("sayHello", sv_string("hello"))) {
+        .Some(.Success(v)) => assert standard_value_eq(v, sv_string("hello world")),
+        _ => assert false,
+    }
+    MethodChannel.set_method_call_handler(ch, mut r, Option.Some({ move c => error_handler(c) }))
+    match r.dispatch_method_call("ch7", MethodCall.new("sayHello", StandardValue.Null)) {
+        .Some(.Error { code, message, details }) => {
+            assert code == "bad"
+            assert message == Option.Some("Something happened")
+            assert standard_value_eq(details, StandardValue.Null)
+        },
+        _ => assert false,
+    }
+    MethodChannel.set_method_call_handler(ch, mut r, Option.None)
+    assert r.dispatch_method_call("ch7", MethodCall.new("removed", StandardValue.Null)).is_none()
+    let calls = r.captured_calls()
+    assert calls.len() == 3
+    assert calls[0].channel == "ch7"
+    assert standard_value_eq(calls[0].arguments, sv_string("hello"))
+    assert calls[2].method == "removed"
+    assert r.sent_messages().len() == 0
+}
+
+test "replaced resets selection defaults only when length changes" {
+    let v = TextEditingValue.new("hello", TextSelection.new(5, 5, .Upstream, true), TextRange.new(1, 5))
+    let range = TextRange.new(0, 1)
+    assert v.replaced(range, "H").selection == v.selection
+    let result = v.replaced(range, "H!")
+    assert result.text == "H!ello"
+    assert result.selection == TextSelection.collapsed(6, .Downstream)
+    assert result.composing == TextRange.new(2, 6)
+}
+
+// packages/flutter/test/services/text_input_test.dart, group 'replaced'.
+test "replaced tracks reversed selection boundaries and insertion" {
+    let v = TextEditingValue.new("From a false proposition, anything follows.", TextSelection.new(13, 5, .Downstream, false), TEXT_RANGE_EMPTY)
+    let deleted = v.replaced(TextRange.new(5, 13), "")
+    assert deleted.text == "From proposition, anything follows."
+    assert deleted.selection == TextSelection.collapsed(5, .Downstream)
+    let inserted = v.move_cursor(5).replaced(TextRange.new(5, 5), "AA")
+    assert inserted.text == "From AAa false proposition, anything follows."
+    assert inserted.selection == TextSelection.collapsed(7, .Downstream)
+    assert v.replaced(TextRange.new(4, 5), "AA").selection == TextSelection.new(14, 6, .Downstream, false)
+    assert v.replaced(TextRange.new(13, 14), "AA").selection == v.selection
+    assert v.replaced(TextRange.new(5, 6), "AA").selection == TextSelection.new(14, 5, .Downstream, false)
+    assert v.replaced(TextRange.new(12, 13), "").selection == TextSelection.new(12, 5, .Downstream, false)
+}
+
+test "editing rejects invalid UTF-8 ranges and floors cursor to a boundary" {
+    let v = TextEditingValue.new("a🙂b", TextSelection.collapsed(2, .Downstream), TextRange.new(1, 3))
+    assert v.move_cursor(3).selection.extent_offset == 1
+    assert v.move_cursor(3).delete_forward().text == "ab"
+    assert !v.is_composing_range_valid()
+    assert v.insert_text("x").text == v.text
+    assert v.backspace().text == v.text
+    assert v.delete_forward().text == v.text
+    assert v.replaced(TextRange.new(2, 5), "").text == v.text
+    assert v.replaced(TextRange.new(5, 1), "").text == v.text
+    assert v.replaced(TextRange.new(0, 7), "").text == v.text
+}
+
+test "incoming binary method calls produce standard replies without outgoing sends" {
+    let r = ChannelRouter.new()
+    let codec = StandardMethodCodec.new()
+    let data = codec.encode_method_call(MethodCall.new("sayHello", sv_string("hello")))
+    assert r.handle_platform_message("ch7", data)?.is_none()
+    r.set_method_call_handler("ch7", { move c => say_hello_handler(c) })
+    match r.handle_platform_message("ch7", data)? {
+        .Some(bytes) => assert_bytes(bytes, codec.encode_success_envelope(sv_string("hello world"))),
+        _ => assert false,
+    }
+    r.set_method_call_handler("ch7", { move c => error_handler(c) })
+    match r.handle_platform_message("ch7", data)? {
+        .Some(bytes) => assert_bytes(bytes, codec.encode_error_envelope("bad", Option.Some("Something happened"), StandardValue.Null)),
+        _ => assert false,
+    }
+    let rejected = try { r.handle_platform_message("ch7", [7u8])?; false } catch { CodecError.MessageCorrupted => true, _ => ? }
+    assert rejected
+    assert r.captured_call_count() == 2
+    assert r.sent_message_count() == 0
+}
+
+test "MethodChannel decodes replies from a binary platform handler" {
+    let r = ChannelRouter.new()
+    r.set_binary_message_handler("ch7", { move _data =>
+        Option.Some(StandardMethodCodec.new().encode_success_envelope(sv_int32(42)))
+    })
+    let ch = MethodChannel.new("ch7")
+    match ch.invoke_method(mut r, "answer", StandardValue.Null) {
+        .Success(value) => assert standard_value_eq(value, sv_int32(42)),
+        _ => assert false,
+    }
+    assert r.sent_message_count() == 1
+}
+
+test "TextRange slicing rejects offsets inside a scalar" {
+    let range = TextRange.new(1, 2)
+    assert range.text_before("🙂") == ""
+    assert range.text_inside("🙂") == ""
+    assert range.text_after("🙂") == ""
+}
+
+test "StandardMethodCodec rejects non-string non-null stacktrace" {
+    let codec = StandardMethodCodec.new()
+    let data = codec.encode_error_envelope("bad", Option.None, StandardValue.Null)
+    data.push(1)
+    let result = try { codec.decode_envelope(data)?; "ok" } catch { e => e.message() }
+    assert result == "Invalid envelope"
+}
+
+test "MethodChannel distinguishes missing and malformed binary replies" {
+    let r = ChannelRouter.new()
+    let ch = MethodChannel.new("ch7")
+    r.set_binary_message_handler("ch7", { move _data => Option.None })
+    assert ch.invoke_method(mut r, "foo", StandardValue.Null) is .MissingPlugin
+    r.set_binary_message_handler("ch7", { move _data => Option.Some(Vec.new<u8>()) })
+    assert ch.invoke_method(mut r, "foo", StandardValue.Null) is .CodecError(.InvalidEnvelope)
+    assert r.sent_message_count() == 2
+}
+
+test "StandardMessageCodec rejects impossible container counts before reserving storage" {
+    let codec = StandardMessageCodec.new()
+    let list = try { codec.decode([12u8, 255, 255, 255, 255, 255])?; "ok" } catch { e => e.message() }
+    let map = try { codec.decode([13u8, 255, 255, 255, 255, 255])?; "ok" } catch { e => e.message() }
+    assert list == "Message corrupted"
+    assert map == "Message corrupted"
+}
