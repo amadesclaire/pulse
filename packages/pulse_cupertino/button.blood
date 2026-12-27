@@ -11,9 +11,14 @@ namespace pulse_cupertino
 //     is inert when disabled (`onPressed == null`).
 //
 // Deviation: the corner radius is 8.0 logical px (the T-021 contract's "rounded 8px
-// pill/filled style") rather than Flutter's size-style superellipse radii; a disabled
-// button drops its GestureDetector (Pulse's GestureDetector has no enabled flag) so
-// it registers no tap recognizer, which is the observable "ignores taps" behavior.
+// pill/filled style") rather than Flutter's size-style superellipse radii.
+// A disabled button drops its GestureDetector because Pulse's GestureDetector has
+// no enabled flag and always registers a tap recognizer. Flutter keeps
+// `RawGestureDetector(behavior: HitTestBehavior.opaque)` with null callbacks
+// (button.dart L549-558), so a disabled Flutter button still absorbs hits. The
+// "no tap fires" observable is preserved; hit absorption of an unfilled disabled
+// button can differ. A filled disabled button still absorbs hits through its
+// DecoratedBox.
 
 /// Minimum tap-target dimension (kMinInteractiveDimensionCupertino).
 pub const K_BUTTON_MIN_SIZE: f64 = 44.0

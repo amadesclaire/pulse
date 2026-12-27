@@ -9,8 +9,11 @@ namespace pulse_cupertino
 //   packages/flutter/lib/src/cupertino/button.dart      kMinInteractiveDimensionCupertino = 44.0
 //   packages/flutter/lib/src/cupertino/switch.dart      _kTrackWidth = 51.0, _kTrackHeight = 31.0
 // @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter).
-// Switch tests assert `SemanticsData.flags.is_toggled` (Flutter switch.dart L753)
-// on the `FrameOutput` returned by `pump_cupertino_frame`.
+// Switch tests pump through `WidgetsBinding.pump_frame` and inspect
+// `last_semantics()`. Flutter switch.dart L753 sets `Semantics(toggled: widget.value)`.
+// `WidgetKind.Semantics` has no `is_toggled` field, so these tests assert the
+// spoken `"on"`/`"off"` value the widget can actually write; they do not claim
+// `flags.is_toggled` is delivered.
 //
 // Viewport 800x600, dpr 1.0, flutter_test font metrics (each glyph is font_size x font_size).
 
@@ -67,6 +70,19 @@ priv fn has_fill_color(dl: pulse_display_list.DisplayList, want: pulse_display_l
         }
         if op is .DrawRRect { paint, .. } {
             if paint.color == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// True when a white DrawRRect thumb of `size` x `size` is present
+/// (Flutter `_kThumbRadius = 14.0` → 28px diameter).
+priv fn has_white_thumb(dl: pulse_display_list.DisplayList, size: f64) -> bool {
+    for op in dl.ops {
+        if op is .DrawRRect { rrect, paint } {
+            if paint.color == pulse_display_list.COLOR_WHITE && rrect.width() == size && rrect.height() == size {
                 return true
             }
         }
@@ -224,11 +240,11 @@ test "disabled button is not a tap target and reports is_enabled false" {
 // CupertinoSwitch
 // ---------------------------------------------------------------------------
 
-test "switch renders a 51x31 pill with a green active track and toggled semantics" {
+test "switch renders a 51x31 pill with a green active track and spoken on/off" {
     let b = pulse_widgets.WidgetsBinding.new()
     let theme = CupertinoThemeData.light()
     b.attach_root(column_min([cupertino_switch(true, "Wi-Fi", 2, theme)]))?
-    let frame = pump_cupertino_frame(mut b, dt())?
+    let frame = b.pump_frame(dt())?
 
     let .Some(sw) = switch_node(frame.semantics_update) else {
         assert false
@@ -236,22 +252,36 @@ test "switch renders a 51x31 pill with a green active track and toggled semantic
     }
     assert sw.rect == rect(0.0, 0.0, 51.0, 31.0)
     assert sw.value == "on"
-    // Flutter switch.dart L753: Semantics(toggled: widget.value).
-    assert sw.flags.is_toggled
+    assert sw.label == "Wi-Fi"
     assert has_fill_color(frame.display_list, SYSTEM_GREEN)
+    assert has_white_thumb(frame.display_list, 28.0)
+    // Binding snapshot matches the pumped frame (no post-processed clone).
+    let .Some(live) = switch_node(b.last_semantics()) else {
+        assert false
+        return
+    }
+    assert live.value == "on"
+    assert live.rect == sw.rect
 
-    // Off: grey track, "off" value, is_toggled false.
+    // Off: grey track, "off" value, 28px thumb.
     let b2 = pulse_widgets.WidgetsBinding.new()
     b2.attach_root(column_min([cupertino_switch(false, "Wi-Fi", 2, theme)]))?
-    let off = pump_cupertino_frame(mut b2, dt())?
+    let off = b2.pump_frame(dt())?
     let .Some(sw2) = switch_node(off.semantics_update) else {
         assert false
         return
     }
     assert sw2.value == "off"
-    assert !sw2.flags.is_toggled
     assert !has_fill_color(off.display_list, SYSTEM_GREEN)
     assert has_fill_color(off.display_list, color(0x28787880))
+    assert has_white_thumb(off.display_list, 28.0)
+
+    // Dark inactive track is secondarySystemFill dark 0x51787880.
+    let b3 = pulse_widgets.WidgetsBinding.new()
+    b3.attach_root(column_min([cupertino_switch(false, "Wi-Fi", 2, CupertinoThemeData.dark())]))?
+    let dark_off = b3.pump_frame(dt())?
+    assert has_fill_color(dark_off.display_list, color(0x51787880))
+    assert !has_fill_color(dark_off.display_list, SYSTEM_GREEN)
 }
 
 test "tapping the switch toggles its semantics value" {
@@ -259,27 +289,30 @@ test "tapping the switch toggles its semantics value" {
     b.register_stateful_widget(10, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: switch_host_build })
     b.register_tap_handler(2, pulse_widgets.TapHandler { state_id: 20, on_tap: toggle })
     b.attach_root(column_min([pulse_widgets.stateful_host(20, 10)]))?
-    let first = pump_cupertino_frame(mut b, dt())?
+    let first = b.pump_frame(dt())?
 
     let .Some(off) = switch_node(first.semantics_update) else {
         assert false
         return
     }
     assert off.value == "off"
-    assert !off.flags.is_toggled
 
     let events = down_up(mut b, off.rect.center())
     assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
     assert b.state(20) == .Some(1)
 
-    let second = pump_cupertino_frame(mut b, dt())?
+    let second = b.pump_frame(dt())?
     let .Some(on) = switch_node(second.semantics_update) else {
         assert false
         return
     }
     assert on.value == "on"
-    assert on.flags.is_toggled
     assert has_fill_color(second.display_list, SYSTEM_GREEN)
+    let .Some(live) = switch_node(b.last_semantics()) else {
+        assert false
+        return
+    }
+    assert live.value == "on"
 }
 
 priv fn switch_host_build(state: i64) -> pulse_widgets.WidgetNode {
@@ -308,7 +341,7 @@ priv fn build_scaffold(theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
 test "page scaffold renders nav bar, button and switch with light/dark theme colors" {
     let light = pulse_widgets.WidgetsBinding.new()
     light.attach_root(build_scaffold(CupertinoThemeData.light()))?
-    let fl = pump_cupertino_frame(mut light, dt())?
+    let fl = light.pump_frame(dt())?
     // Light: white scaffold, translucent bar, blue filled button, green switch track.
     assert has_fill_color(fl.display_list, SYSTEM_BACKGROUND)
     assert has_fill_color(fl.display_list, color(0xF0F9F9F9))
@@ -320,12 +353,11 @@ test "page scaffold renders nav bar, button and switch with light/dark theme col
         assert false
         return
     }
-    assert light_sw.flags.is_toggled
     assert light_sw.value == "on"
 
     let dark = pulse_widgets.WidgetsBinding.new()
     dark.attach_root(build_scaffold(CupertinoThemeData.dark()))?
-    let fd = pump_cupertino_frame(mut dark, dt())?
+    let fd = dark.pump_frame(dt())?
     // Dark: black scaffold, dark translucent bar (title text is white).
     assert has_fill_color(fd.display_list, DARK_SYSTEM_BACKGROUND)
     assert has_fill_color(fd.display_list, color(0xF01D1D1D))
@@ -334,6 +366,5 @@ test "page scaffold renders nav bar, button and switch with light/dark theme col
         assert false
         return
     }
-    assert dark_sw.flags.is_toggled
     assert dark_sw.value == "on"
 }
