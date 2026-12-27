@@ -1,0 +1,150 @@
+namespace pulse_macos
+
+test "translated clipped fill restores state and changes pixels" {
+    provide { Host } {
+        assert open(64, 64, false)
+        defer close()
+        let c = pulse_display_list.Canvas.new()
+        c.draw_color(pulse_display_list.COLOR_WHITE)
+        c.save()
+        c.translate(8.0, 8.0)
+        let r = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 32.0, 32.0)
+        c.clip_rect(r)
+        let rr = pulse_geometry.RRect.from_rect_xy(r, 12.0, 12.0)
+        c.clip_rrect(rr)
+        c.draw_rect(r, pulse_display_list.Paint.new())
+        c.restore()
+        c.draw_rrect(pulse_geometry.RRect.from_rect_xy(pulse_geometry.Rect.from_ltwh(48.0, 48.0, 12.0, 12.0), 3.0, 3.0), pulse_display_list.Paint.new())
+        let list = c.build()
+        let hash = raster(list)?
+        assert pixel(8, 8) == 0xffffffff
+        assert pixel(24, 24) == 0x000000ff
+        assert pixel(54, 54) == 0x000000ff
+        assert pixel(41, 24) == 0xffffffff
+        assert raster(list)? == hash
+    }
+}
+
+test "AX snapshot updates existing elements once and removes stale children" {
+    provide { Host } {
+        assert !open(0, 64, false)
+        assert open(64, 64, false)
+        defer close()
+        let owner = pulse_semantics.SemanticsOwner.new()
+        let rect = pulse_geometry.Rect.from_ltwh(1.0, 2.0, 30.0, 20.0)
+        let config = pulse_semantics.SemanticsConfiguration { label: "État", value: "idle" }
+        let id = owner.create_node(rect, config.clone())
+        sync(owner.send_semantics_update())?
+        assert matches(id.raw, false, "État", "idle")?
+        assert !matches(id.raw, true, "État", "idle")?
+        assert frame_matches(id.raw, rect)
+        let moved = pulse_geometry.Rect.from_ltwh(2.0, 2.0, 30.0, 20.0)
+        assert !frame_matches(id.raw, moved)
+        config.value = "ready"
+        owner.update_node(id, moved, move config)?
+        sync(owner.send_semantics_update())?
+        sync(owner.send_semantics_update())?
+        assert matches(id.raw, false, "État", "ready")?
+        assert frame_matches(id.raw, moved)
+        assert notes() == 1
+        owner.remove_node(id)
+        sync(owner.send_semantics_update())?
+        assert !matches(id.raw, false, "État", "ready")?
+    }
+}
+
+test "CoreText shapes Unicode and replacing a list clears the surface" {
+    provide { Host } {
+        assert open(140, 50, false)
+        defer close()
+        let style = pulse_display_list.TextStyle { font_size: 22.0 }
+        let m = measure_text("Café", style)?
+        assert m.height > 0.0 && m.width > measure_text("C", style)?.width
+        let blank = pulse_display_list.Canvas.new().build()
+        let empty = raster(blank)?
+        let canvas = pulse_display_list.Canvas.new()
+        canvas.draw_text("Café", pulse_geometry.Offset.new(2.0, 2.0), style)
+        assert raster(canvas.build())? != empty
+        assert raster(blank)? == empty
+    }
+}
+
+test "flipped mouse drag crosses tap slop and cannot increment" {
+    provide { Host } {
+        assert open(800, 600, false)
+        defer close()
+        let app = pulse_widgets.CounterApp.new()
+        app.attach()?
+        let _first = app.pump_frame(pulse_foundation.Duration.from_microseconds(0))?
+        let last = pulse_geometry.OFFSET_ZERO
+        send(400.0, 307.0, 1)
+        send(700.0, 550.0, 2)
+        send(700.0, 550.0, 3)
+        let events = dispatch(mut app.binding, mut last)
+        assert last == pulse_geometry.Offset.new(700.0, 550.0)
+        for event in events { assert event.kind != .Tap }
+        assert app.count() == 0 && !app.has_scheduled_frame()
+    }
+}
+
+test "stroke leaves interior transparent and preserves sRGB channel order" {
+    provide { Host } {
+        assert open(32, 32, false)
+        defer close()
+        let c = pulse_display_list.Canvas.new()
+        let ink = pulse_display_list.Color { value: 0xff123456 }
+        c.draw_rect(pulse_geometry.Rect.from_ltwh(5.0, 5.0, 20.0, 20.0), pulse_display_list.Paint.stroke(ink, 4.0))
+        assert raster(c.build())? != 0
+        assert pixel(5, 12) == 0x123456ff
+        assert pixel(12, 12) == 0
+        assert pixel(1, 1) == 0
+    }
+}
+
+test "ring overflow cancels a pressed pointer and accepts the next tap" {
+    provide { Host } {
+        assert open(800, 600, false)
+        defer close()
+        let app = pulse_widgets.CounterApp.new()
+        app.attach()?
+        let _first = app.pump_frame(pulse_foundation.Duration.from_microseconds(0))?
+        let last = pulse_geometry.OFFSET_ZERO
+        send(400.0, 307.0, 1)
+        let _down = dispatch(mut app.binding, mut last)
+        for _i in 0..257 { send(400.0, 307.0, 2) }
+        send(400.0, 307.0, 3)
+        for action in dispatch(mut app.binding, mut last) { assert action.kind != .Tap }
+        assert app.count() == 0 && !app.has_scheduled_frame()
+        send(400.0, 307.0, 1)
+        send(400.0, 307.0, 3)
+        let taps = dispatch(mut app.binding, mut last)
+        assert taps.len() == 3 && taps[2].kind == .Tap
+        assert app.count() == 1 && app.has_scheduled_frame()
+    }
+}
+
+test "single line constraints follow proportional CoreText advances at equal glyph counts" {
+    provide { Host } {
+        let b = pulse_widgets.WidgetsBinding.new()
+        let style = pulse_display_list.TextStyle { font_size: 21.0 }
+        let narrow = measure_text("iii", style)?
+        let wide = measure_text("WWW", style)?
+        assert narrow.width < wide.width
+        for data in ["iii", "WWW"] {
+            let child = pulse_widgets.text_styled(data, style, .Start)
+            b.attach_root(pulse_widgets.center(single_line(data, style, move child)?))?
+            let frame = b.pump_frame(pulse_foundation.DURATION_ZERO)?
+            let m = measure_text(data, style)?
+            let found = false
+            for node in frame.semantics_update.nodes {
+                if node.label == data {
+                    assert node.rect.width() == m.width
+                    assert node.rect.height() == m.height
+                    assert node.rect.center() == pulse_geometry.Offset.new(400.0, 300.0)
+                    found = true
+                }
+            }
+            assert found
+        }
+    }
+}
