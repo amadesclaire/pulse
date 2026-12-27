@@ -1,0 +1,1457 @@
+namespace pulse_widgets
+
+// WidgetsBinding / AppBinding: SchedulerBinding + GestureBinding + PipelineOwner +
+// SemanticsOwner + BuildOwner, plus the element tree.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/widgets/binding.dart
+//     WidgetsBinding.drawFrame (L1536): buildScope -> RendererBinding.drawFrame
+//     (flushLayout / flushPaint / flushSemantics) -> finalizeTree
+//   packages/flutter/lib/src/widgets/framework.dart  (see framework.blood)
+//   packages/flutter/lib/src/rendering/binding.dart  hitTest then dispatch
+//
+// Frame pipeline: handle_begin_frame + handle_draw_frame run
+//   BuildOwner.build_scope -> PipelineOwner.flush_layout -> flush_paint -> flush_semantics.
+// setState / mark_state_dirty only schedules a frame; it never paints synchronously.
+// Headless pump_frame advances a FakeClock and returns FrameOutput.
+
+/// Result of one pumped frame.
+@derive(Show)
+pub struct FrameOutput {
+    pub display_list: pulse_display_list.DisplayList
+    pub semantics_update: pulse_semantics.SemanticsUpdate
+    pub frame_number: u64
+}
+
+/// Tap phase mapped onto a GestureDetector `action_id`.
+@derive(Copy, Eq, Show)
+pub enum TapKind {
+    Down,
+    Up,
+    Tap,
+    Cancel,
+}
+
+/// One tap callback delivered to a GestureDetector action.
+@derive(Eq, Show)
+pub struct ActionTap {
+    pub action_id: u64
+    pub kind: TapKind
+    pub event: pulse_gestures.TapEvent
+}
+
+/// A StatefulWidget "class" (`StatefulWidget.createState` + `State.build`).
+/// Blood has no `dyn` or capturing closures, so the State is a typed `i64` held in
+/// the binding's State table and `build` is a non-capturing function pointer.
+@derive(Copy)
+pub struct StatefulWidgetSpec {
+    pub initial_state: i64
+    pub build: fn(i64) -> WidgetNode
+}
+
+/// `GestureDetector.onTap` handler: `setState(() => state = on_tap(state))` on the
+/// State identified by `state_id`. Keyed by GestureDetector `action_id`.
+@derive(Copy)
+pub struct TapHandler {
+    pub state_id: u64
+    pub on_tap: fn(i64) -> i64
+}
+
+/// Combined widgets/rendering/gestures/scheduler binding.
+pub struct WidgetsBinding {
+    pub viewport_size: pulse_geometry.Size = pulse_geometry.Size.new(800.0, 600.0)
+    pub device_pixel_ratio: f64 = 1.0
+    priv clock: pulse_scheduler.FakeClock
+    priv scheduler: pulse_scheduler.SchedulerBinding
+    priv gestures: pulse_gestures.GestureBinding
+    priv pipeline: pulse_rendering.PipelineOwner
+    priv semantics: pulse_semantics.SemanticsOwner
+    priv measurer: pulse_display_list.FixedMetricTextMeasurer
+    priv build_owner: BuildOwner
+    priv ids: pulse_foundation.IdGen
+    priv elements: Map<pulse_foundation.NodeId, Element>
+    priv widgets: Map<pulse_foundation.NodeId, WidgetNode>
+    priv root_element: Option<pulse_foundation.NodeId>
+    priv user_root: Option<pulse_foundation.NodeId>
+    priv stateful_specs: Map<u64, StatefulWidgetSpec>
+    // State objects are owned per StatefulElement (Flutter `StatefulElement.state`);
+    // `host_of_state` is the `state_id` -> element alias used by set_state.
+    priv states: Map<pulse_foundation.NodeId, i64>
+    priv state_id_of_host: Map<pulse_foundation.NodeId, u64>
+    priv host_of_state: Map<u64, pulse_foundation.NodeId>
+    priv tap_handlers: Map<u64, TapHandler>
+    priv callback_errors: Vec<pulse_foundation.FoundationError>
+    priv recognizer_of_element: Map<pulse_foundation.NodeId, pulse_foundation.NodeId>
+    priv action_of_recognizer: Map<pulse_foundation.NodeId, u64>
+    priv gesture_registrations: u64 = 0
+    priv disposed_recognizers: u64 = 0
+    priv active_pointers: Vec<u64>
+    priv pointer_downs: Map<u64, pulse_gestures.PointerEvent>
+    priv arena_members: Map<u64, Vec<pulse_foundation.NodeId>>
+    priv won_tap_down: Map<pulse_foundation.NodeId, bool>
+    priv deferred_taps: Vec<ActionTap>
+    priv last_output: FrameOutput
+    priv frame_number: u64 = 0
+}
+
+priv fn empty_display_list() -> pulse_display_list.DisplayList {
+    pulse_display_list.Canvas.new().build()
+}
+
+priv fn empty_semantics() -> pulse_semantics.SemanticsUpdate {
+    pulse_semantics.SemanticsUpdate {
+        nodes: Vec.new<pulse_semantics.SemanticsData>(),
+        notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
+    }
+}
+
+pub fn WidgetsBinding.new() -> WidgetsBinding {
+    let scheduler = pulse_scheduler.SchedulerBinding.new()
+    let _cb = scheduler.add_persistent_frame_callback(1)
+    WidgetsBinding {
+        clock: pulse_scheduler.FakeClock.new(pulse_foundation.DURATION_ZERO),
+        scheduler,
+        gestures: pulse_gestures.GestureBinding.new(),
+        pipeline: pulse_rendering.PipelineOwner.new(),
+        semantics: pulse_semantics.SemanticsOwner.new(),
+        measurer: pulse_display_list.FixedMetricTextMeasurer.flutter_test(),
+        build_owner: BuildOwner.new(),
+        ids: pulse_foundation.IdGen.new(),
+        elements: Map.new<pulse_foundation.NodeId, Element>(),
+        widgets: Map.new<pulse_foundation.NodeId, WidgetNode>(),
+        root_element: .None,
+        user_root: .None,
+        stateful_specs: Map.new<u64, StatefulWidgetSpec>(),
+        states: Map.new<pulse_foundation.NodeId, i64>(),
+        state_id_of_host: Map.new<pulse_foundation.NodeId, u64>(),
+        host_of_state: Map.new<u64, pulse_foundation.NodeId>(),
+        tap_handlers: Map.new<u64, TapHandler>(),
+        callback_errors: Vec.new<pulse_foundation.FoundationError>(),
+        recognizer_of_element: Map.new<pulse_foundation.NodeId, pulse_foundation.NodeId>(),
+        action_of_recognizer: Map.new<pulse_foundation.NodeId, u64>(),
+        active_pointers: Vec.new<u64>(),
+        pointer_downs: Map.new<u64, pulse_gestures.PointerEvent>(),
+        arena_members: Map.new<u64, Vec<pulse_foundation.NodeId>>(),
+        won_tap_down: Map.new<pulse_foundation.NodeId, bool>(),
+        deferred_taps: Vec.new<ActionTap>(),
+        last_output: FrameOutput {
+            display_list: empty_display_list(),
+            semantics_update: empty_semantics(),
+            frame_number: 0,
+        },
+    }
+}
+
+pub fn WidgetsBinding.has_scheduled_frame(b: WidgetsBinding) -> bool {
+    b.scheduler.has_scheduled_frame()
+}
+
+pub fn WidgetsBinding.frame_number(b: WidgetsBinding) -> u64 {
+    b.frame_number
+}
+
+pub fn WidgetsBinding.last_display_list(b: WidgetsBinding) -> pulse_display_list.DisplayList {
+    b.last_output.display_list.clone()
+}
+
+pub fn WidgetsBinding.last_semantics(b: WidgetsBinding) -> pulse_semantics.SemanticsUpdate {
+    b.last_output.semantics_update.clone()
+}
+
+pub fn WidgetsBinding.element(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<Element> {
+    b.elements.lookup(id)
+}
+
+pub fn WidgetsBinding.pipeline_contains(b: WidgetsBinding, id: pulse_foundation.NodeId) -> bool {
+    b.pipeline.contains(id)
+}
+
+/// Number of mounted GestureDetector recognizers currently bound to `action_id`.
+pub fn WidgetsBinding.live_recognizer_count(b: WidgetsBinding, action_id: u64) -> u64 {
+    let n: u64 = 0
+    for rid in b.action_of_recognizer.keys_view() {
+        if b.action_of_recognizer.lookup(rid) is .Some(a) && a == action_id {
+            n = n + 1
+        }
+    }
+    n
+}
+
+/// TapGestureRecognizers currently registered in the GestureBinding: the live
+/// ones plus disposed ones still waiting for the in-flight pointers to end.
+pub fn WidgetsBinding.registered_recognizer_count(b: WidgetsBinding) -> u64 {
+    b.gesture_registrations
+}
+
+pub fn WidgetsBinding.recognizer_live(b: WidgetsBinding, action_id: u64) -> bool {
+    b.live_recognizer_count(action_id) > 0
+}
+
+/// Register the builder for `StatefulHost { tag }` widgets.
+pub fn WidgetsBinding.register_stateful_widget(mut b: WidgetsBinding, tag: u64, move spec: StatefulWidgetSpec) {
+    b.stateful_specs.insert(tag, move spec)
+}
+
+/// Register the `onTap` handler for GestureDetectors with `action_id`.
+pub fn WidgetsBinding.register_tap_handler(mut b: WidgetsBinding, action_id: u64, move handler: TapHandler) {
+    b.tap_handlers.insert(action_id, move handler)
+}
+
+/// Current State value, if a host for `state_id` is mounted.
+pub fn WidgetsBinding.state(b: WidgetsBinding, state_id: u64) -> Option<i64> {
+    let .Some(element_id) = b.host_of_state.lookup(state_id) else {
+        return .None
+    }
+    b.states.lookup(element_id)
+}
+
+/// StatefulElement that owns `state_id`, if mounted.
+pub fn WidgetsBinding.host_element_for_state(b: WidgetsBinding, state_id: u64) -> Option<pulse_foundation.NodeId> {
+    b.host_of_state.lookup(state_id)
+}
+
+/// `State.setState(fn)`: apply `update` to the State, mark its element dirty and
+/// schedule a frame. Fails `Disposed` when no mounted host owns `state_id`
+/// (Flutter: "setState() called after dispose()").
+pub fn WidgetsBinding.set_state(mut b: WidgetsBinding, state_id: u64, update: fn(i64) -> i64) fails { pulse_foundation.FoundationError } {
+    let .Some(element_id) = b.host_of_state.lookup(state_id) else {
+        fail pulse_foundation.FoundationError.Disposed
+    }
+    let .Some(current) = b.states.lookup(element_id) else {
+        fail pulse_foundation.FoundationError.Disposed
+    }
+    b.states.insert(element_id, update(current))
+    b.mark_state_dirty(element_id)
+}
+
+/// Child RenderObject ids of `render_id` in the PipelineOwner (inspection/tests).
+pub fn WidgetsBinding.render_children(b: WidgetsBinding, render_id: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    b.pipeline.children(render_id)
+}
+
+/// Root View element, if attached.
+pub fn WidgetsBinding.root_element_id(b: WidgetsBinding) -> Option<pulse_foundation.NodeId> {
+    b.root_element
+}
+
+/// Pre-order search for the first mounted element with `widget_tag`.
+pub fn WidgetsBinding.find_by_tag(b: WidgetsBinding, tag: u64) -> Option<pulse_foundation.NodeId> {
+    if b.root_element is .Some(root) {
+        return find_tag_from(b, root, tag)
+    }
+    .None
+}
+
+priv fn find_tag_from(b: WidgetsBinding, id: pulse_foundation.NodeId, tag: u64) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return .None
+    }
+    if e.mounted && e.widget_tag == tag {
+        return .Some(id)
+    }
+    for child in e.children {
+        let found = find_tag_from(b, child, tag)
+        if found.is_some() {
+            return found
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Attach / setState
+// ---------------------------------------------------------------------------
+
+/// Mount or update the root widget under an implicit RenderView.
+/// First build runs immediately (ComponentElement.mount); layout/paint wait for a frame.
+pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    if b.root_element is .None {
+        let view_id = b.ids.alloc()
+        b.elements.insert(view_id, Element {
+            id: view_id,
+            widget_tag: widget_tag_view(),
+            dirty: true,
+            mounted: false,
+            depth: 0,
+        })
+        b.root_element = .Some(view_id)
+        let attach_err: Option<pulse_foundation.FoundationError> = try {
+            mount_view(mut b, view_id)?
+            let child_id = inflate(mut b, .Some(view_id), move widget, 0)?
+            set_children_ids(mut b, view_id, move one_id(child_id))
+            b.user_root = .Some(child_id)
+            sync_render_children(mut b, view_id)?
+            // Unique state ownership is part of the attach pass (finalizeTree
+            // point). A failure must roll back the rejected hosts.
+            check_unique_state_owners(b)?
+            .None
+        } catch {
+            pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+            pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+            pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+            pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+        }
+        if attach_err is .Some(err) {
+            abort_first_attach(mut b, view_id)?
+            fail_foundation(err)?
+        }
+    } else {
+        let view_id = b.root_element.unwrap_or(pulse_foundation.NODE_ID_NONE)
+        let old = b.user_root
+        let update_err: Option<pulse_foundation.FoundationError> = try {
+            let next = update_child(mut b, view_id, old, move .Some(move widget), 0)?
+            b.user_root = next
+            if next is .Some(cid) {
+                set_children_ids(mut b, view_id, move one_id(cid))
+            } else {
+                set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+            }
+            sync_render_children(mut b, view_id)?
+            check_unique_state_owners(b)?
+            .None
+        } catch {
+            pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+            pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+            pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+            pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+        }
+        if update_err is .Some(err) {
+            drop_invalid_unique_state_root(mut b, view_id)?
+            drop_unmounted_user_root(mut b, view_id)?
+            compact_gestures_if_idle(mut b)
+            fail_foundation(err)?
+        }
+    }
+    compact_gestures_if_idle(mut b)
+    b.scheduler.schedule_frame()
+}
+
+/// `State.setState`: mark the element dirty and schedule a frame. Does not rebuild or paint.
+/// Flutter `Element.markNeedsBuild` (framework.dart L5352) returns for inactive
+/// elements, so a removed host must not schedule a frame.
+pub fn WidgetsBinding.mark_state_dirty(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId) {
+    let el = b.elements.lookup(element_id)
+    if el is .Some(e) {
+        if e.mounted {
+            b.mark_element_dirty(element_id)
+            b.scheduler.schedule_frame()
+        }
+    }
+}
+
+pub fn WidgetsBinding.mark_element_dirty(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId) {
+    let el = b.elements.lookup(element_id)
+    if el is .Some(e) {
+        if e.mounted {
+            b.elements.insert(element_id, Element { dirty: true, ..e })
+            b.build_owner.schedule_build_for(element_id)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frame pump
+// ---------------------------------------------------------------------------
+
+/// Advance the FakeClock by `dt` and, if a frame is scheduled, run the Flutter
+/// frame pipeline. Returns the last FrameOutput when no frame is scheduled.
+pub fn WidgetsBinding.pump_frame(mut b: WidgetsBinding, dt: pulse_foundation.Duration) -> FrameOutput fails { pulse_foundation.FoundationError } {
+    b.clock.advance(dt)
+    if !b.scheduler.has_scheduled_frame() {
+        return b.last_output.clone()
+    }
+    b.handle_begin_frame()
+    b.handle_draw_frame()?
+    b.last_output.clone()
+}
+
+pub fn WidgetsBinding.handle_begin_frame(mut b: WidgetsBinding) {
+    let _events = b.scheduler.begin_frame(.Some(b.clock.now()))
+}
+
+pub fn WidgetsBinding.handle_draw_frame(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    let _persistent = b.scheduler.draw_frame_persistent()
+    // Flutter SchedulerBinding.handleDrawFrame restores Idle in `finally`
+    // (scheduler/binding.dart L1364–1365), including when a persistent callback
+    // throws. A failed build must not leave the scheduler mid-frame.
+    let draw_err: Option<pulse_foundation.FoundationError> = try {
+        draw_pipeline(mut b)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    let _post = b.scheduler.draw_frame_post()
+    if draw_err is .Some(err) {
+        fail_foundation(err)?
+    }
+}
+
+priv fn draw_pipeline(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    b.build_scope()?
+    b.pipeline.flush_layout(b.measurer)
+    let display_list = b.pipeline.flush_paint()
+    let semantics_update = b.pipeline.flush_semantics(mut b.semantics)
+    b.frame_number = b.frame_number + 1
+    b.last_output = FrameOutput { display_list, semantics_update, frame_number: b.frame_number }
+}
+
+/// Rebuild dirty elements in depth order (parent before child). Skips clean or
+/// unmounted elements. Returns the ids that actually rebuilt.
+/// Unique State ownership is validated at the end of the pass (finalizeTree
+/// point). A failed validation rolls back the rejected hosts, matching
+/// `attach_root`.
+pub fn WidgetsBinding.build_scope(mut b: WidgetsBinding) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    let rebuilt = Vec.new<pulse_foundation.NodeId>()
+    if b.build_owner.dirty_elements.is_empty() {
+        return rebuilt
+    }
+    let dirty = b.build_owner.dirty_elements.clone()
+    let keyed = Vec.new<(u64, pulse_foundation.NodeId)>()
+    for id in dirty {
+        let el = b.elements.lookup(id)
+        if el is .Some(e) {
+            keyed.push((e.depth, id))
+        }
+    }
+    keyed.sort_by { (a: (u64, pulse_foundation.NodeId), c: (u64, pulse_foundation.NodeId)) -> Ordering => a.0.cmp(c.0) }
+    let scope_err: Option<pulse_foundation.FoundationError> = try {
+        for entry in keyed {
+            let id = entry.1
+            let el = b.elements.lookup(id)
+            if el is .Some(e) {
+                if e.mounted && e.dirty {
+                    rebuild_element(mut b, id)?
+                    rebuilt.push(id)
+                }
+            }
+        }
+        check_unique_state_owners(b)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if scope_err is .Some(err) {
+        // Previous unique-state failure cleared dirty before validating.
+        // Other rebuild failures left dirty elements in place.
+        let rejected = !unique_state_owners_ok(b)
+        drop_rejected_state_after_failed_build(mut b)?
+        if rejected {
+            b.build_owner.clear_dirty()
+        }
+        compact_gestures_if_idle(mut b)
+        fail_foundation(err)?
+    }
+    b.build_owner.clear_dirty()
+    compact_gestures_if_idle(mut b)
+    rebuilt
+}
+
+/// Test helper: flush dirty elements without painting.
+pub fn WidgetsBinding.rebuild_dirty_now(mut b: WidgetsBinding) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    b.build_scope()?
+}
+
+// ---------------------------------------------------------------------------
+// Pointers
+// ---------------------------------------------------------------------------
+
+/// Hit-test the render tree, dispatch through GestureBinding, and map tap
+/// targets onto GestureDetector action ids. Tap callbacks produced while a
+/// recognizer was being disposed (during a rebuild) are delivered first.
+pub fn WidgetsBinding.handle_pointer_event(mut b: WidgetsBinding, event: pulse_gestures.PointerEvent) -> Vec<ActionTap> {
+    let hit = b.pipeline.hit_test(event.position)
+    note_pointer_before_dispatch(mut b, event, hit)
+    let taps = b.gestures.dispatch_pointer_event(event, .Some(move hit))
+    let out = std.mem.take(mut b.deferred_taps)
+    for t in out {
+        if t.kind == .Tap {
+            invoke_tap_handler(mut b, t.action_id)
+        }
+    }
+    for tap in taps {
+        // Each GestureDetector element owns its own recognizer; a recognizer is
+        // live exactly while its element is mounted (unmount drops the entry).
+        let mapped = map_tap(mut b, tap)
+        if mapped is .Some(t) {
+            out.push(t.clone())
+            if t.kind == .Tap {
+                invoke_tap_handler(mut b, t.action_id)
+            }
+        }
+    }
+    if event.kind == .Up || event.kind == .Cancel {
+        b.active_pointers.retain { p => p != event.pointer }
+        let _ = b.pointer_downs.remove(event.pointer)
+        let _ = b.arena_members.remove(event.pointer)
+    }
+    compact_gestures_if_idle(mut b)
+    out
+}
+
+/// Map a recognizer's TapEvent to its GestureDetector action, tracking whether
+/// the recognizer has won and sent onTapDown (BaseTapGestureRecognizer
+/// `_wonArenaForPrimaryPointer`; with no press deadline, onTapDown is sent
+/// exactly when the arena is won, and onTap / onTapCancel reset it).
+priv fn map_tap(mut b: WidgetsBinding, tap: pulse_gestures.TapEvent) -> Option<ActionTap> {
+    let target = tap_target(tap)
+    let .Some(action_id) = b.action_of_recognizer.lookup(target) else {
+        return .None
+    }
+    let kind = tap_kind(tap)
+    match kind {
+        .Down => {
+            b.won_tap_down.insert(target, true)
+        },
+        .Tap | .Cancel => {
+            let _ = b.won_tap_down.remove(target)
+        },
+        .Up => {},
+    }
+    .Some(ActionTap { action_id, kind, event: tap })
+}
+
+/// Bookkeeping needed to dispose a recognizer mid-gesture with the public
+/// GestureBinding API. `arena_members[pointer]` lists live hit-path recognizers
+/// recorded on every primary-button down, including overlapping pointers, and
+/// dropped as soon as a move passes kTouchSlop or changes buttons (all members
+/// then reject themselves together, so the arena is gone or membership is no
+/// longer certain).
+priv fn note_pointer_before_dispatch(mut b: WidgetsBinding, event: pulse_gestures.PointerEvent, hit: pulse_gestures.HitTestResult) {
+    match event.kind {
+        .Down => {
+            // Record live hit-path recognizers for every primary-button down,
+            // including overlapping pointers. Flutter dispose rejects every
+            // outstanding arena entry of that recognizer, not only the first.
+            if event.buttons == pulse_gestures.K_PRIMARY_BUTTON {
+                let members = Vec.new<pulse_foundation.NodeId>()
+                for entry in hit.path() {
+                    if b.action_of_recognizer.contains(entry.target) {
+                        members.push(entry.target)
+                    }
+                }
+                b.arena_members.insert(event.pointer, move members)
+            }
+            if !b.active_pointers.contains(event.pointer) {
+                b.active_pointers.push(event.pointer)
+            }
+            b.pointer_downs.insert(event.pointer, event)
+        },
+        .Move => {
+            if b.pointer_downs.lookup(event.pointer) is .Some(down) {
+                let past_slop = event.position.sub(down.position).distance() > pulse_gestures.K_TOUCH_SLOP
+                if past_slop || event.buttons != down.buttons {
+                    let _ = b.arena_members.remove(event.pointer)
+                }
+            }
+        },
+        .Up | .Cancel => {},
+    }
+}
+
+/// `GestureRecognizer.dispose` for the recognizer of an unmounting GestureDetector
+/// (RawGestureDetectorState.dispose -> OneSequenceGestureRecognizer.dispose,
+/// gestures/recognizer.dart L485): `BaseTapGestureRecognizer.resolve(rejected)`
+/// sends onTapCancel if it had won, then every open arena entry is rejected so the
+/// remaining members can win. Resulting callbacks are queued and delivered at the
+/// start of the next pointer dispatch. The recognizer is removed from the
+/// GestureBinding once no pointer is in flight (`compact_gestures_if_idle`); until
+/// then it has no action mapping, so nothing it emits reaches the app.
+priv fn dispose_recognizer(mut b: WidgetsBinding, rid: pulse_foundation.NodeId) {
+    if b.won_tap_down.lookup(rid).is_some() {
+        if b.action_of_recognizer.lookup(rid) is .Some(action_id) {
+            b.deferred_taps.push(ActionTap {
+                action_id,
+                kind: .Cancel,
+                event: pulse_gestures.TapEvent.OnTapCancel { target: rid },
+            })
+        }
+        let _ = b.won_tap_down.remove(rid)
+    }
+    let pointers = b.active_pointers.clone()
+    for p in pointers {
+        let .Some(members) = b.arena_members.lookup(p) else {
+            continue
+        }
+        if !members.contains(rid) {
+            continue
+        }
+        let rest = Vec.new<pulse_foundation.NodeId>()
+        for m in members {
+            if m != rid {
+                rest.push(m)
+            }
+        }
+        b.arena_members.insert(p, move rest)
+        let taps = b.gestures.resolve_arena(p, rid, pulse_gestures.GestureDisposition.Rejected)
+        for tap in taps {
+            // The disposed recognizer was rejected after winning nothing, so it
+            // emits no callbacks here; other members may win and send onTapDown.
+            if tap_target(tap) != rid {
+                if map_tap(mut b, tap) is .Some(t) {
+                    b.deferred_taps.push(t)
+                }
+            }
+        }
+    }
+    let _ = b.action_of_recognizer.remove(rid)
+    b.disposed_recognizers = b.disposed_recognizers + 1
+}
+
+/// Drop disposed recognizers from the GestureBinding. pulse_gestures has no
+/// unregister API, so when no pointer is in flight (every recognizer is idle and
+/// equivalent to a fresh one) the binding is rebuilt from the live recognizers.
+priv fn compact_gestures_if_idle(mut b: WidgetsBinding) {
+    if b.disposed_recognizers == 0 || !b.active_pointers.is_empty() {
+        return
+    }
+    let fresh = pulse_gestures.GestureBinding.new()
+    let n: u64 = 0
+    for eid in b.recognizer_of_element.keys_view() {
+        if b.recognizer_of_element.lookup(eid) is .Some(rid) {
+            fresh.register_tap(pulse_gestures.TapGestureRecognizer.new(rid))
+            n = n + 1
+        }
+    }
+    b.gestures = fresh
+    b.gesture_registrations = n
+    b.disposed_recognizers = 0
+    b.won_tap_down = Map.new<pulse_foundation.NodeId, bool>()
+}
+
+/// GestureDetector.onTap -> registered handler -> setState. Like Flutter's
+/// gesture callback guard (`FlutterError.reportError`), a failing handler (for
+/// example setState on a disposed State) is recorded and dispatch continues.
+priv fn invoke_tap_handler(mut b: WidgetsBinding, action_id: u64) {
+    let .Some(handler) = b.tap_handlers.lookup(action_id) else {
+        return
+    }
+    let err: Option<pulse_foundation.FoundationError> = try {
+        b.set_state(handler.state_id, handler.on_tap)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+    }
+    if err is .Some(e) {
+        b.callback_errors.push(e)
+    }
+}
+
+/// Drain errors reported by gesture callbacks (FlutterError.reportError analog).
+pub fn WidgetsBinding.take_callback_errors(mut b: WidgetsBinding) -> Vec<pulse_foundation.FoundationError> {
+    std.mem.take(mut b.callback_errors)
+}
+
+priv fn tap_target(tap: pulse_gestures.TapEvent) -> pulse_foundation.NodeId {
+    match tap {
+        .OnTapDown { target, .. } => target,
+        .OnTapUp { target, .. } => target,
+        .OnTap { target } => target,
+        .OnTapCancel { target } => target,
+    }
+}
+
+priv fn tap_kind(tap: pulse_gestures.TapEvent) -> TapKind {
+    match tap {
+        .OnTapDown { .. } => .Down,
+        .OnTapUp { .. } => .Up,
+        .OnTap { .. } => .Tap,
+        .OnTapCancel { .. } => .Cancel,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliation
+// ---------------------------------------------------------------------------
+
+priv fn one_id(id: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    let v = Vec.new<pulse_foundation.NodeId>()
+    v.push(id)
+    v
+}
+
+priv fn set_children_ids(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move children: Vec<pulse_foundation.NodeId>) {
+    let el = b.elements.lookup(id)
+    if el is .Some(e) {
+        b.elements.insert(id, Element { children, ..e })
+    }
+}
+
+priv fn inflate(mut b: WidgetsBinding, parent: Option<pulse_foundation.NodeId>, move widget: WidgetNode, slot: u64) -> pulse_foundation.NodeId fails { pulse_foundation.FoundationError } {
+    let id = b.ids.alloc()
+    let depth = match parent {
+        .Some(pid) => {
+            let p = b.elements.lookup(pid).unwrap_or(Element {})
+            p.depth + 1
+        },
+        .None => 0,
+    }
+    b.elements.insert(id, Element {
+        id,
+        parent,
+        widget_key: widget.key.clone(),
+        widget_tag: widget.kind.tag(),
+        slot_index: slot,
+        dirty: true,
+        mounted: false,
+        depth,
+    })
+    b.widgets.insert(id, widget)
+    let mount_err: Option<pulse_foundation.FoundationError> = try {
+        mount_element(mut b, id)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if mount_err is .Some(err) {
+        unmount_element(mut b, id)?
+        compact_gestures_if_idle(mut b)
+        fail_foundation(err)?
+    }
+    id
+}
+
+priv fn fail_foundation(err: pulse_foundation.FoundationError) fails { pulse_foundation.FoundationError } {
+    match err {
+        .InvalidArgument => fail pulse_foundation.FoundationError.InvalidArgument,
+        .InvalidState => fail pulse_foundation.FoundationError.InvalidState,
+        .NotFound => fail pulse_foundation.FoundationError.NotFound,
+        .Disposed => fail pulse_foundation.FoundationError.Disposed,
+    }
+}
+
+/// First `attach_root` failed after the implicit View was created. Drop the
+/// View and any leftover subtree so a later attach starts from a clean binding.
+priv fn abort_first_attach(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    unmount_element(mut b, view_id)?
+    b.root_element = .None
+    b.user_root = .None
+    compact_gestures_if_idle(mut b)
+}
+
+/// A dirty rebuild left two mounted hosts on one `state_id`. Unmount the
+/// rejected user root so the State alias is not left accessible or mutable.
+priv fn drop_rejected_state_after_failed_build(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    if unique_state_owners_ok(b) {
+        return
+    }
+    if b.root_element is .Some(view_id) {
+        drop_invalid_unique_state_root(mut b, view_id)?
+    }
+}
+
+/// Root replacement applied a tree whose StatefulHosts share a `state_id`.
+/// Unmount that rejected tree so the State alias is not left accessible.
+priv fn drop_invalid_unique_state_root(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    if unique_state_owners_ok(b) {
+        return
+    }
+    if b.user_root is .Some(uid) {
+        if b.elements.lookup(uid).is_some() {
+            unmount_element(mut b, uid)?
+            b.user_root = .None
+            set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+            sync_render_children(mut b, view_id)?
+        }
+    }
+}
+
+/// After a failed root replacement the previous user root may already have
+/// been unmounted. Drop that dangling id so the View has no missing child.
+priv fn drop_unmounted_user_root(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    if b.user_root is .Some(uid) {
+        if b.elements.lookup(uid).is_none() {
+            b.user_root = .None
+            set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+            sync_render_children(mut b, view_id)?
+        }
+    }
+}
+
+/// Flutter `debugChildrenHaveDuplicateKeys` (debug.dart L239): sibling keys
+/// other than `Key.None` must be unique. Rejected before mount or
+/// `updateChildren` so a duplicate cannot overwrite a keyed-child map entry.
+priv fn reject_duplicate_sibling_keys(children: Vec<WidgetNode>) fails { pulse_foundation.FoundationError } {
+    let seen = Map.new<pulse_foundation.Key, bool>()
+    for child in children {
+        if child.key != pulse_foundation.Key.None {
+            if seen.contains(child.key.clone()) {
+                fail pulse_foundation.FoundationError.InvalidArgument
+            }
+            seen.insert(child.key.clone(), true)
+        }
+    }
+}
+
+priv fn mount_view(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let rid = b.pipeline.create_node(pulse_rendering.RenderObjectKind.View {
+        viewport_size: b.viewport_size,
+        device_pixel_ratio: b.device_pixel_ratio,
+    })
+    b.pipeline.set_root(.Some(rid))?
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element {
+        render_object_id: .Some(rid),
+        mounted: true,
+        dirty: false,
+        ..el
+    })
+}
+
+priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let widget = b.widgets.lookup(id).unwrap_or(WidgetNode.new(WidgetKind.Text {
+        data: "",
+        style: pulse_display_list.TextStyle.new(),
+        text_align: pulse_display_list.TextAlign.Start,
+    }))
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { mounted: true, ..el })
+
+    match widget.kind {
+        .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Column { .. } | .Row { .. } | .Semantics { .. } => {
+            create_and_attach_render(mut b, id, widget)?
+            mount_widget_children(mut b, id, widget)?
+        },
+        .GestureDetector { action_id, .. } => {
+            create_and_attach_render(mut b, id, widget)?
+            mount_gesture(mut b, id, action_id)
+            mount_widget_children(mut b, id, widget)?
+        },
+        .Container { .. } => {
+            let built = expand_container(move widget)
+            let child_id = inflate(mut b, .Some(id), move built, 0)?
+            set_children_ids(mut b, id, move one_id(child_id))
+            attach_render_to_ancestor(mut b, id)?
+        },
+        .StatefulHost { state_id, tag } => {
+            let built = host_build(mut b, id, state_id, tag)?
+            let child_id = inflate(mut b, .Some(id), move built, 0)?
+            set_children_ids(mut b, id, move one_id(child_id))
+            attach_render_to_ancestor(mut b, id)?
+        },
+    }
+    let after = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { dirty: false, ..after })
+}
+
+/// The recognizer's arena/hit-test identity is the detector's own
+/// RenderPointerListener id (Flutter: the render object is the HitTestTarget that
+/// forwards the down to `recognizer.addPointer`). Render ids are allocated by the
+/// PipelineOwner and never reused, so they cannot collide with another hit-test
+/// entry. (Allocating them from the element IdGen did collide with render node ids,
+/// putting one recognizer into the arena twice.)
+priv fn mount_gesture(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action_id: u64) {
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    let recognizer_id = el.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.gestures.register_tap(pulse_gestures.TapGestureRecognizer.new(recognizer_id))
+    b.gesture_registrations = b.gesture_registrations + 1
+    b.recognizer_of_element.insert(id, recognizer_id)
+    b.action_of_recognizer.insert(recognizer_id, action_id)
+}
+
+/// StatefulElement build: createState/initState on the element's first build,
+/// then `State.build`. Fails `NotFound` when no StatefulWidgetSpec is registered
+/// for `tag`.
+///
+/// The State belongs to the element. During one reconciliation pass a new host
+/// may be inflated before the element it replaces is unmounted (Flutter's
+/// `updateChildren` inflates new children before deactivating unmatched keyed
+/// ones; a host can also move to an earlier sibling subtree). The newest host
+/// then takes the `state_id` alias with a fresh State. Two hosts still mounted on
+/// one `state_id` at the end of the pass fail `InvalidState`
+/// (`check_unique_state_owners`).
+///
+/// Updating the same element with a new `state_id` rebinds the alias and keeps
+/// the existing State (`StatefulElement.update`, framework.dart L5999).
+priv fn host_build(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, state_id: u64, tag: u64) -> WidgetNode fails { pulse_foundation.FoundationError } {
+    let .Some(spec) = b.stateful_specs.lookup(tag) else {
+        fail pulse_foundation.FoundationError.NotFound
+    }
+    if !b.states.contains(element_id) {
+        b.states.insert(element_id, spec.initial_state)
+    }
+    if b.state_id_of_host.lookup(element_id) is .Some(old_sid) {
+        if old_sid != state_id {
+            if b.host_of_state.lookup(old_sid) is .Some(owner) && owner == element_id {
+                let _ = b.host_of_state.remove(old_sid)
+            }
+        }
+    }
+    b.state_id_of_host.insert(element_id, state_id)
+    b.host_of_state.insert(state_id, element_id)
+    let state = b.states.lookup(element_id).unwrap_or(spec.initial_state)
+    let build = spec.build
+    build(state)
+}
+
+/// `State.dispose` for the State owned by `element_id`. If another mounted host
+/// still uses `state_id`, the alias moves to it.
+priv fn dispose_host_state(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, state_id: u64) {
+    let _ = b.states.remove(element_id)
+    let _ = b.state_id_of_host.remove(element_id)
+    if b.host_of_state.lookup(state_id) is .Some(owner) && owner == element_id {
+        let _ = b.host_of_state.remove(state_id)
+        for other in b.state_id_of_host.keys_view() {
+            if b.state_id_of_host.lookup(other) is .Some(sid) && sid == state_id {
+                b.host_of_state.insert(state_id, other)
+            }
+        }
+    }
+}
+
+/// End of a reconciliation pass (Flutter `finalizeTree` point): each `state_id`
+/// must be owned by at most one mounted StatefulHost.
+priv fn unique_state_owners_ok(b: WidgetsBinding) -> bool {
+    let seen = Map.new<u64, bool>()
+    for eid in b.state_id_of_host.keys_view() {
+        if b.state_id_of_host.lookup(eid) is .Some(sid) {
+            if seen.contains(sid) {
+                return false
+            }
+            seen.insert(sid, true)
+        }
+    }
+    true
+}
+
+priv fn check_unique_state_owners(b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    if !unique_state_owners_ok(b) {
+        fail pulse_foundation.FoundationError.InvalidState
+    }
+}
+
+priv fn create_and_attach_render(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let kind = render_kind_for(b, id, widget)
+    let rid = b.pipeline.create_node(kind)
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { render_object_id: .Some(rid), ..el })
+    attach_render_to_ancestor(mut b, id)?
+}
+
+priv fn render_kind_for(b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) -> pulse_rendering.RenderObjectKind {
+    match widget.kind {
+        .Text { data, style, text_align } => pulse_rendering.RenderObjectKind.Paragraph {
+            text: data.clone(),
+            style,
+            text_align,
+            max_lines: .None,
+        },
+        .Center { .. } => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            width_factor: .None,
+            height_factor: .None,
+        },
+        .Align { alignment, .. } => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment,
+            width_factor: .None,
+            height_factor: .None,
+        },
+        .Padding { padding, .. } => pulse_rendering.RenderObjectKind.Padding { padding },
+        .SizedBox { width, height, .. } => pulse_rendering.RenderObjectKind.ConstrainedBox {
+            additional_constraints: pulse_geometry.BoxConstraints.tight_for(width, height),
+        },
+        .ConstrainedBox { constraints, .. } => pulse_rendering.RenderObjectKind.ConstrainedBox {
+            additional_constraints: constraints,
+        },
+        .DecoratedBox { decoration, .. } => pulse_rendering.RenderObjectKind.DecoratedBox { decoration },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
+            direction: pulse_rendering.Axis.Vertical,
+            main_axis_size,
+            main_axis_alignment,
+            cross_axis_alignment,
+            children_flex: Vec.new<u64>(),
+        },
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
+            direction: pulse_rendering.Axis.Horizontal,
+            main_axis_size,
+            main_axis_alignment,
+            cross_axis_alignment,
+            children_flex: Vec.new<u64>(),
+        },
+        .GestureDetector { behavior, .. } => {
+            let target = b.recognizer_of_element.lookup(id)
+            pulse_rendering.RenderObjectKind.PointerListener { behavior, tap_target_id: target }
+        },
+        .Semantics { label, value, hint, is_button, is_enabled, is_header, merge_descendants, explicit_child_nodes, container, .. } => {
+            pulse_rendering.RenderObjectKind.SemanticsAnnotations {
+                config: pulse_semantics.SemanticsConfiguration {
+                    is_semantic_boundary: container,
+                    explicit_child_nodes,
+                    is_merging_semantics_of_descendants: merge_descendants,
+                    label: label.clone(),
+                    value: value.clone(),
+                    hint: hint.clone(),
+                    flags: pulse_semantics.SemanticsFlags {
+                        is_button,
+                        is_enabled,
+                        is_header,
+                    },
+                },
+            }
+        },
+        _ => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            width_factor: .None,
+            height_factor: .None,
+        },
+    }
+}
+
+priv fn attach_render_to_ancestor(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let ancestor = ancestor_render_element(b, id)
+    if ancestor is .Some(aid) {
+        sync_render_children(mut b, aid)?
+    }
+}
+
+priv fn ancestor_render_element(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return .None
+    }
+    let parent = e.parent
+    loop (cur: Option<pulse_foundation.NodeId> = parent) {
+        if cur is .Some(pid) {
+            let p = b.elements.lookup(pid)
+            if p is .Some(pe) {
+                if pe.render_object_id.is_some() {
+                    break .Some(pid)
+                }
+                continue(pe.parent)
+            }
+            break .None
+        }
+        break .None
+    }
+}
+
+priv fn render_object_of_subtree(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return .None
+    }
+    if e.render_object_id is .Some(rid) {
+        return .Some(rid)
+    }
+    for child in e.children {
+        let found = render_object_of_subtree(b, child)
+        if found.is_some() {
+            return found
+        }
+    }
+    .None
+}
+
+priv fn sync_render_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return
+    }
+    let .Some(rid) = e.render_object_id else {
+        return
+    }
+    let ros = Vec.new<pulse_foundation.NodeId>()
+    for child in e.children {
+        if render_object_of_subtree(b, child) is .Some(cid) {
+            ros.push(cid)
+        }
+    }
+    let kind = b.pipeline.kind(rid)
+    if kind is .Some(k) {
+        match k {
+            .Flex { .. } => {
+                b.pipeline.set_children(rid, move ros)?
+            },
+            .Paragraph { .. } => {},
+            _ => {
+                if ros.is_empty() {
+                    b.pipeline.set_child(rid, .None)?
+                } else {
+                    b.pipeline.set_child(rid, .Some(ros[0]))?
+                }
+            },
+        }
+    }
+}
+
+priv fn mount_widget_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let kids = widget_children(widget)
+    reject_duplicate_sibling_keys(kids)?
+    let child_ids = Vec.new<pulse_foundation.NodeId>()
+    let slot: u64 = 0
+    for child in kids {
+        let cid = inflate(mut b, .Some(id), child.clone(), slot)?
+        child_ids.push(cid)
+        // Record mounted children immediately so a later sibling failure can
+        // unmount this subtree through the parent (inflate rollback).
+        set_children_ids(mut b, id, child_ids.clone())
+        slot = slot + 1
+    }
+    if b.elements.lookup(id).unwrap_or(Element {}).render_object_id.is_some() {
+        sync_render_children(mut b, id)?
+    }
+}
+
+/// `Element.updateChild`.
+priv fn update_child(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, child: Option<pulse_foundation.NodeId>, move new_widget: Option<WidgetNode>, slot: u64) -> Option<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    match new_widget {
+        .None => {
+            if child is .Some(cid) {
+                unmount_element(mut b, cid)?
+            }
+            .None
+        },
+        .Some(widget) => {
+            if child is .Some(cid) {
+                let old_widget = b.widgets.lookup(cid)
+                if old_widget is .Some(old) {
+                    if old == widget {
+                        update_slot(mut b, cid, slot)
+                        return .Some(cid)
+                    }
+                    if can_update(old, widget) {
+                        update_slot(mut b, cid, slot)
+                        update_element(mut b, cid, move widget)?
+                        return .Some(cid)
+                    }
+                }
+                unmount_element(mut b, cid)?
+                let nid = inflate(mut b, .Some(parent_id), move widget, slot)?
+                return .Some(nid)
+            }
+            let nid = inflate(mut b, .Some(parent_id), move widget, slot)?
+            .Some(nid)
+        },
+    }
+}
+
+priv fn update_slot(mut b: WidgetsBinding, id: pulse_foundation.NodeId, slot: u64) {
+    let el = b.elements.lookup(id)
+    if el is .Some(e) {
+        if e.slot_index != slot {
+            b.elements.insert(id, Element { slot_index: slot, ..e })
+        }
+    }
+}
+
+priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    b.widgets.insert(id, widget.clone())
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
+
+    match widget.kind {
+        .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Semantics { .. } => {
+            update_render_props(mut b, id, widget)?
+            update_single_child(mut b, id, widget)?
+        },
+        .Column { .. } | .Row { .. } => {
+            update_render_props(mut b, id, widget)?
+            update_multi_children(mut b, id, widget)?
+        },
+        .GestureDetector { action_id, .. } => {
+            update_gesture_action(mut b, id, action_id)
+            update_render_props(mut b, id, widget)?
+            update_single_child(mut b, id, widget)?
+        },
+        .Container { .. } => {
+            let built = expand_container(move widget)
+            update_component_child(mut b, id, move built)?
+        },
+        .StatefulHost { state_id, tag } => {
+            let built = host_build(mut b, id, state_id, tag)?
+            update_component_child(mut b, id, move built)?
+        },
+    }
+    let after = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { dirty: false, ..after })
+}
+
+/// ComponentElement.performRebuild -> updateChild for Container / StatefulHost.
+/// A component has no RenderObject of its own, so when its child is replaced the
+/// new child's RenderObject must be attached at the component's slot in the
+/// nearest RenderObject ancestor (Flutter: `RenderObjectElement.attachRenderObject`
+/// walks `_findAncestorRenderObjectElement`). The children list is updated first so
+/// the ancestor sync sees the new subtree, not the unmounted one.
+priv fn update_component_child(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move built: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let old_child = first_child(b, id)
+    let next = update_child(mut b, id, old_child, move .Some(move built), 0)?
+    if next is .Some(cid) {
+        set_children_ids(mut b, id, move one_id(cid))
+    } else {
+        set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
+    }
+    attach_render_to_ancestor(mut b, id)?
+}
+
+priv fn update_gesture_action(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action_id: u64) {
+    if b.recognizer_of_element.lookup(id) is .Some(rid) {
+        b.action_of_recognizer.insert(rid, action_id)
+    }
+}
+
+priv fn update_render_props(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    if el.render_object_id is .Some(rid) {
+        b.pipeline.update_node(rid, render_kind_for(b, id, widget))?
+    }
+}
+
+priv fn first_child(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    if el is .Some(e) {
+        if e.children.is_empty() {
+            return .None
+        }
+        return .Some(e.children[0])
+    }
+    .None
+}
+
+priv fn update_single_child(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let kids = widget_children(widget)
+    let new_child: Option<WidgetNode> = if kids.is_empty() { .None } else { .Some(kids[0].clone()) }
+    let old = first_child(b, id)
+    let next = update_child(mut b, id, old, move new_child, 0)?
+    if next is .Some(cid) {
+        set_children_ids(mut b, id, move one_id(cid))
+    } else {
+        set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
+    }
+    sync_render_children(mut b, id)?
+}
+
+priv fn update_multi_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let new_widgets = widget_children(widget)
+    reject_duplicate_sibling_keys(new_widgets)?
+    let old_children = b.elements.lookup(id).unwrap_or(Element {}).children.clone()
+    let built: Option<Vec<pulse_foundation.NodeId>> = .None
+    let update_err: Option<pulse_foundation.FoundationError> = try {
+        built = .Some(update_children(mut b, id, old_children, new_widgets)?)
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if update_err is .Some(err) {
+        rollback_failed_multi_child_update(mut b, id, old_children)?
+        fail_foundation(err)?
+    }
+    let next = built.unwrap_or(Vec.new<pulse_foundation.NodeId>())
+    set_children_ids(mut b, id, move next)
+    sync_render_children(mut b, id)?
+}
+
+/// Children inflated during a failed `updateChildren` are not yet on the
+/// parent's children list. Unmount those newcomers, restore the still-mounted
+/// old children, and resync the RenderObject so a later replacement cannot
+/// leak GestureRecognizers.
+priv fn rollback_failed_multi_child_update(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, old_children: Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let live = Vec.new<pulse_foundation.NodeId>()
+    for cid in b.elements.keys_view() {
+        if b.elements.lookup(cid) is .Some(e) {
+            if e.parent is .Some(pid) && pid == parent_id {
+                live.push(cid)
+            }
+        }
+    }
+    for cid in live {
+        if !old_children.contains(cid) {
+            unmount_element(mut b, cid)?
+        }
+    }
+    let restored = Vec.new<pulse_foundation.NodeId>()
+    for cid in old_children {
+        if b.elements.lookup(cid) is .Some(e) && e.mounted {
+            restored.push(cid)
+        }
+    }
+    set_children_ids(mut b, parent_id, move restored)
+    sync_render_children(mut b, parent_id)?
+    compact_gestures_if_idle(mut b)
+}
+
+/// `Element.updateChildren` (framework.dart L4186-4320).
+priv fn update_children(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, old_children: Vec<pulse_foundation.NodeId>, new_widgets: Vec<WidgetNode>) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    let new_len = new_widgets.len()
+    let old_len = old_children.len()
+    let prefix = Vec.new<pulse_foundation.NodeId>()
+    let suffix = Vec.new<pulse_foundation.NodeId>()
+
+    let old_top: u64 = 0
+    let new_top: u64 = 0
+    let old_bottom: i64 = old_len.to_i64() - 1
+    let new_bottom: i64 = new_len.to_i64() - 1
+
+    // Sync matching prefix.
+    while old_top.to_i64() <= old_bottom && new_top.to_i64() <= new_bottom {
+        let old_child = old_children[old_top]
+        let new_widget = new_widgets[new_top].clone()
+        let old_widget = b.widgets.lookup(old_child)
+        let matches = if old_widget is .Some(ow) { can_update(ow, new_widget) } else { false }
+        if !matches {
+            break
+        }
+        let updated = update_child(mut b, parent_id, .Some(old_child), move .Some(move new_widget), new_top)?
+        if updated is .Some(nid) {
+            prefix.push(nid)
+        }
+        old_top = old_top + 1
+        new_top = new_top + 1
+    }
+
+    // Scan matching suffix without syncing yet.
+    while old_top.to_i64() <= old_bottom && new_top.to_i64() <= new_bottom {
+        if old_bottom < 0 || new_bottom < 0 {
+            break
+        }
+        let old_child = old_children[old_bottom.to_u64()]
+        let new_widget = new_widgets[new_bottom.to_u64()].clone()
+        let old_widget = b.widgets.lookup(old_child)
+        let matches = if old_widget is .Some(ow) { can_update(ow, new_widget) } else { false }
+        if !matches {
+            break
+        }
+        old_bottom = old_bottom - 1
+        new_bottom = new_bottom - 1
+    }
+
+    // Middle of the old list: collect keyed children, deactivate the rest.
+    let have_old_middle = old_top.to_i64() <= old_bottom
+    let keyed = Map.new<pulse_foundation.Key, pulse_foundation.NodeId>()
+    if have_old_middle {
+        let i = old_top
+        while i.to_i64() <= old_bottom {
+            let old_child = old_children[i]
+            let old_widget = b.widgets.lookup(old_child)
+            if old_widget is .Some(ow) {
+                if ow.key != pulse_foundation.Key.None {
+                    keyed.insert(ow.key.clone(), old_child)
+                } else {
+                    unmount_element(mut b, old_child)?
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // Middle of the new list.
+    let middle = Vec.new<pulse_foundation.NodeId>()
+    while new_top.to_i64() <= new_bottom {
+        let new_widget = new_widgets[new_top].clone()
+        let old_child: Option<pulse_foundation.NodeId> = .None
+        if have_old_middle {
+            if new_widget.key != pulse_foundation.Key.None {
+                if keyed.lookup(new_widget.key.clone()) is .Some(found) {
+                    let found_widget = b.widgets.lookup(found)
+                    if found_widget is .Some(fw) && can_update(fw, new_widget) {
+                        old_child = .Some(found)
+                        let _ = keyed.remove(new_widget.key.clone())
+                    }
+                }
+            }
+        }
+        let updated = update_child(mut b, parent_id, old_child, move .Some(move new_widget), new_top)?
+        if updated is .Some(nid) {
+            middle.push(nid)
+        }
+        new_top = new_top + 1
+    }
+
+    // Sync the suffix (from the scanned bottoms + 1 to the ends).
+    let suffix_old = if old_bottom < 0 { 0 } else { old_bottom.to_u64() + 1 }
+    let suffix_new = if new_bottom < 0 { 0 } else { new_bottom.to_u64() + 1 }
+    let si = suffix_new
+    let oi = suffix_old
+    while si < new_len && oi < old_len {
+        let old_child = old_children[oi]
+        let new_widget = new_widgets[si].clone()
+        let updated = update_child(mut b, parent_id, .Some(old_child), move .Some(move new_widget), si)?
+        if updated is .Some(nid) {
+            suffix.push(nid)
+        }
+        si = si + 1
+        oi = oi + 1
+    }
+
+    // Remaining keyed old children that were not reused.
+    if have_old_middle {
+        for key in keyed.keys_view() {
+            if keyed.lookup(key.clone()) is .Some(leftover) {
+                unmount_element(mut b, leftover)?
+            }
+        }
+    }
+
+    let new_children = Vec.new<pulse_foundation.NodeId>()
+    for id in prefix {
+        new_children.push(id)
+    }
+    for id in middle {
+        new_children.push(id)
+    }
+    for id in suffix {
+        new_children.push(id)
+    }
+    new_children
+}
+
+priv fn rebuild_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id)
+    if el is .None {
+        return
+    }
+    let e = el.unwrap_or(Element {})
+    if !e.mounted || !e.dirty {
+        return
+    }
+    if e.widget_tag == widget_tag_view() {
+        b.elements.insert(id, Element { dirty: false, ..e })
+        return
+    }
+    let widget = b.widgets.lookup(id)
+    if widget is .Some(w) {
+        update_element(mut b, id, w)?
+    }
+}
+
+priv fn unmount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return
+    }
+    let kids = e.children.clone()
+    for child in kids {
+        unmount_element(mut b, child)?
+    }
+    if b.recognizer_of_element.lookup(id) is .Some(rid) {
+        let _ = b.recognizer_of_element.remove(id)
+        dispose_recognizer(mut b, rid)
+    }
+    if b.widgets.lookup(id) is .Some(w) {
+        if w.kind is .StatefulHost { state_id, .. } {
+            dispose_host_state(mut b, id, state_id)
+        }
+    }
+    if e.render_object_id is .Some(rid) {
+        if b.pipeline.contains(rid) {
+            b.pipeline.remove_node(rid)?
+        }
+    }
+    let _ = b.widgets.remove(id)
+    let _ = b.elements.remove(id)
+    b.build_owner.dirty_elements.retain { d => d != id }
+}

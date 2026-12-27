@@ -1,0 +1,247 @@
+namespace pulse_widgets
+
+// Widget AST and builder helpers.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/widgets/framework.dart   Widget, Widget.canUpdate (L382)
+//   packages/flutter/lib/src/widgets/basic.dart        Padding, Align, Center, SizedBox,
+//                                                     ConstrainedBox, Flex, Row, Column, Semantics
+//   packages/flutter/lib/src/widgets/text.dart         Text
+//   packages/flutter/lib/src/widgets/container.dart    DecoratedBox, Container.build (L387)
+//   packages/flutter/lib/src/widgets/gesture_detector.dart  GestureDetector / RawGestureDetector
+//
+// Blood mapping: Flutter widget subclasses become `WidgetKind` variants. Keys are
+// `pulse_foundation.Key`. Child widgets are owned values (`Option<WidgetNode>` /
+// `Vec<WidgetNode>`), matching the ticket AST. `container` is kept on Semantics
+// because Flutter `Semantics(container: true)` is what makes the counter button a
+// semantics boundary (`isSemanticBoundary`).
+
+/// Immutable widget configuration (`Widget`).
+@derive(Eq, Show)
+pub struct WidgetNode {
+    pub key: pulse_foundation.Key = pulse_foundation.Key.None
+    pub kind: WidgetKind
+}
+
+/// Closed set of Milestone 1 widgets.
+@derive(Eq, Show)
+pub enum WidgetKind {
+    Text { data: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign },
+    Center { child: Option<WidgetNode> },
+    Align { alignment: pulse_geometry.Alignment, child: Option<WidgetNode> },
+    Padding { padding: pulse_geometry.EdgeInsets, child: Option<WidgetNode> },
+    SizedBox { width: Option<f64>, height: Option<f64>, child: Option<WidgetNode> },
+    ConstrainedBox { constraints: pulse_geometry.BoxConstraints, child: Option<WidgetNode> },
+    DecoratedBox { decoration: pulse_rendering.BoxDecoration, child: Option<WidgetNode> },
+    Container { padding: Option<pulse_geometry.EdgeInsets>, width: Option<f64>, height: Option<f64>, decoration: Option<pulse_rendering.BoxDecoration>, alignment: Option<pulse_geometry.Alignment>, child: Option<WidgetNode> },
+    Column { main_axis_size: pulse_rendering.MainAxisSize, main_axis_alignment: pulse_rendering.MainAxisAlignment, cross_axis_alignment: pulse_rendering.CrossAxisAlignment, children: Vec<WidgetNode> },
+    Row { main_axis_size: pulse_rendering.MainAxisSize, main_axis_alignment: pulse_rendering.MainAxisAlignment, cross_axis_alignment: pulse_rendering.CrossAxisAlignment, children: Vec<WidgetNode> },
+    GestureDetector { action_id: u64, behavior: pulse_rendering.HitTestBehavior, child: Option<WidgetNode> },
+    Semantics { label: str, value: str, hint: str, is_button: bool, is_enabled: bool, is_header: bool, merge_descendants: bool, explicit_child_nodes: bool, container: bool, child: Option<WidgetNode> },
+    /// StatefulWidget host. `state_id` selects the State table entry; `tag` selects
+    /// the builder (Pulse has no `dyn` / capturing closures).
+    StatefulHost { state_id: u64, tag: u64 },
+}
+
+/// Stable discriminant stored on `Element.widget_tag`.
+pub fn WidgetKind.tag(k: WidgetKind) -> u64 {
+    match k {
+        .Text { .. } => 1,
+        .Center { .. } => 2,
+        .Align { .. } => 3,
+        .Padding { .. } => 4,
+        .SizedBox { .. } => 5,
+        .ConstrainedBox { .. } => 6,
+        .DecoratedBox { .. } => 7,
+        .Container { .. } => 8,
+        .Column { .. } => 9,
+        .Row { .. } => 10,
+        .GestureDetector { .. } => 11,
+        .Semantics { .. } => 12,
+        .StatefulHost { .. } => 13,
+    }
+}
+
+pub fn widget_tag_text() -> u64 { 1 }
+pub fn widget_tag_center() -> u64 { 2 }
+pub fn widget_tag_column() -> u64 { 9 }
+pub fn widget_tag_gesture_detector() -> u64 { 11 }
+pub fn widget_tag_semantics() -> u64 { 12 }
+pub fn widget_tag_stateful_host() -> u64 { 13 }
+/// Internal RenderView root (not a public WidgetKind).
+pub fn widget_tag_view() -> u64 { 0 }
+
+/// `Widget.canUpdate`: same runtime kind and same key.
+/// `Widget.canUpdate`: same runtimeType and same key. A StatefulHost's `tag`
+/// names its StatefulWidget class, so hosts with different tags are different
+/// runtimeTypes.
+pub fn can_update(old_widget: WidgetNode, new_widget: WidgetNode) -> bool {
+    if old_widget.kind.tag() != new_widget.kind.tag() || old_widget.key != new_widget.key {
+        return false
+    }
+    if old_widget.kind is .StatefulHost { tag: old_tag, .. } {
+        if new_widget.kind is .StatefulHost { tag: new_tag, .. } {
+            return old_tag == new_tag
+        }
+    }
+    true
+}
+
+pub fn WidgetNode.new(move kind: WidgetKind) -> WidgetNode {
+    WidgetNode { kind }
+}
+
+pub fn with_key(move widget: WidgetNode, key: pulse_foundation.Key) -> WidgetNode {
+    WidgetNode { key: key.clone(), kind: widget.kind }
+}
+
+pub fn text(data: str) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Text {
+        data: data.clone(),
+        style: pulse_display_list.TextStyle.new(),
+        text_align: pulse_display_list.TextAlign.Start,
+    })
+}
+
+pub fn text_styled(data: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Text { data: data.clone(), style, text_align })
+}
+
+pub fn center(move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Center { child: .Some(move child) })
+}
+
+pub fn align(alignment: pulse_geometry.Alignment, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Align { alignment, child: .Some(move child) })
+}
+
+pub fn padding(insets: pulse_geometry.EdgeInsets, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Padding { padding: insets, child: .Some(move child) })
+}
+
+pub fn sized_box(width: Option<f64>, height: Option<f64>, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.SizedBox { width, height, child: .Some(move child) })
+}
+
+pub fn constrained_box(constraints: pulse_geometry.BoxConstraints, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.ConstrainedBox { constraints, child: .Some(move child) })
+}
+
+pub fn decorated_box(decoration: pulse_rendering.BoxDecoration, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.DecoratedBox { decoration, child: .Some(move child) })
+}
+
+pub fn column(main_axis_size: pulse_rendering.MainAxisSize, main_axis_alignment: pulse_rendering.MainAxisAlignment, cross_axis_alignment: pulse_rendering.CrossAxisAlignment, move children: Vec<WidgetNode>) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Column { main_axis_size, main_axis_alignment, cross_axis_alignment, children })
+}
+
+pub fn row(main_axis_size: pulse_rendering.MainAxisSize, main_axis_alignment: pulse_rendering.MainAxisAlignment, cross_axis_alignment: pulse_rendering.CrossAxisAlignment, move children: Vec<WidgetNode>) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Row { main_axis_size, main_axis_alignment, cross_axis_alignment, children })
+}
+
+pub fn gesture_detector(action_id: u64, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.GestureDetector {
+        action_id,
+        behavior: pulse_rendering.HitTestBehavior.DeferToChild,
+        child: .Some(move child),
+    })
+}
+
+pub fn gesture_detector_with_behavior(action_id: u64, behavior: pulse_rendering.HitTestBehavior, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.GestureDetector { action_id, behavior, child: .Some(move child) })
+}
+
+pub fn semantics_button(label: str, value: str, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Semantics {
+        label: label.clone(),
+        value: value.clone(),
+        hint: "",
+        is_button: true,
+        is_enabled: false,
+        is_header: false,
+        merge_descendants: false,
+        explicit_child_nodes: false,
+        container: true,
+        child: .Some(move child),
+    })
+}
+
+pub fn stateful_host(state_id: u64, tag: u64) -> WidgetNode {
+    WidgetNode.new(WidgetKind.StatefulHost { state_id, tag })
+}
+
+/// Flutter `Container.build` expansion (container.dart L387-445), restricted to
+/// the fields Pulse models: alignment, padding, decoration, width/height.
+pub fn expand_container(move widget: WidgetNode) -> WidgetNode {
+    match widget.kind {
+        .Container { padding, width, height, decoration, alignment, child } => {
+            let current = clone_child(child)
+            if alignment is .Some(a) {
+                let wrapped = WidgetNode.new(WidgetKind.Align { alignment: a, child: clone_child(current) })
+                current = .Some(wrapped)
+            }
+            if padding is .Some(p) {
+                let wrapped = WidgetNode.new(WidgetKind.Padding { padding: p, child: clone_child(current) })
+                current = .Some(wrapped)
+            }
+            if decoration is .Some(d) {
+                let wrapped = WidgetNode.new(WidgetKind.DecoratedBox { decoration: d, child: clone_child(current) })
+                current = .Some(wrapped)
+            }
+            if width.is_some() || height.is_some() {
+                let wrapped = WidgetNode.new(WidgetKind.ConstrainedBox {
+                    constraints: pulse_geometry.BoxConstraints.tight_for(width, height),
+                    child: clone_child(current),
+                })
+                current = .Some(wrapped)
+            }
+            match current {
+                .Some(built) => built,
+                .None => WidgetNode.new(WidgetKind.ConstrainedBox {
+                    constraints: pulse_geometry.BoxConstraints.tight_for(.Some(std.f64.INFINITY), .Some(std.f64.INFINITY)),
+                    child: .None,
+                }),
+            }
+        },
+        _ => widget,
+    }
+}
+
+pub fn clone_child(child: Option<WidgetNode>) -> Option<WidgetNode> {
+    match child {
+        .Some(w) => .Some(w.clone()),
+        .None => .None,
+    }
+}
+
+pub fn widget_children(widget: WidgetNode) -> Vec<WidgetNode> {
+    let out = Vec.new<WidgetNode>()
+    match widget.kind {
+        .Center { child } => push_opt(mut out, child),
+        .Align { child, .. } => push_opt(mut out, child),
+        .Padding { child, .. } => push_opt(mut out, child),
+        .SizedBox { child, .. } => push_opt(mut out, child),
+        .ConstrainedBox { child, .. } => push_opt(mut out, child),
+        .DecoratedBox { child, .. } => push_opt(mut out, child),
+        .GestureDetector { child, .. } => push_opt(mut out, child),
+        .Semantics { child, .. } => push_opt(mut out, child),
+        .Column { children, .. } => {
+            for c in children {
+                out.push(c.clone())
+            }
+        },
+        .Row { children, .. } => {
+            for c in children {
+                out.push(c.clone())
+            }
+        },
+        _ => {},
+    }
+    out
+}
+
+priv fn push_opt(mut out: Vec<WidgetNode>, child: Option<WidgetNode>) {
+    if child is .Some(w) {
+        out.push(w.clone())
+    }
+}

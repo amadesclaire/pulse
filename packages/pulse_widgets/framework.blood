@@ -1,0 +1,55 @@
+namespace pulse_widgets
+
+// Element, BuildOwner, and reconciliation.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/widgets/framework.dart
+//     Widget.canUpdate (L382)
+//     BuildOwner.scheduleBuildFor (L2949), buildScope (L3069)
+//     BuildScope._flushDirtyElements (L2811): sort by depth, parent before child
+//     Element.updateChild (L3995), updateChildren (L4138)
+//     Element.mount (L4341), update (L4388), unmount (L4864)
+//     Element.markNeedsBuild (L5352), rebuild (L5516)
+//     ComponentElement.mount / performRebuild (L5802 / L5823)
+//     StatefulElement.update rebuild(force: true) (L5999)
+//     RenderObjectElement.mount / update / unmount (L6797 / L6819 / L6871)
+//     SingleChildRenderObjectElement (L7126), MultiChildRenderObjectElement (L7283)
+//
+// Pulse stores elements in a slab addressed by NodeId. Unmount is immediate
+// (Flutter deactivates, then unmounts at finalizeTree); RenderObjects and
+// GestureDetector recognizer registrations are released at unmount.
+
+/// Live element in the widget tree (`Element`).
+@derive(Show)
+pub struct Element {
+    pub id: pulse_foundation.NodeId = pulse_foundation.NODE_ID_NONE
+    pub parent: Option<pulse_foundation.NodeId> = .None
+    pub widget_key: pulse_foundation.Key = pulse_foundation.Key.None
+    pub widget_tag: u64 = 0
+    pub render_object_id: Option<pulse_foundation.NodeId> = .None
+    pub slot_index: u64 = 0
+    pub children: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+    pub dirty: bool = true
+    pub mounted: bool = false
+    pub depth: u64 = 0
+}
+
+/// Owns the dirty-element list (`BuildOwner`).
+pub struct BuildOwner {
+    pub dirty_elements: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+}
+
+pub fn BuildOwner.new() -> BuildOwner {
+    BuildOwner {}
+}
+
+/// `BuildOwner.scheduleBuildFor`. The caller must already have set `dirty`.
+pub fn BuildOwner.schedule_build_for(mut owner: BuildOwner, element_id: pulse_foundation.NodeId) {
+    if !owner.dirty_elements.contains(element_id) {
+        owner.dirty_elements.push(element_id)
+    }
+}
+
+pub fn BuildOwner.clear_dirty(mut owner: BuildOwner) {
+    owner.dirty_elements.clear()
+}

@@ -1,0 +1,1114 @@
+namespace pulse_widgets
+
+// Behavioral tests for pulse_widgets (T-009).
+//
+// Expected values come from:
+//   packages/flutter/lib/src/widgets/framework.dart
+//     Widget.canUpdate (L382), Element.updateChild (L3995), updateChildren (L4138),
+//     BuildOwner.scheduleBuildFor / buildScope (L2949 / L3069),
+//     ComponentElement.mount first build (L5802), State.setState -> scheduleFrame
+//   packages/flutter/lib/src/widgets/binding.dart  WidgetsBinding.drawFrame (L1536)
+//   reference/traces/fixtures/counter_tap_trace.json  (pinned Flutter, never regenerated)
+//
+// Viewport 800x600, dpr 1.0, flutter_test font metrics.
+
+priv fn dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn rect(l: f64, t: f64, r: f64, b: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(l, t, r, b)
+}
+
+priv fn key_str(s: str) -> pulse_foundation.Key {
+    pulse_foundation.Key.ValueStr(s.clone())
+}
+
+priv fn texts(dl: pulse_display_list.DisplayList) -> Vec<str> {
+    let out = Vec.new<str>()
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            out.push(text.clone())
+        }
+    }
+    out
+}
+
+priv fn has_text(dl: pulse_display_list.DisplayList, want: str) -> bool {
+    texts(dl).contains(want)
+}
+
+priv fn tap_kinds(events: Vec<ActionTap>) -> Vec<TapKind> {
+    let out = Vec.new<TapKind>()
+    for e in events {
+        out.push(e.kind)
+    }
+    out
+}
+
+priv fn interesting_semantics(update: pulse_semantics.SemanticsUpdate) -> Vec<pulse_semantics.SemanticsData> {
+    let out = Vec.new<pulse_semantics.SemanticsData>()
+    for n in update.nodes {
+        if !n.label.is_empty() || !n.value.is_empty() || n.flags.is_button {
+            out.push(n.clone())
+        }
+    }
+    out
+}
+
+priv fn button_node(update: pulse_semantics.SemanticsUpdate) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.flags.is_button {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+priv fn value_changed(update: pulse_semantics.SemanticsUpdate, old_value: str, new_value: str) -> bool {
+    for n in update.notifications {
+        if n is .ValueChanged { old_value: ov, new_value: nv, .. } {
+            if ov == old_value && nv == new_value {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn down_up(mut b: WidgetsBinding, pos: pulse_geometry.Offset) -> Vec<ActionTap> {
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    let all = Vec.new<ActionTap>()
+    for e in down {
+        all.push(e.clone())
+    }
+    for e in up {
+        all.push(e.clone())
+    }
+    all
+}
+
+// ---------------------------------------------------------------------------
+// canUpdate
+// ---------------------------------------------------------------------------
+
+test "can_update: same kind and same key" {
+    let a = text("0")
+    let b = text("1")
+    assert can_update(a, b)
+    let keyed_a = with_key(text("0"), key_str("count"))
+    let keyed_b = with_key(text("1"), key_str("count"))
+    assert can_update(keyed_a, keyed_b)
+}
+
+test "can_update: key change or kind change is false" {
+    let a = with_key(text("0"), key_str("a"))
+    let b = with_key(text("0"), key_str("b"))
+    assert !can_update(a, b)
+    assert !can_update(text("0"), center(text("0")))
+    assert !can_update(center(text("x")), align(pulse_geometry.ALIGNMENT_CENTER, text("x")))
+}
+
+// ---------------------------------------------------------------------------
+// Element reconciliation
+// ---------------------------------------------------------------------------
+
+test "reconciliation: can_update preserves RenderObject NodeId across rebuild" {
+    let b = WidgetsBinding.new()
+    b.attach_root(text("0"))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "0")
+    let text_el = b.find_by_tag(widget_tag_text())
+    let .Some(eid) = text_el else {
+        assert false
+        return
+    }
+    let before = b.element(eid)
+    let .Some(el) = before else {
+        assert false
+        return
+    }
+    let .Some(rid) = el.render_object_id else {
+        assert false
+        return
+    }
+    b.attach_root(text("1"))?
+    let after = b.element(eid)
+    let .Some(el2) = after else {
+        assert false
+        return
+    }
+    assert el2.render_object_id == .Some(rid)
+    assert b.pipeline_contains(rid)
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "1")
+    assert !has_text(frame.display_list, "0")
+}
+
+test "reconciliation: key change replaces element and RenderObject" {
+    let b = WidgetsBinding.new()
+    b.attach_root(with_key(text("0"), key_str("a")))?
+    let _ = b.pump_frame(dt())?
+    let eid = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let el = b.element(eid).unwrap_or(Element {})
+    let rid = el.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.attach_root(with_key(text("0"), key_str("b")))?
+    assert b.element(eid).is_none()
+    assert !b.pipeline_contains(rid)
+    let new_eid = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert new_eid != eid
+    let new_el = b.element(new_eid).unwrap_or(Element {})
+    let new_rid = new_el.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert new_rid != rid
+    assert b.pipeline_contains(new_rid)
+}
+
+test "reconciliation: unmount cleans up render node and gesture recognizer" {
+    let b = WidgetsBinding.new()
+    let detector = gesture_detector(7, sized_box(.Some(120.0), .Some(48.0), center(text("Increment"))))
+    b.attach_root(center(detector))?
+    let _ = b.pump_frame(dt())?
+    assert b.recognizer_live(7)
+    let gid = b.find_by_tag(widget_tag_gesture_detector()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let gel = b.element(gid).unwrap_or(Element {})
+    let grid = gel.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.pipeline_contains(grid)
+    // Replace the detector with a plain Text: the old element unmounts.
+    b.attach_root(center(text("gone")))?
+    assert !b.recognizer_live(7)
+    assert !b.pipeline_contains(grid)
+    let _ = b.pump_frame(dt())?
+    let events = down_up(mut b, pulse_geometry.Offset.new(400.0, 300.0))
+    assert events.is_empty()
+}
+
+test "setState: mark_state_dirty schedules a frame and does not paint synchronously" {
+    let app = CounterApp.new()
+    app.attach()?
+    let first = app.pump_frame(dt())?
+    assert first.frame_number == 1
+    assert has_text(first.display_list, "0")
+    assert !app.has_scheduled_frame()
+    app.increment()?
+    assert app.has_scheduled_frame()
+    // Display list from the previous frame is unchanged until the next pump.
+    assert has_text(app.last_display_list(), "0")
+    assert !has_text(app.last_display_list(), "1")
+    assert app.count() == 1
+    let second = app.pump_frame(dt())?
+    assert second.frame_number == 2
+    assert has_text(second.display_list, "1")
+}
+
+test "reconciliation: keyed children keep identity when reordered" {
+    let b = WidgetsBinding.new()
+    let a = with_key(text("A"), key_str("a"))
+    let c = with_key(text("B"), key_str("b"))
+    b.attach_root(column_min([a, c]))?
+    let _ = b.pump_frame(dt())?
+    let col = b.find_by_tag(widget_tag_column()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let col_el = b.element(col).unwrap_or(Element {})
+    assert col_el.children.len() == 2
+    let first = col_el.children[0]
+    let second = col_el.children[1]
+    let first_rid = b.element(first).unwrap_or(Element {}).render_object_id
+    let second_rid = b.element(second).unwrap_or(Element {}).render_object_id
+    let a2 = with_key(text("A"), key_str("a"))
+    let c2 = with_key(text("B"), key_str("b"))
+    b.attach_root(column_min([c2, a2]))?
+    let col2 = b.element(col).unwrap_or(Element {})
+    assert col2.children.len() == 2
+    assert col2.children[0] == second
+    assert col2.children[1] == first
+    assert b.element(first).unwrap_or(Element {}).render_object_id == first_rid
+    assert b.element(second).unwrap_or(Element {}).render_object_id == second_rid
+}
+
+test "build_scope: parent rebuilds before dirty child; unmounted dirty elements are skipped" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(column_min([text("a"), text("b")])))?
+    let _ = b.pump_frame(dt())?
+    let parent = b.find_by_tag(widget_tag_center()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let child = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.mark_element_dirty(child)
+    b.mark_element_dirty(parent)
+    let order = b.rebuild_dirty_now()?
+    assert order.len() >= 2
+    assert order[0] == parent
+    // After rebuild both are clean.
+    assert !b.element(parent).unwrap_or(Element {}).dirty
+    assert !b.element(child).unwrap_or(Element {}).dirty
+}
+
+// ---------------------------------------------------------------------------
+// Headless counter parity vs counter_tap_trace.json
+// ---------------------------------------------------------------------------
+
+test "counter parity: initial render matches counter_tap_trace.json" {
+    let app = CounterApp.new()
+    app.attach()?
+    let frame = app.pump_frame(dt())?
+    // fixture initial.countText / frameCount
+    assert frame.frame_number == 1
+    assert has_text(frame.display_list, "0")
+    assert has_text(frame.display_list, "Increment")
+    // fixture initial.layout.incrementButton.rect 340,283,460,331
+    let button = button_node(frame.semantics_update)
+    let .Some(btn) = button else {
+        assert false
+        return
+    }
+    assert btn.rect == rect(340.0, 283.0, 460.0, 331.0)
+    // fixture initial.semantics: count label "0"; button "Increment\nIncrement" value "0"
+    let nodes = interesting_semantics(frame.semantics_update)
+    assert nodes.len() == 2
+    assert nodes[0].label == "0" && nodes[0].value == "" && !nodes[0].flags.is_button
+    assert nodes[1].label == "Increment\nIncrement" && nodes[1].value == "0" && nodes[1].flags.is_button
+    // fixture taps[0].location is the button center (400, 307)
+    assert btn.rect.center() == pulse_geometry.Offset.new(400.0, 307.0)
+}
+
+test "counter parity: tap, second tap, and adversarial outside tap" {
+    let app = CounterApp.new()
+    app.attach()?
+    let initial = app.pump_frame(dt())?
+    assert initial.frame_number == 1
+
+    let center = pulse_geometry.Offset.new(400.0, 307.0)
+    let tap1 = app.tap(center)
+    // fixture taps[0].gestureSequence
+    assert tap_kinds(tap1) == tap_kind_list([.Down, .Up, .Tap])
+    assert app.count() == 1
+    // setState schedules a frame; paint is not synchronous.
+    assert app.has_scheduled_frame()
+    assert has_text(app.last_display_list(), "0")
+    let frame2 = app.pump_frame(dt())?
+    assert frame2.frame_number == 2
+    assert has_text(frame2.display_list, "1")
+    assert !has_text(frame2.display_list, "0")
+    assert value_changed(frame2.semantics_update, "0", "1")
+    let btn1 = button_node(frame2.semantics_update).unwrap_or(pulse_semantics.SemanticsData {
+        id: pulse_foundation.NODE_ID_NONE,
+        rect: pulse_geometry.RECT_ZERO,
+        label: "",
+        value: "",
+        hint: "",
+        flags: pulse_semantics.SemanticsFlags {},
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    })
+    assert btn1.value == "1"
+
+    let tap2 = app.tap(center)
+    assert tap_kinds(tap2) == tap_kind_list([.Down, .Up, .Tap])
+    assert app.count() == 2
+    let frame3 = app.pump_frame(dt())?
+    assert frame3.frame_number == 3
+    assert has_text(frame3.display_list, "2")
+    assert value_changed(frame3.semantics_update, "1", "2")
+
+    // fixture adversarialTapOutside location (700, 550)
+    let outside = pulse_geometry.Offset.new(700.0, 550.0)
+    let missed = app.tap(outside)
+    assert missed.is_empty()
+    assert !app.has_scheduled_frame()
+    assert app.count() == 2
+    assert has_text(app.last_display_list(), "2")
+    let still = button_node(app.last_semantics()).unwrap_or(pulse_semantics.SemanticsData {
+        id: pulse_foundation.NODE_ID_NONE,
+        rect: pulse_geometry.RECT_ZERO,
+        label: "",
+        value: "",
+        hint: "",
+        flags: pulse_semantics.SemanticsFlags {},
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    })
+    assert still.value == "2"
+    // Pumping without a scheduled frame does not advance the frame number.
+    let idle = app.pump_frame(dt())?
+    assert idle.frame_number == 3
+}
+
+priv fn tap_kind_list(xs: [TapKind]) -> Vec<TapKind> {
+    let out = Vec.new<TapKind>()
+    for x in xs {
+        out.push(x)
+    }
+    out
+}
+
+priv fn column_min(children: [WidgetNode]) -> WidgetNode {
+    let list = Vec.new<WidgetNode>()
+    for c in children {
+        list.push(c.clone())
+    }
+    column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Center, move list)
+}
+
+// ---------------------------------------------------------------------------
+// Review r1 regressions (StatefulHost build, component re-attach, shared action
+// ids, framework-dispatched onTap)
+// ---------------------------------------------------------------------------
+
+priv fn toggle_build(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("a")
+    }
+    center(text("b"))
+}
+
+priv fn add_one(x: i64) -> i64 {
+    x + 1
+}
+
+priv fn listed_host_build(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("h0")
+    }
+    padding(pulse_geometry.EdgeInsets.all(2.0), text("h1"))
+}
+
+priv fn render_child_count(b: WidgetsBinding, element_id: pulse_foundation.NodeId) -> u64 {
+    let el = b.element(element_id).unwrap_or(Element {})
+    let .Some(rid) = el.render_object_id else {
+        return 0
+    }
+    b.render_children(rid).len()
+}
+
+test "StatefulHost: setState rebuild whose root widget changes kind re-attaches the new RenderObject" {
+    // Review r1 finding 1: the second frame drew 0 ops.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(stateful_host(5, 99))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    let host = b.host_element_for_state(5).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.find_by_tag(widget_tag_stateful_host()) == .Some(host)
+    b.set_state(5, add_one)?
+    assert b.state(5) == .Some(1)
+    // Still the old picture until a frame runs.
+    assert texts(b.last_display_list()) == str_list(["a"])
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["b"])
+    // The View's RenderObject has exactly the new subtree as its child.
+    let view = b.root_element_id().unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert render_child_count(b, view) == 1
+}
+
+test "Container: child kind change re-attaches under the nearest RenderObject ancestor" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(container_with_child(text("a"))))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    b.attach_root(center(container_with_child(center(text("b")))))?
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["b"])
+    let c = b.find_by_tag(widget_tag_center()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert render_child_count(b, c) == 1
+}
+
+test "Column: entries that change kind, including a StatefulHost entry, keep render children in order" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(42, StatefulWidgetSpec { initial_state: 0, build: listed_host_build })
+    b.attach_root(column_min([text("x"), stateful_host(8, 42), text("y")]))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["x", "h0", "y"])
+    let col = b.find_by_tag(widget_tag_column()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert render_child_count(b, col) == 3
+    // Host root kind changes (Text -> Padding) inside a multi-child parent.
+    b.set_state(8, add_one)?
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["x", "h1", "y"])
+    assert render_child_count(b, col) == 3
+    // Unkeyed single-child entries change kind (Text -> Center(Text)).
+    b.attach_root(column_min([center(text("x2")), stateful_host(8, 42), text("y")]))?
+    let third = b.pump_frame(dt())?
+    assert texts(third.display_list) == str_list(["x2", "h1", "y"])
+    assert render_child_count(b, col) == 3
+}
+
+priv fn two_detectors(include_bottom: bool) -> WidgetNode {
+    let kids = Vec.new<WidgetNode>()
+    kids.push(with_key(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), text("top"))), key_str("top")))
+    if include_bottom {
+        kids.push(with_key(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), text("bottom"))), key_str("bottom")))
+    }
+    column(pulse_rendering.MainAxisSize.Max, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Start, move kids)
+}
+
+test "GestureDetector: two detectors sharing an action_id both stay live; unmounting one keeps the other" {
+    // Review r1 finding 2: the top detector produced 0 events.
+    let b = WidgetsBinding.new()
+    b.attach_root(two_detectors(true))?
+    let _ = b.pump_frame(dt())?
+    assert b.live_recognizer_count(3) == 2
+    let top = down_up(mut b, pulse_geometry.Offset.new(50.0, 20.0))
+    assert tap_kinds(top) == tap_kind_list([.Down, .Up, .Tap])
+    let bottom = down_up(mut b, pulse_geometry.Offset.new(50.0, 60.0))
+    assert tap_kinds(bottom) == tap_kind_list([.Down, .Up, .Tap])
+    // The two taps came from different recognizers.
+    assert top[2].event != bottom[2].event
+    b.attach_root(two_detectors(false))?
+    let _ = b.pump_frame(dt())?
+    assert b.live_recognizer_count(3) == 1
+    let top_again = down_up(mut b, pulse_geometry.Offset.new(50.0, 20.0))
+    assert tap_kinds(top_again) == tap_kind_list([.Down, .Up, .Tap])
+    let gone = down_up(mut b, pulse_geometry.Offset.new(50.0, 60.0))
+    assert gone.is_empty()
+}
+
+test "StatefulHost: no registered StatefulWidgetSpec fails NotFound and draws nothing" {
+    // Review r1 finding 3: an unregistered host used to fall back to the counter UI.
+    let b = WidgetsBinding.new()
+    let outcome: u64 = try {
+        b.attach_root(stateful_host(9, 77))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert !has_text(b.last_display_list(), "Increment")
+}
+
+test "StatefulHost: unmount disposes the State; setState afterwards fails Disposed" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(center(stateful_host(5, 99)))?
+    let _ = b.pump_frame(dt())?
+    b.set_state(5, add_one)?
+    assert b.state(5) == .Some(1)
+    b.attach_root(center(text("other")))?
+    assert b.state(5).is_none()
+    assert b.host_element_for_state(5).is_none()
+    let outcome: u64 = try {
+        b.set_state(5, add_one)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.Disposed => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.NotFound => 4,
+    }
+    assert outcome == 1
+    // Remounting creates a fresh State from initial_state (createState again).
+    b.attach_root(center(stateful_host(5, 99)))?
+    assert b.state(5) == .Some(0)
+}
+
+test "onTap: the framework invokes the registered handler; unhandled action ids change no state" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.register_tap_handler(3, TapHandler { state_id: 5, on_tap: add_one })
+    let kids = Vec.new<WidgetNode>()
+    kids.push(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), stateful_host(5, 99))))
+    kids.push(gesture_detector(4, sized_box(.Some(100.0), .Some(40.0), text("no handler"))))
+    b.attach_root(column(pulse_rendering.MainAxisSize.Max, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Start, move kids))?
+    let _ = b.pump_frame(dt())?
+    // Down alone does not fire onTap.
+    let _ = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pulse_geometry.Offset.new(50.0, 20.0)))
+    assert b.state(5) == .Some(0)
+    assert !b.has_scheduled_frame()
+    let _ = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pulse_geometry.Offset.new(50.0, 20.0)))
+    assert b.state(5) == .Some(1)
+    assert b.has_scheduled_frame()
+    let f = b.pump_frame(dt())?
+    assert has_text(f.display_list, "b")
+    // Tapping the detector with no handler reports the tap but does not setState.
+    let other = down_up(mut b, pulse_geometry.Offset.new(50.0, 60.0))
+    assert tap_kinds(other) == tap_kind_list([.Down, .Up, .Tap])
+    assert other[2].action_id == 4
+    assert b.state(5) == .Some(1)
+    assert !b.has_scheduled_frame()
+}
+
+priv fn str_list(xs: [str]) -> Vec<str> {
+    let out = Vec.new<str>()
+    for x in xs {
+        out.push(x.clone())
+    }
+    out
+}
+
+priv fn container_with_child(move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Container {
+        padding: .None,
+        width: .None,
+        height: .None,
+        decoration: .None,
+        alignment: .None,
+        child: .Some(move child),
+    })
+}
+
+test "onTap: a handler whose State is not mounted is reported, not applied" {
+    let b = WidgetsBinding.new()
+    b.register_tap_handler(3, TapHandler { state_id: 404, on_tap: add_one })
+    b.attach_root(center(gesture_detector(3, sized_box(.Some(100.0), .Some(40.0), text("t")))))?
+    let _ = b.pump_frame(dt())?
+    let events = down_up(mut b, pulse_geometry.Offset.new(400.0, 300.0))
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    let errors = b.take_callback_errors()
+    assert errors.len() == 1
+    assert errors[0] == pulse_foundation.FoundationError.Disposed
+    assert b.state(404).is_none()
+    assert !b.has_scheduled_frame()
+    assert b.take_callback_errors().is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Review r2 regressions: recognizer disposal and keyed StatefulHost replacement
+// ---------------------------------------------------------------------------
+
+priv fn swap_detector(i: u64) -> WidgetNode {
+    // A different key each time: the old GestureDetector element unmounts and a
+    // new one (with a new recognizer) mounts.
+    center(with_key(gesture_detector(7, sized_box(.Some(120.0), .Some(48.0), text("t"))), pulse_foundation.Key.ValueInt(i.to_i64())))
+}
+
+test "recognizer disposal: replacing a GestureDetector 50 times keeps one registered recognizer" {
+    // Review r2 finding 1: every replaced detector left its TapGestureRecognizer
+    // registered in GestureBinding (Flutter: OneSequenceGestureRecognizer.dispose,
+    // recognizer.dart L485; RawGestureDetectorState.dispose).
+    let b = WidgetsBinding.new()
+    b.attach_root(swap_detector(0))?
+    let _ = b.pump_frame(dt())?
+    assert b.registered_recognizer_count() == 1
+    let i: u64 = 1
+    while i <= 50 {
+        b.attach_root(swap_detector(i))?
+        let _ = b.pump_frame(dt())?
+        i = i + 1
+    }
+    assert b.registered_recognizer_count() == 1
+    assert b.live_recognizer_count(7) == 1
+    let events = down_up(mut b, pulse_geometry.Offset.new(400.0, 300.0))
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    // Unmounting the last detector leaves nothing registered.
+    b.attach_root(center(text("none")))?
+    assert b.registered_recognizer_count() == 0
+}
+
+priv fn nested_detectors(with_inner: bool) -> WidgetNode {
+    let leaf = sized_box(.Some(120.0), .Some(48.0), text("t"))
+    if with_inner {
+        return center(gesture_detector(1, gesture_detector(2, move leaf)))
+    }
+    center(gesture_detector(1, move leaf))
+}
+
+test "recognizer disposal: disposing the inner detector mid-gesture rejects it so the outer detector wins" {
+    // Flutter: dispose -> resolve(rejected) -> the arena's last member (outer)
+    // wins by default -> outer onTapDown; the pointer up then gives onTapUp/onTap.
+    // Before the fix the disposed inner recognizer stayed first in the arena,
+    // won the sweep, and the outer detector got nothing.
+    let b = WidgetsBinding.new()
+    b.attach_root(nested_detectors(true))?
+    let _ = b.pump_frame(dt())?
+    assert b.registered_recognizer_count() == 2
+    let pos = pulse_geometry.Offset.new(400.0, 300.0)
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    assert down.is_empty()
+    b.attach_root(nested_detectors(false))?
+    assert b.live_recognizer_count(2) == 0
+    // The disposed recognizer is only dropped from GestureBinding once no
+    // pointer is in flight.
+    assert b.registered_recognizer_count() == 2
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    assert tap_kinds(up) == tap_kind_list([.Down, .Up, .Tap])
+    for e in up {
+        assert e.action_id == 1
+    }
+    assert b.registered_recognizer_count() == 1
+    // A fresh tap on the outer detector still works after compaction (lay out the
+    // rebuilt tree first).
+    let _ = b.pump_frame(dt())?
+    let again = down_up(mut b, pos)
+    assert tap_kinds(again) == tap_kind_list([.Down, .Up, .Tap])
+    assert again[0].action_id == 1
+}
+
+test "recognizer disposal: a detector unmounted between down and up delivers no tap" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(gesture_detector(7, sized_box(.Some(120.0), .Some(48.0), text("t")))))?
+    let _ = b.pump_frame(dt())?
+    let pos = pulse_geometry.Offset.new(400.0, 300.0)
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    // Single arena member: it wins on close and onTapDown fires at once.
+    assert tap_kinds(down) == tap_kind_list([.Down])
+    b.attach_root(center(text("gone")))?
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    // BaseTapGestureRecognizer.rejectGesture after onTapDown -> onTapCancel.
+    assert tap_kinds(up) == tap_kind_list([.Cancel])
+    assert up[0].action_id == 7
+    assert b.registered_recognizer_count() == 0
+}
+
+priv fn keyed_host(k: str, state_id: u64) -> WidgetNode {
+    with_key(stateful_host(state_id, 99), key_str(k))
+}
+
+test "StatefulHost: keyed replacement reusing the same state_id mounts a fresh State" {
+    // Review r2 finding 2: [host(key A, state 9)] -> [host(key B, state 9)] failed
+    // InvalidState because the new element was inflated before the unmatched keyed
+    // child was removed. Flutter's updateChildren inflates the new child first and
+    // deactivates the old one afterwards; the key change gives a new State.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([keyed_host("A", 9)]))?
+    let _ = b.pump_frame(dt())?
+    let old_host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.set_state(9, add_one)?
+    let shown = b.pump_frame(dt())?
+    assert texts(shown.display_list) == str_list(["b"])
+    b.attach_root(column_min([keyed_host("B", 9)]))?
+    let new_host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert new_host != pulse_foundation.NODE_ID_NONE
+    assert new_host != old_host
+    assert b.element(old_host).is_none()
+    assert b.state(9) == .Some(0)
+    let f = b.pump_frame(dt())?
+    assert texts(f.display_list) == str_list(["a"])
+    b.set_state(9, add_one)?
+    let g = b.pump_frame(dt())?
+    assert texts(g.display_list) == str_list(["b"])
+}
+
+test "StatefulHost: a host moving to an earlier sibling subtree in one update keeps working" {
+    // The new host (first column) is inflated while the old one (second column) is
+    // still mounted; the old one unmounts later in the same pass.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([column_min([text("x")]), column_min([stateful_host(9, 99)])]))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["x", "a"])
+    b.attach_root(column_min([column_min([stateful_host(9, 99)]), column_min([text("y")])]))?
+    assert b.state(9) == .Some(0)
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["a", "y"])
+    b.set_state(9, add_one)?
+    let third = b.pump_frame(dt())?
+    assert texts(third.display_list) == str_list(["b", "y"])
+}
+
+test "StatefulHost: two hosts left mounted on one state_id still fail InvalidState" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([keyed_host("A", 9)]))?
+    let outcome: u64 = try {
+        b.attach_root(column_min([keyed_host("B", 9), keyed_host("A", 9)]))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 3
+}
+
+// ---------------------------------------------------------------------------
+// Review r3 regressions: retained State on alias change, multi-pointer dispose
+// ---------------------------------------------------------------------------
+
+test "review: changing a StatefulHost state alias retains the existing State" {
+    // Flutter StatefulElement.update (framework.dart L5999) keeps the State when
+    // the same element is updated. Pulse `state_id` is only the set_state alias.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(with_key(stateful_host(9, 99), key_str("host")))?
+    let _ = b.pump_frame(dt())?
+    let host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert host != pulse_foundation.NODE_ID_NONE
+    b.set_state(9, add_one)?
+    assert b.state(9) == .Some(1)
+    let shown = b.pump_frame(dt())?
+    assert texts(shown.display_list) == str_list(["b"])
+    b.attach_root(with_key(stateful_host(10, 99), key_str("host")))?
+    let rebound = b.host_element_for_state(10).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert rebound == host
+    assert b.element(host).is_some()
+    assert b.state(10) == .Some(1)
+    assert b.state(9).is_none()
+    let old_alias: u64 = try {
+        b.set_state(9, add_one)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.Disposed => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.NotFound => 4,
+    }
+    assert old_alias == 1
+    let after = b.pump_frame(dt())?
+    assert texts(after.display_list) == str_list(["b"])
+    b.set_state(10, add_one)?
+    assert b.state(10) == .Some(2)
+}
+
+test "review: disposing the inner detector while another pointer is held still lets the outer detector win" {
+    // Hold pointer 1 outside, press pointer 2 inside nested detectors, unmount
+    // the inner detector, then release pointer 2. Flutter
+    // OneSequenceGestureRecognizer.dispose (recognizer.dart L485) rejects the
+    // inner arena entry so the outer detector wins: [Down, Up, Tap].
+    let b = WidgetsBinding.new()
+    b.attach_root(nested_detectors(true))?
+    let _ = b.pump_frame(dt())?
+    let outside = pulse_geometry.Offset.new(700.0, 550.0)
+    let pos = pulse_geometry.Offset.new(400.0, 300.0)
+    let hold = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, outside))
+    assert hold.is_empty()
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(2, pos))
+    assert down.is_empty()
+    b.attach_root(nested_detectors(false))?
+    assert b.live_recognizer_count(2) == 0
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(2, pos))
+    assert tap_kinds(up) == tap_kind_list([.Down, .Up, .Tap])
+    for e in up {
+        assert e.action_id == 1
+    }
+    let release = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, outside))
+    assert release.is_empty()
+    assert b.registered_recognizer_count() == 1
+}
+
+// ---------------------------------------------------------------------------
+// Review r4 regressions: failed-mount rollback and duplicate sibling keys
+// ---------------------------------------------------------------------------
+
+test "review: failed GestureDetector child mount rolls back the recognizer" {
+    // Review r4 P1: mount_gesture registered the recognizer before the child
+    // mounted. An unregistered StatefulHost child failed NotFound and left
+    // live_recognizer_count(7) == 1 after recovery with text("ok").
+    let b = WidgetsBinding.new()
+    let outcome: u64 = try {
+        b.attach_root(gesture_detector(7, stateful_host(9, 99)))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+}
+
+priv fn duplicate_key_detectors() -> WidgetNode {
+    let kids = Vec.new<WidgetNode>()
+    kids.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))), key_str("dup")))
+    kids.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("b"))), key_str("dup")))
+    column_min(kids)
+}
+
+test "review: duplicate sibling keys are rejected and leave no live recognizer" {
+    // Review r4 P2: two sibling GestureDetectors with the same key overwrote
+    // each other in the keyed-child map. Replacing the Column with an empty
+    // Column left live_recognizer_count(7) == 1. Flutter rejects duplicate
+    // sibling keys (framework.dart L7178, L7307; debug.dart L239).
+    let b = WidgetsBinding.new()
+    let outcome: u64 = try {
+        b.attach_root(duplicate_key_detectors())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+
+    // A mounted unique-key Column that is updated to duplicate keys keeps the
+    // original detectors; a later empty Column still unmounts every recognizer.
+    let unique = Vec.new<WidgetNode>()
+    unique.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))), key_str("a")))
+    unique.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("b"))), key_str("b")))
+    b.attach_root(column_min(unique))?
+    let _ = b.pump_frame(dt())?
+    assert b.live_recognizer_count(7) == 2
+    let update: u64 = try {
+        b.attach_root(duplicate_key_detectors())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert update == 1
+    assert b.live_recognizer_count(7) == 2
+    b.attach_root(column_min([]))?
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+}
+
+test "review: a later Column sibling mount failure rolls back an earlier GestureDetector" {
+    let b = WidgetsBinding.new()
+    let kids = Vec.new<WidgetNode>()
+    kids.push(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))))
+    kids.push(stateful_host(9, 99))
+    let outcome: u64 = try {
+        b.attach_root(column_min(kids))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+}
+
+test "review: failed root replacement rolls back the new GestureDetector and recovers" {
+    let b = WidgetsBinding.new()
+    b.attach_root(text("before"))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "before")
+    let outcome: u64 = try {
+        b.attach_root(gesture_detector(7, stateful_host(9, 99)))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+}
+
+// ---------------------------------------------------------------------------
+// Review r5 regressions: scheduler cleanup after a failed frame, and Column
+// update rollback of newly inflated children
+// ---------------------------------------------------------------------------
+
+priv fn dup_keys_on_one(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("ok")
+    }
+    let kids = Vec.new<WidgetNode>()
+    kids.push(with_key(text("a"), key_str("dup")))
+    kids.push(with_key(text("b"), key_str("dup")))
+    column_min(kids)
+}
+
+test "review: recover pump after a failed rebuild restores the scheduler" {
+    // Review r5 P1: handle_draw_frame propagated build errors before
+    // draw_frame_post restored Idle. A later pump trapped at
+    // pulse_scheduler/lib.blood:129 (assert phase == Idle). Flutter restores
+    // the scheduler phase in finally (scheduler/binding.dart L1364–1365).
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(77, StatefulWidgetSpec { initial_state: 0, build: dup_keys_on_one })
+    b.attach_root(stateful_host(5, 77))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "ok")
+    b.set_state(5, add_one)?
+    let outcome: u64 = try {
+        let _ = b.pump_frame(dt())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    b.attach_root(text("recovered"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "recovered")
+}
+
+test "review: update Column with a later sibling failure rolls back the new GestureDetector" {
+    // Review r5 P1: updating an empty Column inflated a GestureDetector, then
+    // a later unregistered StatefulHost failed NotFound. The detector was
+    // never recorded on the parent, so replacing the root left
+    // live_recognizer_count(7) == 1.
+    let b = WidgetsBinding.new()
+    b.attach_root(column_min([]))?
+    let _ = b.pump_frame(dt())?
+    let kids = Vec.new<WidgetNode>()
+    kids.push(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))))
+    kids.push(stateful_host(9, 99))
+    let outcome: u64 = try {
+        b.attach_root(column_min(kids))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+}
+
+// ---------------------------------------------------------------------------
+// Review r6 regressions: unique-state attachment rollback, and dirty marks on
+// removed elements
+// ---------------------------------------------------------------------------
+
+test "review: failed duplicate state_id attachment drops the rejected State and recovers" {
+    // Review r6 P1: attach_root validated unique state ownership after the
+    // rollback boundary. Two differently keyed hosts with state_id 9 raised
+    // InvalidState, but state(9) still returned live State.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    let outcome: u64 = try {
+        b.attach_root(column_min([keyed_host("A", 9), keyed_host("B", 9)]))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert b.host_element_for_state(9).is_none()
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.state(9).is_none()
+}
+
+test "review: replacing a mounted unique host with two hosts on one state_id rolls back the rejected State" {
+    // Same unique-owner check on root replacement: the invalid new tree must
+    // not leave state(9) accessible after InvalidState.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([keyed_host("A", 9)]))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    assert b.state(9) == .Some(0)
+    let outcome: u64 = try {
+        b.attach_root(column_min([keyed_host("B", 9), keyed_host("A", 9)]))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert b.host_element_for_state(9).is_none()
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+}
+
+test "review: mark_state_dirty on a removed host does not schedule a frame" {
+    // Review r6 P2: mark_state_dirty scheduled a frame even when
+    // mark_element_dirty ignored an unmounted element. Flutter
+    // Element.markNeedsBuild (framework.dart L5352) returns for inactive
+    // elements.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(stateful_host(9, 99))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["a"])
+    let host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert host != pulse_foundation.NODE_ID_NONE
+    b.attach_root(text("gone"))?
+    let gone = b.pump_frame(dt())?
+    assert has_text(gone.display_list, "gone")
+    assert !b.has_scheduled_frame()
+    assert b.element(host).is_none()
+    b.mark_state_dirty(host)
+    assert !b.has_scheduled_frame()
+    let idle = b.pump_frame(dt())?
+    assert idle.frame_number == gone.frame_number
+    assert has_text(idle.display_list, "gone")
+}
+
+// ---------------------------------------------------------------------------
+// Review r7 regression: unique-state rebuild rollback
+// ---------------------------------------------------------------------------
+
+priv fn dup_hosts_on_one(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("ok")
+    }
+    let kids = Vec.new<WidgetNode>()
+    kids.push(keyed_host("A", 9))
+    kids.push(keyed_host("B", 9))
+    column_min(kids)
+}
+
+test "review: failed duplicate state_id rebuild drops the rejected State and recovers" {
+    // Review r7 P1: build_scope cleared dirty elements then validated unique
+    // State ownership. Unlike attach_root, a failed validation left duplicate
+    // hosts mounted, so state(9) stayed Some(0) and set_state(9, add_one)
+    // succeeded.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(77, StatefulWidgetSpec { initial_state: 0, build: dup_hosts_on_one })
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(stateful_host(5, 77))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "ok")
+    assert b.state(5) == .Some(0)
+    b.set_state(5, add_one)?
+    assert b.has_scheduled_frame()
+    let outcome: u64 = try {
+        let _ = b.pump_frame(dt())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.state(9).is_none()
+    assert b.host_element_for_state(9).is_none()
+    let mutate: u64 = try {
+        b.set_state(9, add_one)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.Disposed => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidArgument => 3,
+        pulse_foundation.FoundationError.InvalidState => 4,
+    }
+    assert mutate == 1
+    assert b.state(9).is_none()
+    assert !b.has_scheduled_frame()
+    b.attach_root(text("recovered"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "recovered")
+    assert b.state(9).is_none()
+}
