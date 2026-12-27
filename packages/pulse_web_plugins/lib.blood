@@ -1,0 +1,4 @@
+// Pulse web plugins package scaffold (T-045).
+pub fn pulse_web_plugins_scaffold_ready() -> bool {
+    true
+}

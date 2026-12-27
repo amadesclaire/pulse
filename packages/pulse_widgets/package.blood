@@ -11,5 +11,7 @@ Package {
         Dep { name: "pulse_animation" }
         Dep { name: "pulse_compositor" }
         Dep { name: "pulse_rendering" }
+        Dep { name: "pulse_ui" }
+        Dep { name: "pulse_services" }
     ]
 }

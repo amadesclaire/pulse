@@ -1,0 +1,8 @@
+Package {
+    name: "pulse_web_plugins"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "pulse_foundation" }
+        Dep { name: "pulse_services" }
+    ]
+}

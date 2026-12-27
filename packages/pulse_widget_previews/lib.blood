@@ -1,0 +1,4 @@
+// Pulse widget previews package scaffold (T-048).
+pub fn pulse_widget_previews_scaffold_ready() -> bool {
+    true
+}
