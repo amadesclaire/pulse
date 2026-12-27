@@ -49,8 +49,14 @@ priv fn collect_semantics(o: PipelineOwner, id: pulse_foundation.NodeId, parent_
         },
         .None => parent_render,
     }
-    for child in n.children {
-        collect_semantics(o, child, next_parent, global, false, mut out)
+    if n.kind is .IndexedStack { index, .. } {
+        if indexed_child(o, id, index) is .Some(child) {
+            collect_semantics(o, child, next_parent, global, false, mut out)
+        }
+    } else {
+        for child in n.children {
+            collect_semantics(o, child, next_parent, global, false, mut out)
+        }
     }
 }
 

@@ -1,0 +1,153 @@
+namespace pulse_rendering
+
+// AspectRatio, FractionallySizedBox, FittedBox, Image layout.
+// flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+//   rendering/proxy_box.dart RenderAspectRatio._applyAspectRatio / performLayout
+//   rendering/shifted_box.dart RenderFractionallySizedOverflowBox
+//   rendering/proxy_box.dart RenderFittedBox.performLayout
+//   rendering/image.dart RenderImage._sizeForConstraints
+
+priv fn apply_aspect_ratio(aspect_ratio: f64, constraints: pulse_geometry.BoxConstraints) -> pulse_geometry.Size {
+    if constraints.is_tight() {
+        return constraints.smallest()
+    }
+    let width = constraints.max_width
+    let height: f64 = 0.0
+    if width.is_finite() {
+        height = width / aspect_ratio
+    } else {
+        height = constraints.max_height
+        width = height * aspect_ratio
+    }
+    if width > constraints.max_width {
+        width = constraints.max_width
+        height = width / aspect_ratio
+    }
+    if height > constraints.max_height {
+        height = constraints.max_height
+        width = height * aspect_ratio
+    }
+    if width < constraints.min_width {
+        width = constraints.min_width
+        height = width / aspect_ratio
+    }
+    if height < constraints.min_height {
+        height = constraints.min_height
+        width = height * aspect_ratio
+    }
+    constraints.constrain(pulse_geometry.Size.new(width, height))
+}
+
+priv fn layout_aspect_ratio(mut o: PipelineOwner, child: Option<pulse_foundation.NodeId>, c: pulse_geometry.BoxConstraints, aspect_ratio: f64, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let size = apply_aspect_ratio(aspect_ratio, c)
+    if child is .Some(ch) {
+        let _cs = layout_child(mut o, ch, pulse_geometry.BoxConstraints.tight(size), true, m)
+        set_child_offset(mut o, ch, pulse_geometry.OFFSET_ZERO)
+    }
+    size
+}
+
+priv fn fractional_inner(c: pulse_geometry.BoxConstraints, width_factor: Option<f64>, height_factor: Option<f64>) -> pulse_geometry.BoxConstraints {
+    let min_width = c.min_width
+    let max_width = c.max_width
+    if width_factor is .Some(f) {
+        let width = max_width * f
+        min_width = width
+        max_width = width
+    }
+    let min_height = c.min_height
+    let max_height = c.max_height
+    if height_factor is .Some(f) {
+        let height = max_height * f
+        min_height = height
+        max_height = height
+    }
+    pulse_geometry.BoxConstraints.new(min_width, max_width, min_height, max_height)
+}
+
+priv fn layout_fractional(mut o: PipelineOwner, child: Option<pulse_foundation.NodeId>, c: pulse_geometry.BoxConstraints, width_factor: Option<f64>, height_factor: Option<f64>, alignment: pulse_geometry.Alignment, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let inner = fractional_inner(c, width_factor, height_factor)
+    match child {
+        .Some(ch) => {
+            let cs = layout_child(mut o, ch, inner, true, m)
+            let size = c.constrain(cs)
+            let free = pulse_geometry.Offset.new(size.width - cs.width, size.height - cs.height)
+            set_child_offset(mut o, ch, alignment.along_offset(free))
+            size
+        },
+        .None => c.constrain(inner.constrain(pulse_geometry.SIZE_ZERO)),
+    }
+}
+
+priv fn fit_affects_layout(fit: BoxFit) -> bool {
+    fit == BoxFit.ScaleDown
+}
+
+/// `RenderFittedBox._updatePaintData`: the child transform is
+/// `translate(dest.topLeft) * scale(sx, sy) * translate(-source.topLeft)`.
+@derive(Copy, Eq, Show)
+pub struct FittedBoxPaintData {
+    pub scale_x: f64
+    pub scale_y: f64
+    /// Translation applied after scaling: `dest.topLeft - source.topLeft * scale`.
+    pub translation: pulse_geometry.Offset
+    pub has_visual_overflow: bool
+}
+
+pub fn fitted_box_paint_data(fit: BoxFit, alignment: pulse_geometry.Alignment, child_size: pulse_geometry.Size, size: pulse_geometry.Size) -> FittedBoxPaintData {
+    let sizes = apply_box_fit(fit, child_size, size)
+    if sizes.source.width <= 0.0 || sizes.source.height <= 0.0 {
+        // Upstream asserts finite scales; an empty child paints nothing.
+        return FittedBoxPaintData { scale_x: 1.0, scale_y: 1.0, translation: pulse_geometry.OFFSET_ZERO, has_visual_overflow: false }
+    }
+    let scale_x = sizes.destination.width / sizes.source.width
+    let scale_y = sizes.destination.height / sizes.source.height
+    let source_rect = alignment.inscribe(sizes.source, pulse_geometry.OFFSET_ZERO.and_size(child_size))
+    let destination_rect = alignment.inscribe(sizes.destination, pulse_geometry.OFFSET_ZERO.and_size(size))
+    FittedBoxPaintData {
+        scale_x,
+        scale_y,
+        translation: pulse_geometry.Offset.new(destination_rect.left - source_rect.left * scale_x, destination_rect.top - source_rect.top * scale_y),
+        has_visual_overflow: source_rect.width() < child_size.width || source_rect.height() < child_size.height,
+    }
+}
+
+priv fn layout_fitted_box(mut o: PipelineOwner, id: pulse_foundation.NodeId, child: Option<pulse_foundation.NodeId>, c: pulse_geometry.BoxConstraints, fit: BoxFit, alignment: pulse_geometry.Alignment, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    match child {
+        .Some(ch) => {
+            let cs = layout_child(mut o, ch, pulse_geometry.BoxConstraints {}, true, m)
+            let size = if fit_affects_layout(fit) {
+                let unconstrained = c.loosen().constrain_size_and_attempt_to_preserve_aspect_ratio(cs)
+                c.constrain(unconstrained)
+            } else {
+                c.constrain_size_and_attempt_to_preserve_aspect_ratio(cs)
+            }
+            // Deviation: pulse_display_list.Canvas has no scale op, so only the
+            // translation part of the transform is applied to paint/hit testing.
+            let pd = fitted_box_paint_data(fit, alignment, cs, size)
+            set_child_offset(mut o, ch, pd.translation)
+            o.tree.nodes[ix(id)].overflow = pd.has_visual_overflow
+            size
+        },
+        .None => {
+            o.tree.nodes[ix(id)].overflow = false
+            c.smallest()
+        },
+    }
+}
+
+priv fn image_size_for_constraints(pixel_width: i64, pixel_height: i64, scale: f64, width: Option<f64>, height: Option<f64>, c: pulse_geometry.BoxConstraints) -> pulse_geometry.Size {
+    let constraints = pulse_geometry.BoxConstraints.tight_for(width, height).enforce(c)
+    if pixel_width <= 0 || pixel_height <= 0 || scale <= 0.0 {
+        return constraints.smallest()
+    }
+    constraints.constrain_size_and_attempt_to_preserve_aspect_ratio(
+        pulse_geometry.Size.new(pixel_width.to_f64() / scale, pixel_height.to_f64() / scale),
+    )
+}
+
+priv fn indexed_child(o: PipelineOwner, id: pulse_foundation.NodeId, index: Option<u64>) -> Option<pulse_foundation.NodeId> {
+    let .Some(i) = index else { return .None }
+    let children = o.tree.nodes[ix(id)].children
+    if i < children.len() { .Some(children[i]) } else { .None }
+}

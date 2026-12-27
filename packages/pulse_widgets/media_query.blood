@@ -1,0 +1,69 @@
+namespace pulse_widgets
+
+// widgets/media_query.dart subset @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+@derive(Copy, Eq, Show)
+pub enum Orientation {
+    Portrait,
+    Landscape,
+}
+
+@derive(Eq, Show)
+pub struct MediaQueryData {
+    pub size: pulse_geometry.Size = pulse_geometry.SIZE_ZERO
+    pub device_pixel_ratio: f64 = 1.0
+    pub padding: pulse_geometry.EdgeInsets = pulse_geometry.EDGE_INSETS_ZERO
+    pub view_padding: pulse_geometry.EdgeInsets = pulse_geometry.EDGE_INSETS_ZERO
+    pub view_insets: pulse_geometry.EdgeInsets = pulse_geometry.EDGE_INSETS_ZERO
+    pub text_scale_factor: f64 = 1.0
+}
+
+pub fn MediaQueryData.orientation(data: MediaQueryData) -> Orientation {
+    if data.size.width > data.size.height { Orientation.Landscape } else { Orientation.Portrait }
+}
+
+/// Inherited token used by MediaQuery. `inherited_builder(MEDIA_QUERY_TOKEN, ..)`
+/// consumers are rebuilt when the data changes.
+pub const MEDIA_QUERY_TOKEN: u64 = 46
+
+/// FNV-1a over the `Show` rendering of the data. Used as the InheritedData
+/// value so `updateShouldNotify` (`data != oldWidget.data`) maps onto the
+/// existing value-comparison dependency path. Deviation: a 64-bit hash
+/// collision would suppress one notification.
+pub fn MediaQueryData.fingerprint(data: MediaQueryData) -> i64 {
+    let text = std.text.show(data)
+    let h: u64 = 14695981039346656037
+    for i in 0..text.len() {
+        h = (h ^ text.byte(i).to_u64()).wrapping_mul(1099511628211)
+    }
+    (h >> 1).to_i64()
+}
+
+pub fn media_query(data: MediaQueryData, move child: WidgetNode) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.MediaQuery { data: data.clone() },
+        kind: WidgetKind.InheritedData { token: MEDIA_QUERY_TOKEN, value: data.fingerprint(), child: .Some(move child) },
+    }
+}
+
+/// `MediaQuery.maybeOf(context)`: nearest MediaQuery ancestor of element `id`
+/// (the element itself is not considered, like `dependOnInheritedWidgetOfExactType`).
+pub fn WidgetsBinding.media_query_maybe_of(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<MediaQueryData> {
+    let current: Option<pulse_foundation.NodeId> = b.element(id).unwrap_or(Element {}).parent
+    while current is .Some(eid) {
+        if b.widgets.lookup(eid) is .Some(w) {
+            if w.layout is .MediaQuery { data } {
+                return .Some(data)
+            }
+        }
+        current = b.element(eid).unwrap_or(Element {}).parent
+    }
+    .None
+}
+
+/// `MediaQuery.of(context)`: fails with `NotFound` when there is no ancestor
+/// (upstream throws a FlutterError "No MediaQuery widget ancestor found.").
+pub fn WidgetsBinding.media_query_of(b: WidgetsBinding, id: pulse_foundation.NodeId) -> MediaQueryData fails { pulse_foundation.FoundationError } {
+    let .Some(data) = b.media_query_maybe_of(id) else { fail pulse_foundation.FoundationError.NotFound }
+    data
+}

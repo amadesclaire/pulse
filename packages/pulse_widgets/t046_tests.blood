@@ -1,0 +1,326 @@
+namespace pulse_widgets
+
+priv fn t046_dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn box(w: f64, h: f64) -> WidgetNode {
+    sized_box(.Some(w), .Some(h), text(""))
+}
+
+test "Wrap widget places overflowing children on the next run" {
+    let b = WidgetsBinding.new()
+    let children = Vec.new<WidgetNode>()
+    children.push(with_key(box(300.0, 100.0), pulse_foundation.Key.ValueInt(1)))
+    children.push(with_key(box(300.0, 100.0), pulse_foundation.Key.ValueInt(2)))
+    children.push(with_key(box(300.0, 100.0), pulse_foundation.Key.ValueInt(3)))
+    children.push(with_key(box(300.0, 100.0), pulse_foundation.Key.ValueInt(4)))
+    b.attach_root(wrap(move children))?
+    let _frame = b.pump_frame(t046_dt())?
+    let first = b.find_by_key(pulse_foundation.Key.ValueInt(1)).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let third = b.find_by_key(pulse_foundation.Key.ValueInt(3)).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let r1 = b.pipeline.global_rect(b.element(first).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE))
+    let r3 = b.pipeline.global_rect(b.element(third).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE))
+    assert r1.left == 0.0 && r1.top == 0.0
+    assert r3.left == 0.0 && r3.top == 100.0
+}
+
+test "AspectRatio widget matches loose 500x500 at ratio 2" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(constrained_box(
+        pulse_geometry.BoxConstraints.loose(pulse_geometry.Size.new(500.0, 500.0)),
+        aspect_ratio(2.0, box(0.0, 0.0)),
+    )))?
+    let _frame = b.pump_frame(t046_dt())?
+    let root = b.root_element_id().unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let view = b.element(root).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let center_id = b.pipeline.children(view)[0]
+    let box_id = b.pipeline.children(center_id)[0]
+    let ar = b.pipeline.children(box_id)[0]
+    assert b.pipeline.size(ar) == .Some(pulse_geometry.Size.new(500.0, 250.0))
+}
+
+test "MediaQuery.of reports size and padding" {
+    let data = MediaQueryData {
+        size: pulse_geometry.Size.new(800.0, 600.0),
+        device_pixel_ratio: 2.0,
+        padding: pulse_geometry.EdgeInsets.from_ltrb(0.0, 44.0, 0.0, 34.0),
+        view_padding: pulse_geometry.EdgeInsets.from_ltrb(0.0, 44.0, 0.0, 34.0),
+        view_insets: pulse_geometry.EDGE_INSETS_ZERO,
+    }
+    let b = WidgetsBinding.new()
+    b.attach_root(media_query(data, text("mq")))?
+    let _frame = b.pump_frame(t046_dt())?
+    let text_el = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let d = b.media_query_of(text_el)?
+    assert d.size == data.size && d.device_pixel_ratio == 2.0 && d.padding.top == 44.0
+    assert MediaQueryData.orientation(data) == Orientation.Landscape
+}
+
+test "MediaQuery maybeOf is none without an ancestor" {
+    let b = WidgetsBinding.new()
+    b.attach_root(text("plain"))?
+    let text_el = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.media_query_maybe_of(text_el).is_none()
+    // MediaQuery.of throws without an ancestor.
+    let missing: bool = try {
+        let _d = b.media_query_of(text_el)?
+        false
+    } catch {
+        pulse_foundation.FoundationError.NotFound => true,
+        pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert missing
+}
+
+test "IndexedStack widget shows only the selected child" {
+    let b = WidgetsBinding.new()
+    let children = Vec.new<WidgetNode>()
+    children.push(with_key(box(40.0, 20.0), pulse_foundation.Key.ValueStr("a")))
+    children.push(with_key(box(80.0, 60.0), pulse_foundation.Key.ValueStr("b")))
+    b.attach_root(center(indexed_stack(.Some(1), move children)))?
+    let _frame = b.pump_frame(t046_dt())?
+    let a = b.find_by_key(pulse_foundation.Key.ValueStr("a")).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let b_el = b.find_by_key(pulse_foundation.Key.ValueStr("b")).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let stack = b.pipeline.parent(b.element(a).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.pipeline.size(stack) == .Some(pulse_geometry.Size.new(80.0, 60.0))
+    let _keep = b_el
+}
+
+test "HeroController interpolates a push flight" {
+    let controller = HeroController.new()
+    controller.start_flight(7, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), pulse_geometry.Rect.from_ltwh(100.0, 50.0, 30.0, 30.0), HeroFlightDirection.Push)
+    let mid = controller.flight_rect(7, 0.5).unwrap_or(pulse_geometry.RECT_ZERO)
+    assert mid.left == 50.0 && mid.top == 25.0 && mid.width() == 20.0 && mid.height() == 20.0
+    controller.end_flight(7)
+    assert controller.flight_rect(7, 0.5).is_none()
+}
+
+test "Image widget uses explicit width and height" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(image(10, 20, .Some(40.0), .Some(50.0))))?
+    let _frame = b.pump_frame(t046_dt())?
+    let root = b.root_element_id().unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let view = b.element(root).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let img = b.pipeline.children(b.pipeline.children(view)[0])[0]
+    assert b.pipeline.size(img) == .Some(pulse_geometry.Size.new(40.0, 50.0))
+}
+
+test "FractionallySizedBox and FittedBox widgets mount" {
+    let b = WidgetsBinding.new()
+    b.attach_root(fractionally_sized_box(.Some(0.5), .Some(0.5), fitted_box(box(100.0, 50.0))))?
+    let _frame = b.pump_frame(t046_dt())?
+    let root = b.root_element_id().unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let view = b.element(root).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let frac = b.pipeline.children(view)[0]
+    assert b.pipeline.size(frac) == .Some(pulse_geometry.Size.new(800.0, 600.0))
+}
+
+// ---------------------------------------------------------------------------
+// Review fixes (claude-T-046-a2)
+// ---------------------------------------------------------------------------
+
+priv fn t046_texts(dl: pulse_display_list.DisplayList) -> Vec<str> {
+    let out = Vec.new<str>()
+    for op in dl.ops {
+        if op is .DrawText { text, .. } { out.push(text.clone()) }
+    }
+    out
+}
+
+priv fn t046_label(state: i64) -> WidgetNode {
+    text("s=$state")
+}
+
+priv fn t046_inc(x: i64) -> i64 { x + 1 }
+
+priv fn t046_indexed(index: u64) -> WidgetNode {
+    let children = Vec.new<WidgetNode>()
+    children.push(with_key(stateful_host(461, 4601), pulse_foundation.Key.ValueInt(1)))
+    children.push(with_key(stateful_host(462, 4601), pulse_foundation.Key.ValueInt(2)))
+    center(indexed_stack(.Some(index), move children))
+}
+
+test "IndexedStack index change keeps both children's State and paints only the selected child" {
+    // indexed_stack_test.dart "IndexedStack with null index" / state retention:
+    // Widget.canUpdate compares runtimeType + key, never `index`, so the
+    // element (and every descendant State) survives an index change.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(4601, StatefulWidgetSpec { initial_state: 0, build: t046_label })
+    b.attach_root(t046_indexed(0))?
+    let first = b.pump_frame(t046_dt())?
+    assert t046_texts(first.display_list) == ["s=0"]
+    let host0 = b.host_element_for_state(461)
+    let host1 = b.host_element_for_state(462)
+    b.set_state(461, t046_inc)?
+    b.set_state(462, t046_inc)?
+    b.set_state(462, t046_inc)?
+    let _f = b.pump_frame(t046_dt())?
+    b.attach_root(t046_indexed(1))?
+    let second = b.pump_frame(t046_dt())?
+    assert t046_texts(second.display_list) == ["s=2"]
+    assert b.host_element_for_state(461) == host0 && b.host_element_for_state(462) == host1
+    assert b.state(461) == .Some(1) && b.state(462) == .Some(2)
+    b.attach_root(t046_indexed(0))?
+    assert t046_texts(b.pump_frame(t046_dt())?.display_list) == ["s=1"]
+}
+
+priv fn t046_mq_label(value: i64) -> WidgetNode {
+    text(if value == 0 { "none" } else { "mq" })
+}
+
+test "MediaQuery data change notifies inherited dependents without remounting" {
+    let b = WidgetsBinding.new()
+    b.register_inherited_builder(4602, t046_mq_label)
+    let small = MediaQueryData { size: pulse_geometry.Size.new(400.0, 800.0) }
+    let large = MediaQueryData { size: pulse_geometry.Size.new(1024.0, 768.0) }
+    assert small.fingerprint() != large.fingerprint()
+    assert small.fingerprint() == (MediaQueryData { size: pulse_geometry.Size.new(400.0, 800.0) }).fingerprint()
+    b.attach_root(media_query(small.clone(), center(inherited_builder(MEDIA_QUERY_TOKEN, 4602, 0))))?
+    let _f = b.pump_frame(t046_dt())?
+    let consumer = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.media_query_of(consumer)?.orientation() == Orientation.Portrait
+    let center_el = b.find_by_tag(widget_tag_center())
+    b.attach_root(media_query(large.clone(), center(inherited_builder(MEDIA_QUERY_TOKEN, 4602, 0))))?
+    let _g = b.pump_frame(t046_dt())?
+    assert b.find_by_tag(widget_tag_center()) == center_el
+    let consumer2 = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.media_query_of(consumer2)?.size == large.size
+    assert b.media_query_of(consumer2)?.orientation() == Orientation.Landscape
+}
+
+// drag_target_test.dart "Drag and drop - control test" / "Drag and drop -
+// onLeave callback fires correctly" / nested targets: the first accepting
+// target in hit-test order becomes active; every entered target gets onMove.
+
+priv fn t046_accept_even(data: i64) -> bool { data % 2 == 0 }
+
+priv fn t046_drag_tree() -> WidgetNode {
+    // Outer 200x200 box at (300,200); inner 50x50 box centered inside it.
+    center(with_key(sized_box(.Some(200.0), .Some(200.0), center(with_key(sized_box(.Some(50.0), .Some(50.0), image(1, 1, .None, .None)), pulse_foundation.Key.ValueInt(2)))), pulse_foundation.Key.ValueInt(1)))
+}
+
+priv fn t046_render_of(b: WidgetsBinding, key: i64) -> pulse_foundation.NodeId {
+    let el = b.find_by_key(pulse_foundation.Key.ValueInt(key)).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.element(el).unwrap_or(Element {}).render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+}
+
+test "Drag: nested targets enter in hit order, first acceptor wins, drop accepts and leaves the rest" {
+    let b = WidgetsBinding.new()
+    b.attach_root(t046_drag_tree())?
+    let _f = b.pump_frame(t046_dt())?
+    let m = DragManager.new()
+    // Inner rejects odd data; outer accepts everything.
+    m.register_target(DragTargetSpec { id: 2, will_accept: .Some(t046_accept_even) }, t046_render_of(b, 2))
+    m.register_target(DragTargetSpec { id: 1 }, t046_render_of(b, 1))
+    let outside = pulse_geometry.Offset.new(10.0, 10.0)
+    m.start_drag(7, 3, pulse_geometry.Offset.new(5.0, 5.0), outside, b.pipeline.hit_test(outside))
+    assert m.take_events().is_empty()
+    let center_pt = pulse_geometry.Offset.new(400.0, 300.0)
+    m.update_drag(7, center_pt, b.pipeline.hit_test(center_pt))
+    let offset = pulse_geometry.Offset.new(395.0, 295.0)
+    let ev = m.take_events()
+    assert ev.len() == 4
+    assert ev[0] == DragEvent.WillAccept { target: 2, data: 3, accepted: false }
+    assert ev[1] == DragEvent.WillAccept { target: 1, data: 3, accepted: true }
+    assert ev[2] == DragEvent.Move { target: 2, data: 3, offset }
+    assert ev[3] == DragEvent.Move { target: 1, data: 3, offset }
+    assert m.candidate_data(1) == [3] && m.rejected_data(2) == [3] && m.candidate_data(2).is_empty()
+    // Same target list: only moves.
+    let nudge = pulse_geometry.Offset.new(401.0, 301.0)
+    m.update_drag(7, nudge, b.pipeline.hit_test(nudge))
+    let ev2 = m.take_events()
+    assert ev2.len() == 2 && ev2[0] is .Move { target: 2, .. } && ev2[1] is .Move { target: 1, .. }
+    let details = m.finish_drag(7, DragEndKind.Dropped, pulse_geometry.OFFSET_ZERO)
+    let last = pulse_geometry.Offset.new(396.0, 296.0)
+    assert details == .Some(DraggableDetails { was_accepted: true, velocity: pulse_geometry.OFFSET_ZERO, offset: last })
+    let ev3 = m.take_events()
+    assert ev3.len() == 4
+    assert ev3[0] == DragEvent.Accept { target: 1, data: 3, offset: last }
+    assert ev3[1] == DragEvent.Leave { target: 2, data: 3 }
+    assert ev3[2] is .DragEnd { avatar: 7, .. }
+    assert ev3[3] == DragEvent.DragCompleted { avatar: 7 }
+    assert !m.is_dragging(7) && m.rejected_data(2).is_empty()
+}
+
+test "Drag: leaving all targets fires onLeave; dropping outside cancels" {
+    let b = WidgetsBinding.new()
+    b.attach_root(t046_drag_tree())?
+    let _f = b.pump_frame(t046_dt())?
+    let m = DragManager.new()
+    m.register_target(DragTargetSpec { id: 2, will_accept: .Some(t046_accept_even) }, t046_render_of(b, 2))
+    let inside = pulse_geometry.Offset.new(400.0, 300.0)
+    m.start_drag(9, 4, pulse_geometry.OFFSET_ZERO, inside, b.pipeline.hit_test(inside))
+    let ev = m.take_events()
+    assert ev[0] == DragEvent.WillAccept { target: 2, data: 4, accepted: true }
+    assert m.candidate_data(2) == [4]
+    let away = pulse_geometry.Offset.new(20.0, 20.0)
+    m.update_drag(9, away, b.pipeline.hit_test(away))
+    assert m.take_events() == [DragEvent.Leave { target: 2, data: 4 }]
+    assert m.candidate_data(2).is_empty()
+    let v = pulse_geometry.Offset.new(100.0, 0.0)
+    let details = m.finish_drag(9, DragEndKind.Dropped, v)
+    assert details == .Some(DraggableDetails { was_accepted: false, velocity: v, offset: away })
+    let ev2 = m.take_events()
+    assert ev2.len() == 2 && ev2[1] == DragEvent.DraggableCanceled { avatar: 9, velocity: v, offset: away }
+    // Unknown avatar: no-op.
+    assert m.finish_drag(9, DragEndKind.Canceled, v).is_none()
+}
+
+test "Drag: cancel while over an accepting target leaves it without accepting" {
+    let b = WidgetsBinding.new()
+    b.attach_root(t046_drag_tree())?
+    let _f = b.pump_frame(t046_dt())?
+    let m = DragManager.new()
+    m.register_target(DragTargetSpec { id: 1 }, t046_render_of(b, 1))
+    // (310,210) is inside the outer box but hits nothing: ConstrainedBox and
+    // Center defer to their child (RenderBox.hitTest), like upstream MetaData
+    // with HitTestBehavior.deferToChild.
+    let corner = pulse_geometry.Offset.new(310.0, 210.0)
+    let outer = t046_render_of(b, 1)
+    for entry in b.pipeline.hit_test(corner).path() { assert entry.target != outer }
+    let inside = pulse_geometry.Offset.new(400.0, 300.0)
+    m.start_drag(3, 8, pulse_geometry.OFFSET_ZERO, inside, b.pipeline.hit_test(inside))
+    let _e = m.take_events()
+    let details = m.finish_drag(3, DragEndKind.Canceled, pulse_geometry.OFFSET_ZERO)
+    assert details is .Some(d) && !d.was_accepted
+    let ev = m.take_events()
+    assert ev[0] == DragEvent.Leave { target: 1, data: 8 }
+    assert !(ev[1] is .DragCompleted { .. }) && ev[2] is .DraggableCanceled { .. }
+}
+
+test "Hero rects are measured from mounted heroes and fly between routes" {
+    // heroes_test.dart "Heroes animate": the flight interpolates the from/to
+    // bounding boxes with a RectTween driven by the route animation.
+    let b = WidgetsBinding.new()
+    b.attach_root(align(pulse_geometry.ALIGNMENT_TOP_LEFT, hero(5, box(100.0, 100.0))))?
+    let _f = b.pump_frame(t046_dt())?
+    let from = b.hero_rect(5)?.unwrap_or(pulse_geometry.RECT_ZERO)
+    assert from == pulse_geometry.Rect.from_ltwh(0.0, 0.0, 100.0, 100.0)
+    b.attach_root(align(pulse_geometry.ALIGNMENT_BOTTOM_RIGHT, hero(5, box(200.0, 200.0))))?
+    let _g = b.pump_frame(t046_dt())?
+    let to = b.hero_rect(5)?.unwrap_or(pulse_geometry.RECT_ZERO)
+    assert to == pulse_geometry.Rect.from_ltwh(600.0, 400.0, 200.0, 200.0)
+    assert b.hero_rect(6)?.is_none()
+    let c = HeroController.new()
+    c.start_flight(5, from, to, HeroFlightDirection.Push)
+    assert c.flight_rect(5, 0.5) == .Some(pulse_geometry.Rect.from_ltwh(300.0, 200.0, 150.0, 150.0))
+    c.start_flight(5, from, to, HeroFlightDirection.Pop)
+    assert c.flight_rect(5, 0.0) == .Some(to)
+}
+
+test "Duplicate hero tags in one subtree fail" {
+    let b = WidgetsBinding.new()
+    let kids = Vec.new<WidgetNode>()
+    kids.push(hero(1, box(10.0, 10.0)))
+    kids.push(hero(1, box(10.0, 10.0)))
+    b.attach_root(column(.Min, .Start, .Start, move kids))?
+    let dup: bool = try {
+        let _h = b.heroes()?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidState => true,
+        pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert dup
+}

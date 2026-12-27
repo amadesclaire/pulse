@@ -101,7 +101,8 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
     let clip = false
     match n.kind {
         .ClipRect => clip = true,
-        .Stack { clip: enabled, .. } => clip = enabled && n.overflow,
+        .Stack { clip: enabled, .. } | .IndexedStack { clip: enabled, .. } => clip = enabled && n.overflow,
+        .FittedBox { clip: enabled, .. } => clip = enabled && n.overflow,
         .Opacity { alpha, .. } => {
             if alpha == 0 { return }
             factor = inherited * alpha.to_f64() / 255.0
@@ -125,14 +126,28 @@ priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: 
                 paint_paragraph(mut canvas, n.size, text, faded, text_align, pl)
             }
         },
+        .Image { color, .. } => {
+            let faded = color.with_opacity(color.opacity() * factor)
+            canvas.draw_rect(pulse_geometry.OFFSET_ZERO.and_size(n.size), pulse_display_list.Paint.fill(faded))
+        },
         _ => {},
     }
-    for child in n.children {
-        let off = o.tree.nodes[ix(child)].parent_data.offset
-        let _count = canvas.save()
-        canvas.translate(off.dx, off.dy)
-        paint_node(o, mut canvas, child, factor)
-        canvas.restore()
+    if n.kind is .IndexedStack { index, .. } {
+        if indexed_child(o, id, index) is .Some(child) {
+            let off = o.tree.nodes[ix(child)].parent_data.offset
+            let _count = canvas.save()
+            canvas.translate(off.dx, off.dy)
+            paint_node(o, mut canvas, child, factor)
+            canvas.restore()
+        }
+    } else {
+        for child in n.children {
+            let off = o.tree.nodes[ix(child)].parent_data.offset
+            let _count = canvas.save()
+            canvas.translate(off.dx, off.dy)
+            paint_node(o, mut canvas, child, factor)
+            canvas.restore()
+        }
     }
     if clip { canvas.restore() }
 }

@@ -1,0 +1,108 @@
+namespace pulse_widgets
+
+// Widget constructors for T-046. Child shape reuses existing WidgetKind variants
+// so packages with exhaustive WidgetKind matches keep compiling.
+
+pub fn wrap(move children: Vec<WidgetNode>) -> WidgetNode {
+    wrap_aligned(WrapSpec {}, move children)
+}
+
+pub fn wrap_aligned(spec: WrapSpec, move children: Vec<WidgetNode>) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.Wrap {
+            direction: spec.direction,
+            alignment: spec.alignment,
+            spacing: spec.spacing,
+            run_alignment: spec.run_alignment,
+            run_spacing: spec.run_spacing,
+            cross_axis_alignment: spec.cross_axis_alignment,
+        },
+        kind: WidgetKind.Stack {
+            alignment: pulse_geometry.ALIGNMENT_TOP_LEFT,
+            fit: pulse_rendering.StackFit.Loose,
+            clip: false,
+            children,
+        },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub struct WrapSpec {
+    pub direction: pulse_rendering.Axis = pulse_rendering.Axis.Horizontal
+    pub alignment: pulse_rendering.WrapAlignment = pulse_rendering.WrapAlignment.Start
+    pub spacing: f64 = 0.0
+    pub run_alignment: pulse_rendering.WrapAlignment = pulse_rendering.WrapAlignment.Start
+    pub run_spacing: f64 = 0.0
+    pub cross_axis_alignment: pulse_rendering.WrapCrossAlignment = pulse_rendering.WrapCrossAlignment.Start
+}
+
+pub fn aspect_ratio(ratio: f64, move child: WidgetNode) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.AspectRatio { aspect_ratio: ratio },
+        kind: WidgetKind.Center { child: .Some(move child) },
+    }
+}
+
+pub fn fractionally_sized_box(width_factor: Option<f64>, height_factor: Option<f64>, move child: WidgetNode) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.FractionallySizedBox {
+            width_factor,
+            height_factor,
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+        },
+        kind: WidgetKind.Center { child: .Some(move child) },
+    }
+}
+
+pub fn fitted_box(move child: WidgetNode) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.FittedBox {
+            fit: pulse_rendering.BoxFit.Contain,
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            clip: false,
+        },
+        kind: WidgetKind.Center { child: .Some(move child) },
+    }
+}
+
+pub fn indexed_stack(index: Option<u64>, move children: Vec<WidgetNode>) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.IndexedStack { index },
+        kind: WidgetKind.Stack {
+            alignment: pulse_geometry.ALIGNMENT_TOP_LEFT,
+            fit: pulse_rendering.StackFit.Loose,
+            clip: true,
+            children,
+        },
+    }
+}
+
+pub fn image(pixel_width: i64, pixel_height: i64, width: Option<f64>, height: Option<f64>) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.Image {
+            pixel_width,
+            pixel_height,
+            scale: 1.0,
+            width,
+            height,
+            fit: .None,
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            color: pulse_display_list.COLOR_BLACK,
+        },
+        kind: WidgetKind.ConstrainedBox {
+            constraints: pulse_geometry.BoxConstraints {},
+            child: .None,
+        },
+    }
+}
+
+pub fn hero(tag: u64, move child: WidgetNode) -> WidgetNode {
+    WidgetNode {
+        layout: WidgetLayout.Hero { tag },
+        kind: WidgetKind.Translate {
+            offset: pulse_geometry.OFFSET_ZERO,
+            transform_hits: true,
+            child: .Some(move child),
+        },
+    }
+}

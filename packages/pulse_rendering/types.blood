@@ -52,6 +52,44 @@ pub enum CrossAxisAlignment {
     Stretch,
 }
 
+/// `WrapAlignment` (wrap.dart).
+@derive(Copy, Eq, Show)
+pub enum WrapAlignment {
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// `WrapCrossAlignment` (wrap.dart).
+@derive(Copy, Eq, Show)
+pub enum WrapCrossAlignment {
+    Start,
+    End,
+    Center,
+}
+
+/// `BoxFit` (box_fit.dart).
+@derive(Copy, Eq, Show)
+pub enum BoxFit {
+    Fill,
+    Contain,
+    Cover,
+    FitWidth,
+    FitHeight,
+    None,
+    ScaleDown,
+}
+
+/// `FittedSizes` (box_fit.dart).
+@derive(Copy, Eq, Show)
+pub struct FittedSizes {
+    pub source: pulse_geometry.Size
+    pub destination: pulse_geometry.Size
+}
+
 /// `HitTestBehavior` (proxy_box.dart).
 @derive(Copy, Eq, Show)
 pub enum HitTestBehavior {
@@ -108,6 +146,18 @@ pub enum RenderObjectKind {
     PointerListener { behavior: HitTestBehavior, tap_target_id: Option<pulse_foundation.NodeId> },
     /// `RenderSemanticsAnnotations`.
     SemanticsAnnotations { config: pulse_semantics.SemanticsConfiguration },
+    /// `RenderWrap`.
+    Wrap { direction: Axis, alignment: WrapAlignment, spacing: f64, run_alignment: WrapAlignment, run_spacing: f64, cross_axis_alignment: WrapCrossAlignment },
+    /// `RenderAspectRatio`.
+    AspectRatio { aspect_ratio: f64 },
+    /// `RenderFractionallySizedOverflowBox`.
+    FractionallySizedBox { width_factor: Option<f64>, height_factor: Option<f64>, alignment: pulse_geometry.Alignment },
+    /// `RenderFittedBox`.
+    FittedBox { fit: BoxFit, alignment: pulse_geometry.Alignment, clip: bool },
+    /// `RenderIndexedStack`. `index` `.None` paints nothing.
+    IndexedStack { positions: Vec<Position>, alignment: pulse_geometry.Alignment, fit: StackFit, clip: bool, index: Option<u64> },
+    /// `RenderImage` subset: pixel size, optional explicit width/height, scale.
+    Image { pixel_width: i64, pixel_height: i64, scale: f64, width: Option<f64>, height: Option<f64>, fit: Option<BoxFit>, alignment: pulse_geometry.Alignment, color: pulse_display_list.Color },
 }
 
 /// Cached `TextPainter` results of the last `RenderParagraph.performLayout`.
@@ -151,8 +201,8 @@ pub struct RenderNode {
 /// children are not ported).
 pub fn RenderObjectKind.max_children(k: RenderObjectKind) -> u64 {
     match k {
-        .Flex { .. } | .Stack { .. } | .FittedFlex { .. } => std.u64.MAX,
-        .Paragraph { .. } => 0,
+        .Flex { .. } | .Stack { .. } | .FittedFlex { .. } | .Wrap { .. } | .IndexedStack { .. } => std.u64.MAX,
+        .Paragraph { .. } | .Image { .. } => 0,
         _ => 1,
     }
 }
@@ -174,5 +224,11 @@ pub fn RenderObjectKind.tag(k: RenderObjectKind) -> u64 {
         .ClipRect => 11,
         .Opacity { .. } => 12,
         .FittedFlex { .. } => 13,
+        .Wrap { .. } => 14,
+        .AspectRatio { .. } => 15,
+        .FractionallySizedBox { .. } => 16,
+        .FittedBox { .. } => 17,
+        .IndexedStack { .. } => 18,
+        .Image { .. } => 19,
     }
 }

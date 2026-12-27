@@ -35,7 +35,7 @@ priv fn check_parent_data_under(widget: WidgetNode, in_flex: bool, in_stack: boo
     if (widget.has_flex_parent_data || widget.flex != 0 || widget.loose) && !in_flex { fail pulse_foundation.FoundationError.InvalidArgument }
     if (widget.has_stack_parent_data || widget.position != (pulse_rendering.Position {})) && !in_stack { fail pulse_foundation.FoundationError.InvalidArgument }
     let flex_parent = match widget.kind { .Row { .. } | .Column { .. } => true, _ => false }
-    let stack_parent = widget.kind is .Stack { .. }
+    let stack_parent = (widget.kind is .Stack { .. }) && !(widget.layout is .Wrap { .. })
     for child in widget_children(widget) { check_parent_data_under(child, flex_parent, stack_parent)? }
 }
 

@@ -1,0 +1,113 @@
+namespace pulse_rendering
+
+// rendering/wrap.dart RenderWrap.performLayout, LTR / down only.
+// flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+const WRAP_PRECISION: f64 = 1e-10
+
+@derive(Copy)
+priv struct WrapRun {
+    start: u64
+    count: u64
+    main: f64
+    cross: f64
+}
+
+priv fn wrap_distribute(a: WrapAlignment, free_space: f64, item_spacing: f64, item_count: u64) -> (f64, f64) {
+    match a {
+        .Start => (0.0, item_spacing),
+        .End => (free_space, item_spacing),
+        .SpaceBetween => if item_count < 2 { (0.0, item_spacing) } else { (0.0, free_space / (item_count.to_f64() - 1.0) + item_spacing) },
+        .Center => (free_space / 2.0, item_spacing),
+        .SpaceAround => (free_space / item_count.to_f64() / 2.0, free_space / item_count.to_f64() + item_spacing),
+        .SpaceEvenly => (free_space / (item_count.to_f64() + 1.0), free_space / (item_count.to_f64() + 1.0) + item_spacing),
+    }
+}
+
+priv fn wrap_cross_factor(a: WrapCrossAlignment) -> f64 {
+    match a {
+        .Start => 0.0,
+        .Center => 0.5,
+        .End => 1.0,
+    }
+}
+
+priv fn layout_wrap(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_geometry.BoxConstraints, direction: Axis, alignment: WrapAlignment, spacing: f64, run_alignment: WrapAlignment, run_spacing: f64, cross_axis_alignment: WrapCrossAlignment, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let children = o.tree.nodes[ix(id)].children.clone()
+    if children.is_empty() {
+        o.tree.nodes[ix(id)].overflow = false
+        return c.smallest()
+    }
+    let horizontal = direction == Axis.Horizontal
+    let child_constraints = if horizontal {
+        pulse_geometry.BoxConstraints.new(0.0, c.max_width, 0.0, std.f64.INFINITY)
+    } else {
+        pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, 0.0, c.max_height)
+    }
+    let main_limit = if horizontal { c.max_width } else { c.max_height }
+    let runs = Vec.new<WrapRun>()
+    let run_start: u64 = 0
+    let run_count: u64 = 0
+    let run_main: f64 = 0.0
+    let run_cross: f64 = 0.0
+    for k in 0..children.len() {
+        let cs = layout_child(mut o, children[k], child_constraints, true, m)
+        let child_main = if horizontal { cs.width } else { cs.height }
+        let child_cross = if horizontal { cs.height } else { cs.width }
+        if run_count > 0 && run_main + child_main + spacing - main_limit > WRAP_PRECISION {
+            runs.push(WrapRun { start: run_start, count: run_count, main: run_main, cross: run_cross })
+            run_start = k
+            run_count = 1
+            run_main = child_main
+            run_cross = child_cross
+        } else {
+            if run_count > 0 { run_main = run_main + spacing }
+            run_main = run_main + child_main
+            run_cross = pulse_geometry.dart_max(run_cross, child_cross)
+            run_count = run_count + 1
+        }
+    }
+    runs.push(WrapRun { start: run_start, count: run_count, main: run_main, cross: run_cross })
+
+    let children_main: f64 = 0.0
+    let children_cross: f64 = 0.0
+    for i in 0..runs.len() {
+        children_main = pulse_geometry.dart_max(children_main, runs[i].main)
+        children_cross = children_cross + runs[i].cross
+        if i > 0 { children_cross = children_cross + run_spacing }
+    }
+    let unconstrained = if horizontal {
+        pulse_geometry.Size.new(children_main, children_cross)
+    } else {
+        pulse_geometry.Size.new(children_cross, children_main)
+    }
+    let size = c.constrain(unconstrained)
+    let container_main = if horizontal { size.width } else { size.height }
+    let container_cross = if horizontal { size.height } else { size.width }
+    o.tree.nodes[ix(id)].overflow = container_main < children_main || container_cross < children_cross
+
+    let cross_free = pulse_geometry.dart_max(0.0, container_cross - children_cross)
+    let (run_leading, run_between) = wrap_distribute(run_alignment, cross_free, run_spacing, runs.len())
+    let run_cross_offset = run_leading
+    for run in runs {
+        let main_free = pulse_geometry.dart_max(0.0, container_main - run.main)
+        let (child_leading, child_between) = wrap_distribute(alignment, main_free, spacing, run.count)
+        let child_main_offset = child_leading
+        for j in 0..run.count {
+            let child = children[run.start + j]
+            let cs = o.tree.nodes[ix(child)].size
+            let child_main = if horizontal { cs.width } else { cs.height }
+            let child_cross = if horizontal { cs.height } else { cs.width }
+            let child_cross_offset = wrap_cross_factor(cross_axis_alignment) * (run.cross - child_cross)
+            let offset = if horizontal {
+                pulse_geometry.Offset.new(child_main_offset, run_cross_offset + child_cross_offset)
+            } else {
+                pulse_geometry.Offset.new(run_cross_offset + child_cross_offset, child_main_offset)
+            }
+            set_child_offset(mut o, child, offset)
+            child_main_offset = child_main_offset + child_main + child_between
+        }
+        run_cross_offset = run_cross_offset + run.cross + run_between
+    }
+    size
+}

@@ -1,0 +1,47 @@
+namespace pulse_scrolling
+
+test "fixed cross axis count lays out equal tiles" {
+    let layout = grid_layout_fixed(4, 0.0, 0.0, 1.0, .None, 400.0, false)
+    assert layout.cross_axis_count == 4
+    assert layout.child_cross_axis_extent == 100.0
+    assert layout.child_main_axis_extent == 100.0
+    let g0 = layout.geometry_for_child_index(0)
+    let g1 = layout.geometry_for_child_index(1)
+    let g4 = layout.geometry_for_child_index(4)
+    assert g0.scroll_offset == 0.0 && g0.cross_axis_offset == 0.0
+    assert g1.cross_axis_offset == 100.0
+    assert g4.scroll_offset == 100.0
+    assert layout.compute_max_scroll_offset(8) == 200.0
+}
+
+test "max cross axis extent chooses column count" {
+    // 500 / 150 => ceil(500/150) = 4 columns of 125, matching sliver_grid.dart.
+    let layout = grid_layout_max_extent(150.0, 0.0, 0.0, 1.0, .None, 500.0, false)
+    assert layout.cross_axis_count == 4
+    assert layout.child_cross_axis_extent == 125.0
+}
+
+test "grid visible range covers intersecting rows only" {
+    let layout = grid_layout_fixed(2, 0.0, 0.0, 1.0, .None, 200.0, false)
+    let c = SliverConstraints {
+        scroll_offset: 250.0,
+        overlap: 0.0,
+        remaining_paint_extent: 100.0,
+        cross_axis_extent: 200.0,
+        viewport_main_axis_extent: 100.0,
+        cache_origin: 0.0,
+        remaining_cache_extent: 100.0,
+    }
+    let range = compute_grid_visible_range(20, layout, c)
+    // stride 100, offset 250 -> min index 2*(250~/100)=4; max index 2*ceil(350/100)-1 = 7
+    assert range.first_index == 4
+    assert range.last_index_exclusive == 8
+    let view = build_grid_view_widget(20, layout, 250.0, 100.0, 0.0, 200.0)
+    let kids = pulse_widgets.widget_children(view)
+    assert kids.len() >= 1
+}
+
+test "GridView.count builds a padded stack of visible tiles" {
+    let view = grid_view_count(2, 8, 0.0, 100.0, 200.0)
+    assert pulse_widgets.widget_children(view).len() >= 1
+}

@@ -1,0 +1,267 @@
+namespace pulse_widgets
+
+// Port of the drag protocol in packages/flutter/lib/src/widgets/drag_target.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   _DragAvatar.updateDrag / _leaveAllEntered / finishDrag -> DragManager.update_drag / finish_drag
+//   _DragTargetState.didEnter / didLeave / didDrop / didMove -> target_did_* below
+//   _DragTargetState._candidateAvatars / _rejectedAvatars -> DragTargetState.candidates / rejected
+//   DraggableDetails / onDragEnd / onDragCompleted / onDraggableCanceled -> DraggableDetails + DragEvent
+//
+// API mapping and deviations:
+//   - Payloads are i64 (`T extends Object` has no Blood equivalent here); the
+//     `isExpectedDataType` filter is therefore always true.
+//   - A DragTarget is registered against the RenderObject (NodeId) its MetaData
+//     box would occupy; `_getDragTargets(result.path)` becomes a scan of the
+//     pulse_gestures.HitTestResult path for registered render ids.
+//   - Callbacks are recorded as an ordered DragEvent log instead of closures,
+//     so tests can assert the exact upstream callback order.
+//   - The feedback overlay entry (OverlayEntry + Positioned feedback) is not
+//     built; `overlay_offset` is exposed for a future Overlay port.
+
+/// `onWillAccept` predicate. `.None` accepts everything (upstream default).
+@derive(Copy)
+pub struct DragTargetSpec {
+    pub id: u64
+    pub will_accept: Option<fn(i64) -> bool> = .None
+}
+
+/// `_DragTargetState`: avatars currently hovering, split by willAccept result.
+pub struct DragTargetState {
+    pub spec: DragTargetSpec
+    pub render_id: pulse_foundation.NodeId
+    priv candidates: Vec<u64> = Vec.new<u64>()
+    priv rejected: Vec<u64> = Vec.new<u64>()
+}
+
+/// `_DragAvatar`.
+pub struct DragAvatar {
+    pub id: u64
+    pub data: i64
+    pub drag_start_point: pulse_geometry.Offset
+    pub last_offset: pulse_geometry.Offset
+    priv entered: Vec<u64> = Vec.new<u64>()
+    priv active: Option<u64> = .None
+}
+
+/// `_DragEndKind`.
+@derive(Copy, Eq, Show)
+pub enum DragEndKind { Dropped, Canceled }
+
+/// `DraggableDetails`.
+@derive(Copy, Eq, Show)
+pub struct DraggableDetails {
+    pub was_accepted: bool
+    pub velocity: pulse_geometry.Offset
+    pub offset: pulse_geometry.Offset
+}
+
+/// Recorded callbacks in upstream invocation order.
+@derive(Copy, Eq, Show)
+pub enum DragEvent {
+    /// `onWillAccept` result for a target the avatar entered.
+    WillAccept { target: u64, data: i64, accepted: bool },
+    /// `DragTarget.onMove`.
+    Move { target: u64, data: i64, offset: pulse_geometry.Offset },
+    /// `DragTarget.onLeave`.
+    Leave { target: u64, data: i64 },
+    /// `DragTarget.onAcceptWithDetails`.
+    Accept { target: u64, data: i64, offset: pulse_geometry.Offset },
+    /// `Draggable.onDragEnd`.
+    DragEnd { avatar: u64, details: DraggableDetails },
+    /// `Draggable.onDragCompleted`.
+    DragCompleted { avatar: u64 },
+    /// `Draggable.onDraggableCanceled`.
+    DraggableCanceled { avatar: u64, velocity: pulse_geometry.Offset, offset: pulse_geometry.Offset },
+}
+
+pub struct DragManager {
+    priv targets: Map<u64, DragTargetState> = Map.new<u64, DragTargetState>()
+    priv avatars: Map<u64, DragAvatar> = Map.new<u64, DragAvatar>()
+    priv events: Vec<DragEvent> = Vec.new<DragEvent>()
+}
+
+pub fn DragManager.new() -> DragManager {
+    DragManager {}
+}
+
+/// Mount a DragTarget whose MetaData render box is `render_id`.
+pub fn DragManager.register_target(mut m: DragManager, spec: DragTargetSpec, render_id: pulse_foundation.NodeId) {
+    m.targets.insert(spec.id, DragTargetState { spec, render_id })
+}
+
+/// Unmount a DragTarget (`mounted == false`: later didLeave/didDrop are ignored).
+pub fn DragManager.unregister_target(mut m: DragManager, id: u64) {
+    let _ = m.targets.shift_remove(id)
+}
+
+/// `Draggable` drag start (`_startDrag`): creates the avatar and runs the first
+/// `updateDrag(position)`.
+pub fn DragManager.start_drag(mut m: DragManager, avatar: u64, data: i64, drag_start_point: pulse_geometry.Offset, global_position: pulse_geometry.Offset, hit: pulse_gestures.HitTestResult) {
+    m.avatars.insert(avatar, DragAvatar { id: avatar, data, drag_start_point, last_offset: pulse_geometry.OFFSET_ZERO })
+    m.update_drag(avatar, global_position, hit)
+}
+
+/// Targets in hit-test path order (deepest first), like `_getDragTargets`.
+priv fn targets_in_path(m: DragManager, hit: pulse_gestures.HitTestResult) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for entry in hit.path() {
+        for id in m.targets.keys_view() {
+            if m.targets.lookup(id) is .Some(t) {
+                if t.render_id == entry.target { out.push(id) }
+            }
+        }
+    }
+    out
+}
+
+/// `_DragAvatar.updateDrag`.
+pub fn DragManager.update_drag(mut m: DragManager, avatar: u64, global_position: pulse_geometry.Offset, hit: pulse_gestures.HitTestResult) {
+    let .Some(a) = m.avatars.lookup(avatar) else { return }
+    let last_offset = global_position.sub(a.drag_start_point)
+    m.avatars.insert(avatar, DragAvatar { last_offset, entered: a.entered.clone(), ..a })
+    let targets = targets_in_path(m, hit)
+    let entered = a.entered.clone()
+    let lists_match = false
+    if targets.len() >= entered.len() && !entered.is_empty() {
+        lists_match = true
+        for i in 0..entered.len() {
+            if targets[i] != entered[i] {
+                lists_match = false
+                break
+            }
+        }
+    }
+    if lists_match {
+        for t in entered { target_did_move(mut m, t, avatar) }
+        return
+    }
+    leave_all_entered(mut m, avatar)
+    let new_entered = Vec.new<u64>()
+    let new_target: Option<u64> = .None
+    for t in targets {
+        new_entered.push(t)
+        set_entered(mut m, avatar, new_entered.clone())
+        if target_did_enter(mut m, t, avatar) {
+            new_target = .Some(t)
+            break
+        }
+    }
+    for t in new_entered.clone() { target_did_move(mut m, t, avatar) }
+    let .Some(cur) = m.avatars.lookup(avatar) else { return }
+    m.avatars.insert(avatar, DragAvatar { entered: new_entered, active: new_target, ..cur })
+}
+
+/// `_DragAvatar.finishDrag` followed by the Draggable `onDragEnd` /
+/// `onDragCompleted` / `onDraggableCanceled` callbacks.
+pub fn DragManager.finish_drag(mut m: DragManager, avatar: u64, kind: DragEndKind, velocity: pulse_geometry.Offset) -> Option<DraggableDetails> {
+    let .Some(a) = m.avatars.lookup(avatar) else { return .None }
+    let was_accepted = false
+    if kind == DragEndKind.Dropped {
+        if a.active is .Some(t) {
+            target_did_drop(mut m, t, avatar)
+            was_accepted = true
+            let remaining = Vec.new<u64>()
+            let removed = false
+            for e in a.entered {
+                if !removed && e == t { removed = true } else { remaining.push(e) }
+            }
+            set_entered(mut m, avatar, remaining)
+        }
+    }
+    leave_all_entered(mut m, avatar)
+    let .Some(done) = m.avatars.shift_remove(avatar) else { return .None }
+    let details = DraggableDetails { was_accepted, velocity, offset: done.last_offset }
+    m.events.push(DragEvent.DragEnd { avatar, details })
+    if was_accepted {
+        m.events.push(DragEvent.DragCompleted { avatar })
+    } else {
+        m.events.push(DragEvent.DraggableCanceled { avatar, velocity, offset: done.last_offset })
+    }
+    .Some(details)
+}
+
+priv fn set_entered(mut m: DragManager, avatar: u64, move entered: Vec<u64>) {
+    if m.avatars.lookup(avatar) is .Some(a) {
+        m.avatars.insert(avatar, DragAvatar { entered, ..a })
+    }
+}
+
+priv fn leave_all_entered(mut m: DragManager, avatar: u64) {
+    let .Some(a) = m.avatars.lookup(avatar) else { return }
+    for t in a.entered { target_did_leave(mut m, t, avatar) }
+    set_entered(mut m, avatar, Vec.new<u64>())
+}
+
+priv fn without(v: Vec<u64>, x: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for e in v { if e != x { out.push(e) } }
+    out
+}
+
+priv fn target_did_enter(mut m: DragManager, target: u64, avatar: u64) -> bool {
+    let .Some(t) = m.targets.lookup(target) else { return false }
+    let .Some(a) = m.avatars.lookup(avatar) else { return false }
+    let accepted = match t.spec.will_accept {
+        .Some(f) => f(a.data),
+        .None => true,
+    }
+    m.events.push(DragEvent.WillAccept { target, data: a.data, accepted })
+    let candidates = t.candidates.clone()
+    let rejected = t.rejected.clone()
+    if accepted { candidates.push(avatar) } else { rejected.push(avatar) }
+    m.targets.insert(target, DragTargetState { candidates, rejected, ..t })
+    accepted
+}
+
+priv fn target_did_leave(mut m: DragManager, target: u64, avatar: u64) {
+    let .Some(t) = m.targets.lookup(target) else { return }
+    let .Some(a) = m.avatars.lookup(avatar) else { return }
+    m.targets.insert(target, DragTargetState { candidates: without(t.candidates, avatar), rejected: without(t.rejected, avatar), ..t })
+    m.events.push(DragEvent.Leave { target, data: a.data })
+}
+
+priv fn target_did_drop(mut m: DragManager, target: u64, avatar: u64) {
+    let .Some(t) = m.targets.lookup(target) else { return }
+    let .Some(a) = m.avatars.lookup(avatar) else { return }
+    m.targets.insert(target, DragTargetState { candidates: without(t.candidates, avatar), ..t })
+    m.events.push(DragEvent.Accept { target, data: a.data, offset: a.last_offset })
+}
+
+priv fn target_did_move(mut m: DragManager, target: u64, avatar: u64) {
+    if !m.targets.contains(target) { return }
+    let .Some(a) = m.avatars.lookup(avatar) else { return }
+    m.events.push(DragEvent.Move { target, data: a.data, offset: a.last_offset })
+}
+
+/// `builder(context, candidateData, rejectedData)` candidate list.
+pub fn DragManager.candidate_data(m: DragManager, target: u64) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    if m.targets.lookup(target) is .Some(t) {
+        for av in t.candidates {
+            if m.avatars.lookup(av) is .Some(a) { out.push(a.data) }
+        }
+    }
+    out
+}
+
+/// `builder(context, candidateData, rejectedData)` rejected list.
+pub fn DragManager.rejected_data(m: DragManager, target: u64) -> Vec<i64> {
+    let out = Vec.new<i64>()
+    if m.targets.lookup(target) is .Some(t) {
+        for av in t.rejected {
+            if m.avatars.lookup(av) is .Some(a) { out.push(a.data) }
+        }
+    }
+    out
+}
+
+pub fn DragManager.is_dragging(m: DragManager, avatar: u64) -> bool {
+    m.avatars.contains(avatar)
+}
+
+/// Drains the recorded callback log.
+pub fn DragManager.take_events(mut m: DragManager) -> Vec<DragEvent> {
+    let out = m.events.clone()
+    m.events = Vec.new<DragEvent>()
+    out
+}

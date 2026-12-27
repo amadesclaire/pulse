@@ -33,7 +33,7 @@ priv fn hit_test_children(o: PipelineOwner, mut r: pulse_gestures.HitTestResult,
     let n = o.tree.nodes[ix(id)]
     match n.kind {
         .Paragraph { .. } => false,
-        .Stack { .. } | .FittedFlex { .. } | .Flex { .. } => {
+        .Stack { .. } | .FittedFlex { .. } | .Flex { .. } | .Wrap { .. } => {
             // defaultHitTestChildren: reverse paint order, first hit wins.
             let k = n.children.len()
             while k > 0 {
@@ -44,13 +44,21 @@ priv fn hit_test_children(o: PipelineOwner, mut r: pulse_gestures.HitTestResult,
             }
             false
         },
-        .PositionedBox { .. } | .Padding { .. } | .View { .. } => {
+        .IndexedStack { index, .. } => {
+            if indexed_child(o, id, index) is .Some(ch) {
+                hit_with_paint_offset(o, mut r, ch, position)
+            } else {
+                false
+            }
+        },
+        .PositionedBox { .. } | .Padding { .. } | .View { .. } | .FractionallySizedBox { .. } | .FittedBox { .. } => {
             if n.children.is_empty() { false } else { hit_with_paint_offset(o, mut r, n.children[0], position) }
         },
         // RenderProxyBox: the child shares the parent's origin; no offset is pushed.
-        .ClipRect | .Opacity { .. } | .Translate { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
+        .ClipRect | .Opacity { .. } | .Translate { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } | .AspectRatio { .. } => {
             if n.children.is_empty() { false } else { hit_test_node(o, mut r, n.children[0], position) }
         },
+        .Image { .. } => false,
     }
 }
 
@@ -65,6 +73,7 @@ priv fn hit_test_self(o: PipelineOwner, id: pulse_foundation.NodeId, position: p
             }
         },
         .PointerListener { behavior, .. } => behavior == HitTestBehavior.Opaque,
+        .Image { .. } => true,
         _ => false,
     }
 }
