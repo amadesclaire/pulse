@@ -40,3 +40,7 @@ pub const DARK_LABEL: pulse_display_list.Color = pulse_display_list.Color { valu
 /// 0x49 (73). The T-021 ticket text writes `SEPARATOR (0x4A3C3C43)` (alpha 0x4A);
 /// the pinned Flutter source is the executable reference, so Pulse uses 0x493C3C43.
 pub const SEPARATOR: pulse_display_list.Color = pulse_display_list.Color { value: 0x493C3C43 }
+/// `CupertinoColors.tertiarySystemFill` (light): `Color.fromARGB(30, 118, 118, 128)`.
+pub const TERTIARY_SYSTEM_FILL: pulse_display_list.Color = pulse_display_list.Color { value: 0x1E767680 }
+/// `CupertinoColors.tertiarySystemFill` (dark): `Color.fromARGB(61, 118, 118, 128)`.
+pub const DARK_TERTIARY_SYSTEM_FILL: pulse_display_list.Color = pulse_display_list.Color { value: 0x3D767680 }

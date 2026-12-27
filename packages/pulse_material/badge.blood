@@ -1,0 +1,57 @@
+namespace pulse_material
+
+// Material Badge subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/badge.dart
+//     _BadgeDefaultsM3 smallSize 6, largeSize 16, padding horizontal 4,
+//     background error, text onError, labelSmall, alignment topEnd
+//     Badge.count shows '$count' or '$maxCount+' when count > maxCount
+//     default maxCount 999
+//   test/material/badge_test.dart
+//     'Small Badge defaults', 'Large Badge defaults',
+//     'Badge.count maxCount limits displayed value'
+//
+// Deviation: no RTL offset. Empty `label` paints the 6px small badge.
+
+/// Small badge diameter (`_BadgeDefaultsM3.smallSize`).
+pub const K_BADGE_SMALL_SIZE: f64 = 6.0
+/// Large badge height (`_BadgeDefaultsM3.largeSize`).
+pub const K_BADGE_LARGE_SIZE: f64 = 16.0
+
+priv fn badge_mark(label: str, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    if label.is_empty() {
+        return pulse_widgets.sized_box(.Some(K_BADGE_SMALL_SIZE), .Some(K_BADGE_SMALL_SIZE),
+            surface(theme.color_scheme.error, K_BADGE_SMALL_SIZE / 2.0, pulse_widgets.text("")))
+    }
+    let style = theme.text_theme.label_small
+    style.color = theme.color_scheme.on_error
+    let text = pulse_widgets.center(pulse_widgets.text_styled(label, style, .Center))
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.symmetric(pulse_geometry.EdgeInsetsSymmetric { horizontal: 4.0 }), move text)
+    let min_w = K_BADGE_LARGE_SIZE
+    pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(min_w, std.f64.INFINITY, K_BADGE_LARGE_SIZE, K_BADGE_LARGE_SIZE),
+        surface(theme.color_scheme.error, K_BADGE_LARGE_SIZE / 2.0, move padded),
+    )
+}
+
+/// `Badge` over `child`. Empty `label` is the small 6px badge.
+pub fn material_badge(label: str, move child: pulse_widgets.WidgetNode, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let mark = badge_mark(label, theme)
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move child)
+    children.push(pulse_widgets.positioned(pulse_rendering.Position {
+        right: .Some(0.0), top: .Some(0.0),
+    }, move mark))
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Stack {
+        alignment: pulse_geometry.ALIGNMENT_TOP_LEFT,
+        fit: .Loose,
+        clip: false,
+        children: move children,
+    })
+}
+
+/// `Badge.count`. Labels above `max_count` become `"$max_count+"`.
+pub fn material_badge_count(count: i64, max_count: i64, move child: pulse_widgets.WidgetNode, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let label = if count > max_count { "$max_count+" } else { "$count" }
+    material_badge(label, move child, theme)
+}

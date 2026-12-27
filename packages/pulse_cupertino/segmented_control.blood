@@ -1,0 +1,127 @@
+namespace pulse_cupertino
+
+// CupertinoSegmentedControl and CupertinoSlidingSegmentedControl subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/segmented_control.dart
+//     _kHorizontalItemPadding horizontal 16, _kMinSegmentedControlHeight 28
+//     selected fill is the tint (primaryColor); selected text is white
+//   packages/flutter/lib/src/cupertino/sliding_segmented_control.dart
+//     _kMinSegmentedControlHeight 28, _kCornerRadius 9, _kThumbRadius 7,
+//     thumb light 0xFFFFFFFF / dark 0xFF636366, background tertiarySystemFill,
+//     font 13 w500 / selected w600
+//   test/cupertino/segmented_control_test.dart  'Tap changes toggle state'
+//   test/cupertino/sliding_segmented_control_test.dart  'Tap changes toggle state'
+//
+// Deviation: no thumb spring or drag. The caller owns `selected` and rebuilds.
+
+/// Minimum segmented control height.
+pub const K_SEGMENTED_CONTROL_MIN_HEIGHT: f64 = 28.0
+/// Sliding control outer corner radius.
+pub const K_SLIDING_SEGMENT_RADIUS: f64 = 9.0
+
+/// One segment: spoken `label` and tap `action_id`.
+pub struct CupertinoSegmentSpec {
+    pub label: str
+    pub action_id: u64
+}
+
+priv fn classic_segment(spec: CupertinoSegmentSpec, selected: bool, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let fg = if selected { pulse_display_list.COLOR_WHITE } else { theme.primary_color }
+    let bg = if selected { theme.primary_color } else { theme.scaffold_background_color }
+    let style = pulse_display_list.TextStyle {
+        color: fg, font_size: 13.0, font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.center(pulse_widgets.text_styled(spec.label, style, .Center))
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.symmetric(pulse_geometry.EdgeInsetsSymmetric { horizontal: 16.0 }), move text)
+    let box = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, K_SEGMENTED_CONTROL_MIN_HEIGHT, std.f64.INFINITY),
+        pulse_widgets.decorated_box(
+            pulse_rendering.BoxDecoration {
+                color: .Some(bg),
+                border_color: .Some(theme.primary_color),
+                border_width: 1.0,
+            },
+            move padded,
+        ),
+    )
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spec.label.clone(), value: if selected { "selected" } else { "" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, pulse_rendering.HitTestBehavior.Opaque, move sem)
+}
+
+/// Classic `CupertinoSegmentedControl`. Selected segment fills with primary.
+pub fn cupertino_segmented_control(move segments: Vec<CupertinoSegmentSpec>, selected: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for spec in segments {
+        children.push(classic_segment(spec, i == selected, theme))
+        i = i + 1
+    }
+    pulse_widgets.row(.Min, .Start, .Center, move children)
+}
+
+priv fn sliding_thumb(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0xFF636366 }
+    } else {
+        pulse_display_list.COLOR_WHITE
+    }
+}
+
+priv fn sliding_track(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark { DARK_TERTIARY_SYSTEM_FILL } else { TERTIARY_SYSTEM_FILL }
+}
+
+priv fn sliding_segment(spec: CupertinoSegmentSpec, selected: bool, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let style = pulse_display_list.TextStyle {
+        color: theme.text_color, font_size: 13.0,
+        font_weight: if selected { pulse_display_list.FONT_WEIGHT_W600 } else { pulse_display_list.FONT_WEIGHT_W500 },
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.center(pulse_widgets.text_styled(spec.label, style, .Center))
+    let padded = pulse_widgets.padding(
+        pulse_geometry.EdgeInsets.from_ltrb(10.0, 2.0, 10.0, 2.0),
+        move text,
+    )
+    let fill = if selected { sliding_thumb(theme) } else { sliding_track(theme) }
+    let box = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, K_SEGMENTED_CONTROL_MIN_HEIGHT, std.f64.INFINITY),
+        pulse_widgets.decorated_box(
+            pulse_rendering.BoxDecoration {
+                color: .Some(fill),
+                border_radius: .Some(pulse_geometry.Radius.circular(7.0)),
+            },
+            move padded,
+        ),
+    )
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spec.label.clone(), value: if selected { "selected" } else { "" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, pulse_rendering.HitTestBehavior.Opaque, move sem)
+}
+
+/// `CupertinoSlidingSegmentedControl` with a thumb on the selected segment.
+pub fn cupertino_sliding_segmented_control(move segments: Vec<CupertinoSegmentSpec>, selected: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for spec in segments {
+        children.push(sliding_segment(spec, i == selected, theme))
+        i = i + 1
+    }
+    let row = pulse_widgets.row(.Min, .Start, .Center, move children)
+    pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration {
+            color: .Some(sliding_track(theme)),
+            border_radius: .Some(pulse_geometry.Radius.circular(K_SLIDING_SEGMENT_RADIUS)),
+        },
+        move row,
+    )
+}

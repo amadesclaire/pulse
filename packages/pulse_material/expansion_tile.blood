@@ -1,0 +1,28 @@
+namespace pulse_material
+
+// Material ExpansionTile subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/expansion_tile.dart
+//     _kExpand 200 ms (L26)
+//     header is a ListTile; children paint only when expanded
+//   test/material/expansion_tile_test.dart  'ExpansionTile initial state'
+//
+// Deviation: no expand animation or rotating icon. The caller owns `expanded`
+// and rebuilds after the header tap.
+
+/// Expansion animation duration in milliseconds (`_kExpand`).
+pub const K_EXPANSION_DURATION_MS: i64 = 200
+
+/// `ExpansionTile` with a ListTile header. Children paint only when `expanded`.
+pub fn material_expansion_tile(title: str, expanded: bool, move children: Vec<pulse_widgets.WidgetNode>, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let header = material_list_tile(title, "", action_id, theme)
+    if !expanded {
+        return move header
+    }
+    let nodes = Vec.new<pulse_widgets.WidgetNode>()
+    nodes.push(move header)
+    for child in children {
+        nodes.push(child.clone())
+    }
+    pulse_widgets.column(.Min, .Start, .Stretch, move nodes)
+}

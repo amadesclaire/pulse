@@ -1,0 +1,125 @@
+namespace pulse_cupertino
+
+// CupertinoActionSheet subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/dialog.dart
+//     _kCornerRadius 14, _kActionSheetEdgePadding 8,
+//     _kActionSheetContentHorizontalPadding 16, vertical 13.5,
+//     _kActionSheetButtonMinHeight 57.17, action font 17,
+//     content font 13, background light 0xC8FCFCFC / dark 0xBE292929,
+//     cancel light 0xFFFFFFFF / dark 0xFF2C2C2C,
+//     content text light 0x851D1D1D / dark 0x96F1F1F1
+//
+// Deviation: no modal route, blur or pressed-state fill. The caller places
+// the sheet. Cancel is a separate rounded group under the actions.
+
+/// Action sheet corner radius (`_kCornerRadius`).
+pub const K_ACTION_SHEET_RADIUS: f64 = 14.0
+/// Action sheet edge padding (`_kActionSheetEdgePadding`).
+pub const K_ACTION_SHEET_EDGE_PADDING: f64 = 8.0
+/// Minimum action button height (`_kActionSheetButtonMinHeight`).
+pub const K_ACTION_SHEET_BUTTON_MIN_HEIGHT: f64 = 57.17
+
+/// One Cupertino action sheet action.
+pub struct CupertinoActionSheetActionSpec {
+    pub label: str
+    pub action_id: u64
+    pub destructive: bool
+}
+
+priv fn sheet_fill(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0xBE292929 }
+    } else {
+        pulse_display_list.Color { value: 0xC8FCFCFC }
+    }
+}
+
+priv fn cancel_fill(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0xFF2C2C2C }
+    } else {
+        pulse_display_list.Color { value: 0xFFFFFFFF }
+    }
+}
+
+priv fn content_color(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark {
+        pulse_display_list.Color { value: 0x96F1F1F1 }
+    } else {
+        pulse_display_list.Color { value: 0x851D1D1D }
+    }
+}
+
+priv fn sheet_action(spec: CupertinoActionSheetActionSpec, theme: CupertinoThemeData, cancel: bool) -> pulse_widgets.WidgetNode {
+    let fg = if spec.destructive { SYSTEM_RED } else { theme.primary_color }
+    let style = pulse_display_list.TextStyle {
+        color: fg, font_size: 17.0,
+        font_weight: if cancel { pulse_display_list.FONT_WEIGHT_W600 } else { pulse_display_list.FONT_WEIGHT_W400 },
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.text_styled(spec.label, style, .Center)
+    let box = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, K_ACTION_SHEET_BUTTON_MIN_HEIGHT, std.f64.INFINITY),
+        pulse_widgets.center(move text),
+    )
+    let fill = if cancel { cancel_fill(theme) } else { sheet_fill(theme) }
+    let decorated = pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration {
+            color: .Some(fill),
+            border_radius: .Some(pulse_geometry.Radius.circular(K_ACTION_SHEET_RADIUS)),
+        },
+        move box,
+    )
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spec.label.clone(), value: "", hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move decorated),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, pulse_rendering.HitTestBehavior.Opaque, move sem)
+}
+
+/// `CupertinoActionSheet` with optional title, message, actions and cancel.
+pub fn cupertino_action_sheet(title: str, message: str, move actions: Vec<CupertinoActionSheetActionSpec>, cancel: Option<CupertinoActionSheetActionSpec>, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let content_style = pulse_display_list.TextStyle {
+        color: content_color(theme), font_size: 13.0, font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let group = Vec.new<pulse_widgets.WidgetNode>()
+    if !title.is_empty() {
+        let title_style = content_style
+        title_style.font_weight = pulse_display_list.FONT_WEIGHT_W600
+        group.push(pulse_widgets.padding(
+            pulse_geometry.EdgeInsets.from_ltrb(16.0, 13.5, 16.0, if message.is_empty() { 13.5 } else { 0.0 }),
+            pulse_widgets.text_styled(title, title_style, .Center),
+        ))
+    }
+    if !message.is_empty() {
+        group.push(pulse_widgets.padding(
+            pulse_geometry.EdgeInsets.from_ltrb(16.0, if title.is_empty() { 13.5 } else { 0.0 }, 16.0, 13.5),
+            pulse_widgets.text_styled(message, content_style, .Center),
+        ))
+    }
+    for spec in actions {
+        group.push(sheet_action(spec, theme, false))
+    }
+    let group_col = pulse_widgets.column(.Min, .Start, .Stretch, move group)
+    let group_box = pulse_widgets.decorated_box(
+        pulse_rendering.BoxDecoration {
+            color: .Some(sheet_fill(theme)),
+            border_radius: .Some(pulse_geometry.Radius.circular(K_ACTION_SHEET_RADIUS)),
+        },
+        move group_col,
+    )
+    let outer = Vec.new<pulse_widgets.WidgetNode>()
+    outer.push(move group_box)
+    if cancel is .Some(spec) {
+        outer.push(pulse_widgets.padding(
+            pulse_geometry.EdgeInsets.from_ltrb(0.0, K_ACTION_SHEET_EDGE_PADDING, 0.0, 0.0),
+            sheet_action(spec, theme, true),
+        ))
+    }
+    let column = pulse_widgets.column(.Min, .Start, .Stretch, move outer)
+    pulse_widgets.padding(pulse_geometry.EdgeInsets.all(K_ACTION_SHEET_EDGE_PADDING), move column)
+}

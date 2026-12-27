@@ -441,3 +441,347 @@ test "Linear and circular progress indicators use M3 sizes and colors" {
     assert fill_color(frame.display_list, theme.color_scheme.primary)
     let _found = found_circle
 }
+
+// ---------------------------------------------------------------------------
+// T-047: NavigationBar, BottomSheet, Dropdown/PopupMenu, Radio, Tooltip,
+// Badge, ExpansionTile, Stepper, DataTable
+//
+// Expected values from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   navigation_bar.dart   _NavigationBarDefaultsM3 height 80, elevation 3,
+//                         background surfaceContainer, indicator secondaryContainer
+//                         64x32, labelMedium 12
+//   theme_data.dart       surfaceContainer light 0xFFF3EDF7 / dark 0xFF211F26
+//   bottom_sheet.dart     _BottomSheetDefaultsM3 surfaceContainerLow, elevation 1,
+//                         top radius 28, maxWidth 640, dragHandle 32x4
+//   dropdown.dart         _kMenuItemHeight = kMinInteractiveDimension 48
+//   popup_menu.dart       _PopupMenuDefaultsM3 surfaceContainer, radius 4,
+//                         min width 112, item height 48
+//   radio.dart            padded tap target 48x48, M3 selected primary
+//   tooltip.dart          desktop min height 24, grey[700] 0.9, radius 4,
+//                         showDuration 1500 ms
+//   badge.dart            _BadgeDefaultsM3 smallSize 6, largeSize 16, error fill
+//   expansion_tile.dart   _kExpand 200 ms, ListTile header
+//   stepper.dart          _kStepSize 24, M3 Continue/Cancel
+//   data_table.dart       heading 56, data row 48, horizontalMargin 24,
+//                         columnSpacing 56
+// ---------------------------------------------------------------------------
+
+test "M3 ColorScheme exposes surfaceContainer for NavigationBar and PopupMenu" {
+    let light = ThemeData.light()
+    let dark = ThemeData.dark()
+    assert light.color_scheme.surface_container.value == 0xFFF3EDF7
+    assert dark.color_scheme.surface_container.value == 0xFF211F26
+    assert light.text_theme.label_medium.font_size == 12.0
+    assert light.text_theme.label_small.font_size == 11.0
+}
+
+test "NavigationBar is 80px, paints surfaceContainer and reports destination taps" {
+    let theme = ThemeData.light()
+    let dests = Vec.new<NavigationDestinationSpec>()
+    dests.push(NavigationDestinationSpec { label: "Home", action_id: 91 })
+    dests.push(NavigationDestinationSpec { label: "Search", action_id: 92 })
+    let bar = material_navigation_bar(move dests, 0, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([bar]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Home") && painted(frame, "Search")
+    assert fill_color(frame.display_list, theme.color_scheme.surface_container)
+    assert fill_color(frame.display_list, theme.color_scheme.secondary_container)
+    assert K_NAVIGATION_BAR_HEIGHT == 80.0
+    assert K_NAVIGATION_INDICATOR_WIDTH == 64.0
+    assert K_NAVIGATION_INDICATOR_HEIGHT == 32.0
+    let .Some(home) = node_named(frame.semantics_update, "Home") else {
+        assert false
+        return
+    }
+    assert home.flags.is_button && home.rect.height() == K_NAVIGATION_BAR_HEIGHT
+    let .Some(search) = node_named(frame.semantics_update, "Search") else {
+        assert false
+        return
+    }
+    let events = tap_center(mut b, search.rect.center())
+    let tapped = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 92 { tapped = true }
+    }
+    assert tapped
+}
+
+test "BottomSheet uses surfaceContainerLow, 640 max width, 28px top corners and drag handle" {
+    let theme = ThemeData.light()
+    let sheet = material_bottom_sheet(pulse_widgets.text("Sheet body"), true, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([sheet]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Sheet body")
+    assert fill_color(frame.display_list, theme.color_scheme.surface_container_low)
+    assert fill_color(frame.display_list, theme.color_scheme.on_surface_variant)
+    assert K_BOTTOM_SHEET_CORNER_RADIUS == 28.0
+    assert K_BOTTOM_SHEET_MAX_WIDTH == 640.0
+    assert K_BOTTOM_SHEET_DRAG_HANDLE_WIDTH == 32.0
+    assert K_BOTTOM_SHEET_DRAG_HANDLE_HEIGHT == 4.0
+    assert K_BOTTOM_SHEET_ENTER_MS == 250
+    let found_handle = false
+    for n in frame.semantics_update.nodes {
+        if n.label == "Drag handle" {
+            found_handle = true
+            assert n.rect.width() == 32.0 && n.rect.height() == 4.0
+        }
+    }
+    assert found_handle
+}
+
+test "DropdownButton shows the selected value, 48px items, and opens a tappable menu" {
+    let theme = ThemeData.light()
+    let items = Vec.new<DropdownItemSpec>()
+    items.push(DropdownItemSpec { label: "Red", action_id: 101 })
+    items.push(DropdownItemSpec { label: "Blue", action_id: 102 })
+    let closed = material_dropdown_button("Red", items.clone(), false, 100, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([closed]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Red")
+    assert !painted(frame, "Blue")
+    assert K_DROPDOWN_ITEM_HEIGHT == 48.0
+    let .Some(button) = node_named(frame.semantics_update, "Red") else {
+        assert false
+        return
+    }
+    assert button.flags.is_button && button.rect.height() >= 48.0
+    let events = tap_center(mut b, button.rect.center())
+    let opened = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 100 { opened = true }
+    }
+    assert opened
+
+    let open = material_dropdown_button("Red", move items, true, 100, theme)
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([open]))?
+    let frame2 = b2.pump_frame(tick())?
+    assert painted(frame2, "Red") && painted(frame2, "Blue")
+    let .Some(blue) = node_named(frame2.semantics_update, "Blue") else {
+        assert false
+        return
+    }
+    assert blue.rect.height() == K_DROPDOWN_ITEM_HEIGHT
+    let pick = tap_center(mut b2, blue.rect.center())
+    let picked = false
+    for e in pick {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 102 { picked = true }
+    }
+    assert picked
+}
+
+test "PopupMenu paints surfaceContainer, 4px corners and fires item taps" {
+    let theme = ThemeData.dark()
+    let items = Vec.new<DropdownItemSpec>()
+    items.push(DropdownItemSpec { label: "Copy", action_id: 111 })
+    items.push(DropdownItemSpec { label: "Paste", action_id: 112 })
+    let menu = material_popup_menu(move items, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([menu]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Copy") && painted(frame, "Paste")
+    assert fill_color(frame.display_list, theme.color_scheme.surface_container)
+    assert rrect_radius(frame.display_list, K_POPUP_MENU_RADIUS)
+    assert K_POPUP_MENU_MIN_WIDTH == 112.0
+    let .Some(paste) = node_named(frame.semantics_update, "Paste") else {
+        assert false
+        return
+    }
+    assert paste.flags.is_button && paste.rect.height() == 48.0
+    let events = tap_center(mut b, paste.rect.center())
+    let tapped = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 112 { tapped = true }
+    }
+    assert tapped
+}
+
+test "Radio is 48x48, paints primary when selected, and ignores taps when disabled" {
+    let theme = ThemeData.light()
+    let selected = material_radio(true, "Choice", 121, true, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([selected]))?
+    let frame = pump_material_frame(mut b, tick())?
+    assert fill_color(frame.display_list, theme.color_scheme.primary)
+    assert K_RADIO_SIZE == 48.0
+    let .Some(node) = node_named(frame.semantics_update, "Choice") else {
+        assert false
+        return
+    }
+    assert node.flags.has_checked_state && node.flags.is_checked
+    assert node.rect.height() >= 48.0
+    let events = tap_center(mut b, node.rect.center())
+    let tapped = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 121 { tapped = true }
+    }
+    assert tapped
+
+    let disabled = material_radio(false, "Choice", 122, false, theme)
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([disabled]))?
+    let frame2 = pump_material_frame(mut b2, tick())?
+    let .Some(off) = node_named(frame2.semantics_update, "Choice") else {
+        assert false
+        return
+    }
+    assert !off.flags.is_enabled
+    assert off.flags.has_checked_state && !off.flags.is_checked
+    assert tap_center(mut b2, off.rect.center()).is_empty()
+}
+
+test "Tooltip shows the message only when visible, with desktop 24px height" {
+    let theme = ThemeData.light()
+    let hidden = material_tooltip("Save file", false, pulse_widgets.text("Save"), theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([hidden]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Save")
+    assert !painted(frame, "Save file")
+    assert K_TOOLTIP_HEIGHT == 24.0
+    assert K_TOOLTIP_SHOW_DURATION_MS == 1500
+
+    let shown = material_tooltip("Save file", true, pulse_widgets.text("Save"), theme)
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([shown]))?
+    let frame2 = b2.pump_frame(tick())?
+    assert painted(frame2, "Save") && painted(frame2, "Save file")
+    assert fill_color(frame2.display_list, K_TOOLTIP_BACKGROUND)
+    let .Some(tip) = node_named(frame2.semantics_update, "Save file") else {
+        assert false
+        return
+    }
+    assert tip.rect.height() >= K_TOOLTIP_HEIGHT
+}
+
+test "Badge small is 6px error fill; large count paints label and caps at maxCount" {
+    let theme = ThemeData.light()
+    let small = material_badge("", pulse_widgets.sized_box(.Some(24.0), .Some(24.0), pulse_widgets.text("")), theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([small]))?
+    let frame = b.pump_frame(tick())?
+    assert fill_color(frame.display_list, theme.color_scheme.error)
+    assert K_BADGE_SMALL_SIZE == 6.0
+    assert K_BADGE_LARGE_SIZE == 16.0
+
+    let large = material_badge_count(5, 99, pulse_widgets.sized_box(.Some(24.0), .Some(24.0), pulse_widgets.text("")), theme)
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([large]))?
+    let frame2 = b2.pump_frame(tick())?
+    assert painted(frame2, "5")
+    assert fill_color(frame2.display_list, theme.color_scheme.error)
+
+    let capped = material_badge_count(1000, 99, pulse_widgets.sized_box(.Some(24.0), .Some(24.0), pulse_widgets.text("")), theme)
+    let b3 = pulse_widgets.WidgetsBinding.new()
+    b3.attach_root(column_min([capped]))?
+    let frame3 = b3.pump_frame(tick())?
+    assert painted(frame3, "99+")
+    assert !painted(frame3, "1000")
+}
+
+test "ExpansionTile hides children when collapsed and shows them when expanded" {
+    let theme = ThemeData.light()
+    let kids = Vec.new<pulse_widgets.WidgetNode>()
+    kids.push(material_list_tile("Inbox", "", 131, theme))
+    let collapsed = material_expansion_tile("Mail", false, kids.clone(), 130, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([collapsed]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Mail")
+    assert !painted(frame, "Inbox")
+    assert K_EXPANSION_DURATION_MS == 200
+    let .Some(header) = node_named(frame.semantics_update, "Mail") else {
+        assert false
+        return
+    }
+    assert header.flags.is_button && header.rect.height() == 56.0
+    let events = tap_center(mut b, header.rect.center())
+    let tapped = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 130 { tapped = true }
+    }
+    assert tapped
+
+    let expanded = material_expansion_tile("Mail", true, move kids, 130, theme)
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([expanded]))?
+    let frame2 = b2.pump_frame(tick())?
+    assert painted(frame2, "Mail") && painted(frame2, "Inbox")
+}
+
+test "Stepper shows the current step, 24px circles, Continue and Cancel" {
+    let theme = ThemeData.light()
+    let steps = Vec.new<StepSpec>()
+    steps.push(StepSpec { title: "Account", content: "Name" })
+    steps.push(StepSpec { title: "Confirm", content: "Review" })
+    let stepper = material_stepper(move steps, 0, 141, 142, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([stepper]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Account") && painted(frame, "Confirm")
+    assert painted(frame, "Name") && !painted(frame, "Review")
+    assert painted(frame, "Continue") && painted(frame, "Cancel")
+    assert K_STEP_SIZE == 24.0
+    let .Some(cont) = node_named(frame.semantics_update, "Continue") else {
+        assert false
+        return
+    }
+    assert cont.flags.is_button
+    let events = tap_center(mut b, cont.rect.center())
+    let tapped = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 141 { tapped = true }
+    }
+    assert tapped
+    let .Some(step2) = node_named(frame.semantics_update, "Confirm") else {
+        assert false
+        return
+    }
+    let jump = tap_center(mut b, step2.rect.center())
+    let jumped = false
+    for e in jump {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 144 { jumped = true }
+    }
+    // Step headers use action ids starting at continue_id + 2, so Confirm is 144.
+    assert jumped
+}
+
+test "DataTable heading is 56px, data rows are 48px, and row taps route" {
+    let theme = ThemeData.light()
+    let columns = Vec.new<DataColumnSpec>()
+    columns.push(DataColumnSpec { label: "Name" })
+    columns.push(DataColumnSpec { label: "Qty" })
+    let rows = Vec.new<DataRowSpec>()
+    let cells = Vec.new<str>()
+    cells.push("Apple")
+    cells.push("3")
+    rows.push(DataRowSpec { cells: move cells, action_id: 151 })
+    let table = material_data_table(move columns, move rows, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([table]))?
+    let frame = b.pump_frame(tick())?
+    assert painted(frame, "Name") && painted(frame, "Qty") && painted(frame, "Apple") && painted(frame, "3")
+    assert K_DATA_TABLE_HEADING_HEIGHT == 56.0
+    assert K_DATA_TABLE_ROW_HEIGHT == 48.0
+    assert K_DATA_TABLE_HORIZONTAL_MARGIN == 24.0
+    assert K_DATA_TABLE_COLUMN_SPACING == 56.0
+    let .Some(name) = node_named(frame.semantics_update, "Name") else {
+        assert false
+        return
+    }
+    assert name.flags.is_header && name.rect.height() == 56.0
+    let .Some(row) = node_named(frame.semantics_update, "Apple") else {
+        assert false
+        return
+    }
+    assert row.rect.height() == 48.0
+    let events = tap_center(mut b, row.rect.center())
+    let tapped = false
+    for e in events {
+        if e.kind == pulse_widgets.TapKind.Tap && e.action_id == 151 { tapped = true }
+    }
+    assert tapped
+}

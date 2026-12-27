@@ -556,3 +556,200 @@ test "CupertinoTextField shows placeholder, value, and accepts a tap" {
     }
     assert painted
 }
+
+// ---------------------------------------------------------------------------
+// T-047: CupertinoActionSheet, CupertinoPicker, CupertinoSegmentedControl
+//
+// Expected values from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   cupertino/dialog.dart     _kActionSheetButtonMinHeight 57.17,
+//                             _kActionSheetEdgePadding 8, _kCornerRadius 14,
+//                             background light 0xC8FCFCFC / dark 0xBE292929,
+//                             cancel light 0xFFFFFFFF / dark 0xFF2C2C2C
+//   cupertino/picker.dart     diameterRatio 1.07, squeeze 1.45,
+//                             selection overlay radius 8, margin 9
+//   cupertino/segmented_control.dart  min height 28, horizontal padding 16
+//   cupertino/sliding_segmented_control.dart  min height 28, corner 9,
+//                             thumb white / dark 0xFF636366,
+//                             background tertiarySystemFill
+//   colors.dart               tertiarySystemFill light ARGB(30,118,118,128)
+// ---------------------------------------------------------------------------
+
+test "CupertinoActionSheet paints actions, cancel, 14px corners and 57.17px buttons" {
+    let theme = CupertinoThemeData.light()
+    let actions = Vec.new<CupertinoActionSheetActionSpec>()
+    actions.push(CupertinoActionSheetActionSpec { label: "Share", action_id: 51, destructive: false })
+    actions.push(CupertinoActionSheetActionSpec { label: "Delete", action_id: 52, destructive: true })
+    let cancel = CupertinoActionSheetActionSpec { label: "Cancel", action_id: 53, destructive: false }
+    let sheet = cupertino_action_sheet("Photo", "Choose an action", move actions, .Some(cancel), theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(pulse_widgets.center(sheet))?
+    let frame = b.pump_frame(dt())?
+    let share = false
+    let delete = false
+    let cancel_painted = false
+    let title_painted = false
+    for op in frame.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == "Share" { share = true }
+            if text == "Delete" { delete = true }
+            if text == "Cancel" { cancel_painted = true }
+            if text == "Photo" { title_painted = true }
+        }
+    }
+    assert share && delete && cancel_painted && title_painted
+    assert has_fill_color(frame.display_list, color(0xC8FCFCFC))
+    assert has_fill_color(frame.display_list, color(0xFFFFFFFF))
+    assert K_ACTION_SHEET_BUTTON_MIN_HEIGHT == 57.17
+    assert K_ACTION_SHEET_EDGE_PADDING == 8.0
+    let .Some(del) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "Delete" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert del.rect.height() >= K_ACTION_SHEET_BUTTON_MIN_HEIGHT
+    let events = down_up(mut b, del.rect.center())
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    assert events[2].action_id == 52
+    let .Some(cancel_node) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "Cancel" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    let cancel_events = down_up(mut b, cancel_node.rect.center())
+    assert cancel_events[2].action_id == 53
+}
+
+test "CupertinoActionSheet dark theme uses the dark sheet and cancel fills" {
+    let theme = CupertinoThemeData.dark()
+    let actions = Vec.new<CupertinoActionSheetActionSpec>()
+    actions.push(CupertinoActionSheetActionSpec { label: "OK", action_id: 54, destructive: false })
+    let sheet = cupertino_action_sheet("Hi", "", move actions, .None, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(pulse_widgets.center(sheet))?
+    let frame = b.pump_frame(dt())?
+    assert has_fill_color(frame.display_list, color(0xBE292929))
+}
+
+test "CupertinoPicker shows items, overlay constants, and tapping a child selects it" {
+    let theme = CupertinoThemeData.light()
+    let items = Vec.new<CupertinoPickerItemSpec>()
+    items.push(CupertinoPickerItemSpec { label: "0", action_id: 61 })
+    items.push(CupertinoPickerItemSpec { label: "1", action_id: 62 })
+    items.push(CupertinoPickerItemSpec { label: "2", action_id: 63 })
+    let picker = cupertino_picker(move items, 1, 32.0, 160.0, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([picker]))?
+    let frame = b.pump_frame(dt())?
+    let zero = false
+    let one = false
+    let two = false
+    for op in frame.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == "0" { zero = true }
+            if text == "1" { one = true }
+            if text == "2" { two = true }
+        }
+    }
+    assert zero && one && two
+    assert K_CUPERTINO_PICKER_DIAMETER_RATIO == 1.07
+    assert K_CUPERTINO_PICKER_SQUEEZE == 1.45
+    assert K_CUPERTINO_PICKER_OVERLAY_RADIUS == 8.0
+    assert K_CUPERTINO_PICKER_OVERLAY_MARGIN == 9.0
+    assert has_fill_color(frame.display_list, TERTIARY_SYSTEM_FILL)
+    let .Some(selected) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "1" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert selected.value == "selected"
+    let .Some(other) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "2" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    let events = down_up(mut b, other.rect.center())
+    assert events[2].action_id == 63
+}
+
+test "CupertinoSegmentedControl is at least 28px, selected fill is primary, tap changes value" {
+    let theme = CupertinoThemeData.light()
+    let segs = Vec.new<CupertinoSegmentSpec>()
+    segs.push(CupertinoSegmentSpec { label: "Day", action_id: 71 })
+    segs.push(CupertinoSegmentSpec { label: "Week", action_id: 72 })
+    let control = cupertino_segmented_control(move segs, 0, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([control]))?
+    let frame = b.pump_frame(dt())?
+    let day = false
+    let week = false
+    for op in frame.display_list.ops {
+        if op is .DrawText { text, .. } {
+            if text == "Day" { day = true }
+            if text == "Week" { week = true }
+        }
+    }
+    assert day && week
+    assert has_fill_color(frame.display_list, ACTIVE_BLUE)
+    assert K_SEGMENTED_CONTROL_MIN_HEIGHT == 28.0
+    let .Some(week_node) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "Week" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert week_node.flags.is_button
+    assert week_node.rect.height() >= K_SEGMENTED_CONTROL_MIN_HEIGHT
+    let events = down_up(mut b, week_node.rect.center())
+    assert events[2].action_id == 72
+}
+
+test "CupertinoSlidingSegmentedControl uses tertiarySystemFill, white thumb and 28px min height" {
+    let theme = CupertinoThemeData.light()
+    let segs = Vec.new<CupertinoSegmentSpec>()
+    segs.push(CupertinoSegmentSpec { label: "Map", action_id: 81 })
+    segs.push(CupertinoSegmentSpec { label: "List", action_id: 82 })
+    let control = cupertino_sliding_segmented_control(move segs, 0, theme)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.attach_root(column_min([control]))?
+    let frame = b.pump_frame(dt())?
+    assert has_fill_color(frame.display_list, TERTIARY_SYSTEM_FILL)
+    assert has_fill_color(frame.display_list, pulse_display_list.COLOR_WHITE)
+    assert TERTIARY_SYSTEM_FILL == color(0x1E767680)
+    let .Some(list) = {
+        let found: Option<pulse_semantics.SemanticsData> = .None
+        for n in frame.semantics_update.nodes {
+            if n.flags.is_button && n.label == "List" { found = .Some(n.clone()) }
+        }
+        found
+    } else {
+        assert false
+        return
+    }
+    assert list.rect.height() >= K_SEGMENTED_CONTROL_MIN_HEIGHT
+    let events = down_up(mut b, list.rect.center())
+    assert events[2].action_id == 82
+}

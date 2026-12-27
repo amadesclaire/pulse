@@ -143,6 +143,10 @@ pub fn pump_material_frame(mut binding: pulse_widgets.WidgetsBinding, dt: pulse_
         if n.hint == "Switch" && (n.value == "on" || n.value == "off") {
             n.flags.is_toggled = n.value == "on"
         }
+        if n.hint == "Radio" && (n.value == "selected" || n.value == "unselected") {
+            n.flags.has_checked_state = true
+            n.flags.is_checked = n.value == "selected"
+        }
     }
     frame
 }
