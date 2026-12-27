@@ -14,4 +14,10 @@ Package {
         Dep { name: "pulse_compositor" }
         Dep { name: "pulse_rasterizer" }
     ]
+    ffi: Ffi {
+        symbols: ["pulse_embedder_*"]
+        common: Link {
+            c_sources: ["native/store.c"]
+        }
+    }
 }

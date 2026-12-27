@@ -1,0 +1,230 @@
+namespace pulse_embedder_abi
+
+// Behavioral tests for the T-025 C embedder ABI.
+// Expected counter geometry and semantics come from
+// reference/traces/fixtures/counter_tap_trace.json (pinned Flutter, never regenerated):
+// viewport 800x600, increment button center (400, 307), initial count "0".
+// Pointer phases match FlutterPointerPhase in
+// engine/src/flutter/shell/platform/embedder/embedder.h:
+//   kCancel=0, kUp=1, kDown=2, kMove=3.
+// Tests call the plain helpers that the @export wrappers share; C host
+// verification covers the exported symbols.
+
+priv const BUTTON_X: f64 = 400.0
+priv const BUTTON_Y: f64 = 307.0
+
+priv fn bytes_of(s: str) -> Vec<u8> {
+    std.bytes.of_str(s)
+}
+
+priv fn filled(n: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(n)
+    for _i in 0..n {
+        out.push(0)
+    }
+    out
+}
+
+priv fn copy_json(handle: i32) -> str needs { StoreHost } {
+    let probe = filled(0)
+    let need = copy_semantics_json(handle, mut probe.view_of_mut())
+    if need <= 0 {
+        return ""
+    }
+    let buf = filled(need.to_u64())
+    let wrote = copy_semantics_json(handle, mut buf.view_of_mut())
+    if wrote != need {
+        return ""
+    }
+    std.bytes.to_str(buf.view_of()) ?? ""
+}
+
+priv fn copy_rgba_bytes(handle: i32) -> Vec<u8> needs { StoreHost } {
+    let probe = filled(0)
+    let need = copy_rgba(handle, mut probe.view_of_mut())
+    if need <= 0 {
+        return Vec.new<u8>()
+    }
+    let buf = filled(need.to_u64())
+    let wrote = copy_rgba(handle, mut buf.view_of_mut())
+    if wrote != need {
+        return Vec.new<u8>()
+    }
+    buf
+}
+
+test "create rejects zero size and returns a positive handle for 800x600" {
+    provide { StoreHost } {
+        assert create(0, 600) < 0
+        assert create(800, 0) < 0
+        let h = create(800, 600)
+        assert h > 0
+        assert destroy(h) == 0
+        // Same-package tests may also invoke the needs-free export.
+        let exported = pulse_embedder_create(800, 600)
+        assert exported > 0
+        assert pulse_embedder_destroy(exported) == 0
+    }
+}
+
+test "invalid handle is rejected by every engine call" {
+    provide { StoreHost } {
+        assert pump_frame(0, 16667) < 0
+        assert pump_frame(-3, 16667) < 0
+        assert send_pointer(99, PHASE_DOWN, BUTTON_X, BUTTON_Y, 0) < 0
+        let buf = filled(8)
+        assert copy_rgba(99, mut buf.view_of_mut()) < 0
+        assert copy_semantics_json(99, mut buf.view_of_mut()) < 0
+        assert send_platform_message(99, bytes_of("pulse/echo").view_of(), bytes_of("x").view_of(), mut buf.view_of_mut()) < 0
+        assert destroy(99) < 0
+    }
+}
+
+test "first pump paints the counter at 0 and a second pump is clean" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        assert pump_frame(h, 0) == 1
+        let hash0 = surface_hash(h)
+        assert hash0 != 0
+        let json = copy_json(h)
+        assert std.text.contains(json, "0")
+        assert std.text.contains(json, "Increment")
+        let rgba = copy_rgba_bytes(h)
+        assert rgba.len() == 800 * 600 * 4
+        assert pump_frame(h, 16667) == 0
+        assert surface_hash(h) == hash0
+        assert destroy(h) == 0
+    }
+}
+
+test "tap at the fixture button center increments count, hash, and semantics" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        assert pump_frame(h, 0) == 1
+        let hash0 = surface_hash(h)
+        assert send_pointer(h, PHASE_DOWN, BUTTON_X, BUTTON_Y, 1000) == 0
+        assert send_pointer(h, PHASE_UP, BUTTON_X, BUTTON_Y, 2000) == 0
+        // setState schedules a frame; paint is not synchronous.
+        assert surface_hash(h) == hash0
+        assert pump_frame(h, 16667) == 1
+        let hash1 = surface_hash(h)
+        assert hash1 != hash0
+        let json = copy_json(h)
+        assert std.text.contains(json, "1")
+        assert destroy(h) == 0
+    }
+}
+
+test "outside tap does not change the painted counter" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        assert pump_frame(h, 0) == 1
+        let hash0 = surface_hash(h)
+        assert send_pointer(h, PHASE_DOWN, 700.0, 550.0, 0) == 0
+        assert send_pointer(h, PHASE_UP, 700.0, 550.0, 0) == 0
+        let pumped = pump_frame(h, 16667)
+        assert pumped == 0
+        assert surface_hash(h) == hash0
+        assert destroy(h) == 0
+    }
+}
+
+test "copy_rgba and copy_semantics_json report truncation without overflowing" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        assert pump_frame(h, 0) == 1
+        let tiny = filled(4)
+        tiny[0] = 7
+        let need_rgba = copy_rgba(h, mut tiny.view_of_mut())
+        assert need_rgba == 800 * 600 * 4
+        assert tiny[0] == 7
+        let need_json = copy_semantics_json(h, mut tiny.view_of_mut())
+        assert need_json > 4
+        assert tiny[0] == 7
+        assert destroy(h) == 0
+    }
+}
+
+test "platform message round-trips through the BinaryMessenger router" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        let payload = bytes_of("ping-25")
+        let reply = filled(32)
+        let n = send_platform_message(h, bytes_of("pulse/echo").view_of(), payload.view_of(), mut reply.view_of_mut())
+        assert n == 7
+        assert reply[0] == 112 && reply[1] == 105 && reply[2] == 110 && reply[3] == 103
+        let tiny = filled(2)
+        tiny[0] = 9
+        let need = send_platform_message(h, bytes_of("pulse/echo").view_of(), payload.view_of(), mut tiny.view_of_mut())
+        assert need == 7
+        assert tiny[0] == 9
+        assert destroy(h) == 0
+    }
+}
+
+test "destroy invalidates the handle and a second engine stays independent" {
+    provide { StoreHost } {
+        let a = create(800, 600)
+        let b = create(800, 600)
+        assert a > 0 && b > 0 && a != b
+        assert pump_frame(a, 0) == 1
+        assert pump_frame(b, 0) == 1
+        assert send_pointer(a, PHASE_DOWN, BUTTON_X, BUTTON_Y, 0) == 0
+        assert send_pointer(a, PHASE_UP, BUTTON_X, BUTTON_Y, 0) == 0
+        assert pump_frame(a, 16667) == 1
+        assert std.text.contains(copy_json(a), "1")
+        assert std.text.contains(copy_json(b), "0")
+        assert destroy(a) == 0
+        assert pump_frame(a, 0) < 0
+        assert destroy(a) < 0
+        assert destroy(b) == 0
+    }
+}
+
+test "unknown pointer phase is rejected" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        assert send_pointer(h, 99, BUTTON_X, BUTTON_Y, 0) < 0
+        assert send_pointer(h, PHASE_MOVE, BUTTON_X, BUTTON_Y, 0) == 0
+        assert send_pointer(h, PHASE_CANCEL, BUTTON_X, BUTTON_Y, 0) == 0
+        assert destroy(h) == 0
+    }
+}
+
+test "platform message on an unregistered channel reports no handler" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert h > 0
+        let reply = filled(16)
+        reply[0] = 5
+        let n = send_platform_message(h, bytes_of("flutter/unknown").view_of(), bytes_of("x").view_of(), mut reply.view_of_mut())
+        assert n == ERR_NOT_HANDLED
+        assert reply[0] == 5
+        let empty = filled(0)
+        assert send_platform_message(h, empty.view_of(), bytes_of("x").view_of(), mut reply.view_of_mut()) == ERR_INVALID_ARGS
+        assert destroy(h) == 0
+    }
+}
+
+test "replayed pumps after two taps reach count 2 and differ from count 1" {
+    provide { StoreHost } {
+        let h = create(800, 600)
+        assert pump_frame(h, 0) == 1
+        assert send_pointer(h, PHASE_DOWN, BUTTON_X, BUTTON_Y, 0) == 0
+        assert send_pointer(h, PHASE_UP, BUTTON_X, BUTTON_Y, 0) == 0
+        assert pump_frame(h, 16667) == 1
+        let hash1 = surface_hash(h)
+        assert send_pointer(h, PHASE_DOWN, BUTTON_X, BUTTON_Y, 0) == 0
+        assert send_pointer(h, PHASE_UP, BUTTON_X, BUTTON_Y, 0) == 0
+        assert pump_frame(h, 16667) == 1
+        assert surface_hash(h) != hash1
+        assert std.text.contains(copy_json(h), "\"value\":\"2\"")
+        assert destroy(h) == 0
+    }
+}
