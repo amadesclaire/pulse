@@ -1,6 +1,33 @@
 namespace pulse_rendering
 
-/// Placeholder marker replaced by T-008 (RenderBox tree, PipelineOwner, hit testing, painting, semantics flush).
+// pulse_rendering: Blood port of Flutter's RenderBox tree and PipelineOwner pipeline
+// (layout, paint, hit testing, semantics) for the Milestone 1 render objects.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter and THIRD_PARTY_NOTICES.md), packages/flutter/lib/src/rendering/:
+//   object.dart      -> pipeline_owner.blood (PipelineOwner, dirty marking, relayout
+//                       boundaries, flushLayout), paint.blood, semantics.blood
+//   box.dart         -> BoxParentData, RenderBox.hitTest (hit_test.blood)
+//   view.dart        -> RenderObjectKind.View
+//   shifted_box.dart -> PositionedBox (RenderPositionedBox), Padding (RenderPadding)
+//   proxy_box.dart   -> ConstrainedBox, DecoratedBox, PointerListener, SemanticsAnnotations
+//   flex.dart        -> Flex (RenderFlex), Axis/MainAxis*/CrossAxisAlignment
+//   paragraph.dart   -> Paragraph (RenderParagraph, measured with
+//                       pulse_display_list.FixedMetricTextMeasurer)
+//
+// API mapping (Dart -> Blood):
+//   RenderObject subclasses           -> RenderObjectKind variants in a slab (`RenderNode`)
+//   object identity / parent pointers -> pulse_foundation.NodeId + RenderNode.parent/children
+//   child = x / insert / remove        -> set_child / set_children / remove_node
+//   renderObject.someProperty = v      -> update_node(id, kind) (invalidates like the setter)
+//   pipelineOwner.rootNode = view      -> set_root(.Some(view))
+//   flushLayout / flushPaint           -> flush_layout(measurer) / flush_paint() -> DisplayList
+//   flushSemantics                     -> flush_semantics(mut semantics_owner) -> SemanticsUpdate
+//   renderView.hitTest(result, pos)    -> hit_test(pos) -> pulse_gestures.HitTestResult
+//   localToGlobal(Offset.zero) & size  -> global_rect(id)
+// Deviations are listed in each file header and in docs/evidence/T-008.md.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _o = pulse_geometry.OFFSET_ZERO
     let _c = pulse_display_list.COLOR_BLACK

@@ -1,0 +1,892 @@
+namespace pulse_rendering
+
+// Behavioral tests for pulse_rendering (T-008).
+//
+// Expected values are derived from the pinned upstream layout / hit-test / paint rules
+// (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause):
+//   packages/flutter/lib/src/rendering/view.dart        RenderView.performLayout / hitTest
+//   packages/flutter/lib/src/rendering/shifted_box.dart  RenderPadding / RenderPositionedBox
+//   packages/flutter/lib/src/rendering/proxy_box.dart    RenderConstrainedBox, RenderDecoratedBox,
+//       RenderProxyBoxWithHitTestBehavior.hitTest
+//   packages/flutter/lib/src/rendering/flex.dart         RenderFlex._computeSizes / performLayout
+//   packages/flutter/lib/src/rendering/paragraph.dart    RenderParagraph.performLayout
+//   packages/flutter/lib/src/rendering/object.dart       markNeedsLayout / relayout boundaries
+// and the counter geometry / semantics recorded by the pinned Flutter SDK in
+// reference/traces/fixtures/counter_tap_trace.json (viewport 800x600, dpr 1.0).
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+priv fn rect(l: f64, t: f64, r: f64, b: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(l, t, r, b)
+}
+
+priv fn near(a: f64, b: f64) -> bool {
+    pulse_foundation.near_equal(a, b, 1e-9)
+}
+
+priv fn near_rect(a: pulse_geometry.Rect, b: pulse_geometry.Rect) -> bool {
+    near(a.left, b.left) && near(a.top, b.top) && near(a.right, b.right) && near(a.bottom, b.bottom)
+}
+
+priv fn paragraph(text: str) -> RenderObjectKind {
+    RenderObjectKind.Paragraph { text: text.clone(), style: pulse_display_list.TextStyle.new(), text_align: pulse_display_list.TextAlign.Start, max_lines: .None }
+}
+
+priv fn sized_box(w: f64, h: f64) -> RenderObjectKind {
+    RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(w), .Some(h)) }
+}
+
+priv fn center() -> RenderObjectKind {
+    RenderObjectKind.PositionedBox { alignment: pulse_geometry.ALIGNMENT_CENTER, width_factor: .None, height_factor: .None }
+}
+
+priv fn view(w: f64, h: f64) -> RenderObjectKind {
+    RenderObjectKind.View { viewport_size: pulse_geometry.Size.new(w, h), device_pixel_ratio: 1.0 }
+}
+
+priv fn button_config(count: str) -> pulse_semantics.SemanticsConfiguration {
+    pulse_semantics.SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "Increment",
+        value: count.clone(),
+        flags: pulse_semantics.SemanticsFlags { is_button: true },
+    }
+}
+
+priv fn button_decoration() -> BoxDecoration {
+    BoxDecoration { color: .Some(pulse_display_list.COLOR_BLUE), border_color: .None, border_width: 0.0, border_radius: .Some(pulse_geometry.Radius.circular(4.0)) }
+}
+
+priv fn ids(xs: [pulse_foundation.NodeId]) -> Vec<pulse_foundation.NodeId> {
+    let out = Vec.new<pulse_foundation.NodeId>()
+    for x in xs {
+        out.push(x)
+    }
+    out
+}
+
+/// Node handles of the counter scene.
+priv struct Counter {
+    view: pulse_foundation.NodeId
+    outer_center: pulse_foundation.NodeId
+    column: pulse_foundation.NodeId
+    count_text: pulse_foundation.NodeId
+    semantics: pulse_foundation.NodeId
+    listener: pulse_foundation.NodeId
+    sized: pulse_foundation.NodeId
+    decorated: pulse_foundation.NodeId
+    inner_center: pulse_foundation.NodeId
+    label_text: pulse_foundation.NodeId
+    tap_target: pulse_foundation.NodeId
+}
+
+/// View -> Center -> Column(min) -> [Text("0"), Semantics(button) -> PointerListener ->
+/// SizedBox(120x48) -> DecoratedBox -> Center -> Text("Increment")]. Mirrors the
+/// CounterApp in reference/traces/flutter_counter_ref (plus a DecoratedBox).
+priv fn build_counter(mut o: PipelineOwner) -> Counter fails { pulse_foundation.FoundationError } {
+    let tap_target = pulse_foundation.NodeId.new(9001)
+    let v = o.create_node(view(800.0, 600.0))
+    let oc = o.create_node(center())
+    let col = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Vertical,
+        main_axis_size: MainAxisSize.Min,
+        main_axis_alignment: MainAxisAlignment.Start,
+        cross_axis_alignment: CrossAxisAlignment.Center,
+        children_flex: Vec.new<u64>(),
+    })
+    let count_text = o.create_node(paragraph("0"))
+    let sem = o.create_node(RenderObjectKind.SemanticsAnnotations { config: button_config("0") })
+    let listener = o.create_node(RenderObjectKind.PointerListener { behavior: HitTestBehavior.DeferToChild, tap_target_id: .Some(tap_target) })
+    let sized = o.create_node(sized_box(120.0, 48.0))
+    let deco = o.create_node(RenderObjectKind.DecoratedBox { decoration: button_decoration() })
+    let ic = o.create_node(center())
+    let label = o.create_node(paragraph("Increment"))
+    o.set_child(v, .Some(oc))?
+    o.set_child(oc, .Some(col))?
+    o.set_children(col, ids([count_text, sem]))?
+    o.set_child(sem, .Some(listener))?
+    o.set_child(listener, .Some(sized))?
+    o.set_child(sized, .Some(deco))?
+    o.set_child(deco, .Some(ic))?
+    o.set_child(ic, .Some(label))?
+    o.set_root(.Some(v))?
+    Counter {
+        view: v,
+        outer_center: oc,
+        column: col,
+        count_text,
+        semantics: sem,
+        listener,
+        sized,
+        decorated: deco,
+        inner_center: ic,
+        label_text: label,
+        tap_target,
+    }
+}
+
+priv fn measurer() -> pulse_display_list.FixedMetricTextMeasurer {
+    pulse_display_list.FixedMetricTextMeasurer.flutter_test()
+}
+
+priv fn targets(r: pulse_gestures.HitTestResult) -> Vec<pulse_foundation.NodeId> {
+    let out = Vec.new<pulse_foundation.NodeId>()
+    for e in r.path() {
+        out.push(e.target)
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Tree structure
+// ---------------------------------------------------------------------------
+
+test "tree: create/set_child/set_children link parents and children" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    assert o.root() == .Some(c.view)
+    assert o.parent(c.outer_center) == .Some(c.view)
+    assert o.parent(c.view) == .None
+    assert o.children(c.column) == ids([c.count_text, c.semantics])
+    assert o.parent(c.semantics) == .Some(c.column)
+    assert o.node_count() == 10
+    // Fresh nodes need layout, paint and semantics.
+    assert o.needs_layout(c.label_text)
+    assert o.needs_paint(c.label_text)
+    assert o.needs_semantics_update(c.label_text)
+}
+
+test "tree: structural errors (unknown ids, cycles, arity, double parent)" {
+    let o = PipelineOwner.new()
+    let a = o.create_node(center())
+    let b = o.create_node(center())
+    let p = o.create_node(paragraph("x"))
+    let missing = pulse_foundation.NodeId.new(777)
+    o.set_child(a, .Some(b))?
+
+    let e1 = try { o.set_child(missing, .Some(b))? ; false } catch { pulse_foundation.FoundationError.NotFound => true, _ => ? }
+    assert e1
+    let e2 = try { o.set_child(a, .Some(missing))? ; false } catch { pulse_foundation.FoundationError.NotFound => true, _ => ? }
+    assert e2
+    // b -> a would close a cycle.
+    let e3 = try { o.set_child(b, .Some(a))? ; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, _ => ? }
+    assert e3
+    // Self-parenting.
+    let e4 = try { o.set_child(b, .Some(b))? ; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, _ => ? }
+    assert e4
+    // Single-child render objects reject several children.
+    let e5 = try { o.set_children(b, ids([p, missing]))? ; false } catch { pulse_foundation.FoundationError.NotFound => true, _ => ? }
+    assert e5
+    let q = o.create_node(paragraph("y"))
+    let e6 = try { o.set_children(b, ids([p, q]))? ; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, _ => ? }
+    assert e6
+    // A child that already has another parent must be detached first (adoptChild asserts).
+    let z = o.create_node(center())
+    let e7 = try { o.set_child(z, .Some(b))? ; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, _ => ? }
+    assert e7
+    // A rejected call leaves the tree untouched.
+    assert o.children(a) == ids([b])
+    assert o.children(b).is_empty()
+}
+
+test "tree: remove_node disposes the subtree and detaches it from its parent" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    o.remove_node(c.semantics)?
+    assert o.children(c.column) == ids([c.count_text])
+    assert !o.contains(c.semantics)
+    assert !o.contains(c.label_text)
+    assert o.node_count() == 4
+    // Parent was marked for relayout.
+    assert o.needs_layout(c.column)
+    o.flush_layout(measurer())
+    // Column now only holds Text("0"): 14x14 centered in 800x600.
+    assert o.global_rect(c.column) == rect(393.0, 293.0, 407.0, 307.0)
+    let e = try { o.update_node(c.semantics, paragraph("z"))? ; false } catch { pulse_foundation.FoundationError.NotFound => true, _ => ? }
+    assert e
+}
+
+// ---------------------------------------------------------------------------
+// Layout: counter scene vs reference/traces/fixtures/counter_tap_trace.json
+// ---------------------------------------------------------------------------
+
+test "layout: counter rects match counter_tap_trace.json initial layout" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    // fixture initial.layout.countText.rect
+    assert o.global_rect(c.count_text) == rect(393.0, 269.0, 407.0, 283.0)
+    // fixture initial.layout.incrementButton.rect (the Semantics widget's box)
+    assert o.global_rect(c.semantics) == rect(340.0, 283.0, 460.0, 331.0)
+    assert o.global_rect(c.view) == rect(0.0, 0.0, 800.0, 600.0)
+    assert o.global_rect(c.outer_center) == rect(0.0, 0.0, 800.0, 600.0)
+    assert o.global_rect(c.column) == rect(340.0, 269.0, 460.0, 331.0)
+    assert o.global_rect(c.listener) == rect(340.0, 283.0, 460.0, 331.0)
+    assert o.global_rect(c.sized) == rect(340.0, 283.0, 460.0, 331.0)
+    assert o.global_rect(c.decorated) == rect(340.0, 283.0, 460.0, 331.0)
+    // "Increment" is 9 x 14px glyphs = 126 > 120, so it wraps to two lines (120x28).
+    assert o.size(c.label_text) == .Some(pulse_geometry.Size.new(120.0, 28.0))
+    assert o.global_rect(c.label_text) == rect(340.0, 293.0, 460.0, 321.0)
+    // Parent data offsets.
+    assert o.offset(c.column) == .Some(pulse_geometry.Offset.new(340.0, 269.0))
+    assert o.offset(c.count_text) == .Some(pulse_geometry.Offset.new(53.0, 0.0))
+    assert o.offset(c.semantics) == .Some(pulse_geometry.Offset.new(0.0, 14.0))
+    assert o.offset(c.label_text) == .Some(pulse_geometry.Offset.new(0.0, 10.0))
+    // Constraints handed down (RenderView passes tight viewport constraints; Center loosens).
+    assert o.constraints(c.outer_center) == .Some(pulse_geometry.BoxConstraints.tight(pulse_geometry.Size.new(800.0, 600.0)))
+    assert o.constraints(c.column) == .Some(pulse_geometry.BoxConstraints.new(0.0, 800.0, 0.0, 600.0))
+    assert o.constraints(c.count_text) == .Some(pulse_geometry.BoxConstraints.new(0.0, 800.0, 0.0, std.f64.INFINITY))
+    assert o.constraints(c.sized) == .Some(pulse_geometry.BoxConstraints.new(0.0, 800.0, 0.0, std.f64.INFINITY))
+    assert o.constraints(c.decorated) == .Some(pulse_geometry.BoxConstraints.tight(pulse_geometry.Size.new(120.0, 48.0)))
+    // Everything is clean afterwards.
+    assert !o.needs_layout(c.view) && !o.needs_layout(c.label_text)
+}
+
+test "layout: count text change re-centers within the column" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    o.update_node(c.count_text, paragraph("10"))?
+    assert o.needs_layout(c.count_text)
+    o.flush_layout(measurer())
+    // "10" is 28 wide; column stays 120 wide, so x = 340 + (120 - 28) / 2.
+    assert o.global_rect(c.count_text) == rect(386.0, 269.0, 414.0, 283.0)
+    assert o.global_rect(c.semantics) == rect(340.0, 283.0, 460.0, 331.0)
+}
+
+test "layout: relayout boundaries stop markNeedsLayout propagation" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    // The inner Center gets tight 120x48 constraints, so it is its own relayout boundary.
+    assert o.is_relayout_boundary(c.inner_center)
+    assert !o.is_relayout_boundary(c.label_text)
+    assert !o.is_relayout_boundary(c.column)
+    o.update_node(c.label_text, paragraph("Add"))?
+    assert o.needs_layout(c.label_text)
+    assert o.needs_layout(c.inner_center)
+    assert !o.needs_layout(c.decorated)
+    assert !o.needs_layout(c.column)
+    assert !o.needs_layout(c.view)
+    o.flush_layout(measurer())
+    assert !o.needs_layout(c.inner_center)
+    // "Add" = 42x14 centered in 120x48 at (340, 283).
+    assert o.global_rect(c.label_text) == rect(379.0, 300.0, 421.0, 314.0)
+    // Non-layout changes do not dirty layout.
+    o.update_node(c.decorated, RenderObjectKind.DecoratedBox { decoration: BoxDecoration { color: .Some(pulse_display_list.COLOR_RED), border_color: .None, border_width: 0.0, border_radius: .None } })?
+    assert !o.needs_layout(c.decorated)
+    assert o.needs_paint(c.decorated)
+}
+
+test "layout: identical update_node is a no-op" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let _dl = o.flush_paint()
+    o.update_node(c.count_text, paragraph("0"))?
+    assert !o.needs_layout(c.count_text)
+    assert !o.needs_paint(c.count_text)
+}
+
+test "layout: viewport change relayouts from the root" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    o.update_node(c.view, view(400.0, 300.0))?
+    o.flush_layout(measurer())
+    assert o.global_rect(c.semantics) == rect(140.0, 133.0, 260.0, 181.0)
+}
+
+test "layout: Padding deflates constraints and offsets its child" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(200.0, 100.0))
+    let pc = o.create_node(center())
+    let pad = o.create_node(RenderObjectKind.Padding { padding: pulse_geometry.EdgeInsets.from_ltrb(5.0, 10.0, 15.0, 20.0) })
+    let child = o.create_node(sized_box(30.0, 40.0))
+    let empty_pad = o.create_node(RenderObjectKind.Padding { padding: pulse_geometry.EdgeInsets.all(7.0) })
+    o.set_child(v, .Some(pc))?
+    o.set_child(pc, .Some(pad))?
+    o.set_child(pad, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    // Padding size = child (30x40) inflated by padding (20, 30) = 50x70, centered.
+    assert o.size(pad) == .Some(pulse_geometry.Size.new(50.0, 70.0))
+    assert o.global_rect(pad) == rect(75.0, 15.0, 125.0, 85.0)
+    assert o.global_rect(child) == rect(80.0, 25.0, 110.0, 65.0)
+    assert o.constraints(child) == .Some(pulse_geometry.BoxConstraints.new(0.0, 180.0, 0.0, 70.0))
+
+    // Childless padding: constraints.constrain(Size(horizontal, vertical)).
+    o.set_child(pc, .Some(empty_pad))?
+    o.remove_node(pad)?
+    o.flush_layout(measurer())
+    assert o.size(empty_pad) == .Some(pulse_geometry.Size.new(14.0, 14.0))
+}
+
+test "layout: Row spaceBetween + stretch inside Padding" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(200.0, 100.0))
+    let pad = o.create_node(RenderObjectKind.Padding { padding: pulse_geometry.EdgeInsets.all(10.0) })
+    let row = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Horizontal,
+        main_axis_size: MainAxisSize.Max,
+        main_axis_alignment: MainAxisAlignment.SpaceBetween,
+        cross_axis_alignment: CrossAxisAlignment.Stretch,
+        children_flex: Vec.new<u64>(),
+    })
+    let a = o.create_node(RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(30.0), .None) })
+    let b = o.create_node(RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(40.0), .None) })
+    let d = o.create_node(RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(20.0), .None) })
+    o.set_child(v, .Some(pad))?
+    o.set_child(pad, .Some(row))?
+    o.set_children(row, ids([a, b, d]))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    // Stretch: non-flex children get tightFor(height: maxHeight) = 80.
+    assert o.constraints(a) == .Some(pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, 80.0, 80.0))
+    assert o.size(row) == .Some(pulse_geometry.Size.new(180.0, 80.0))
+    // Free space 90 split into 2 gaps of 45.
+    assert o.global_rect(a) == rect(10.0, 10.0, 40.0, 90.0)
+    assert o.global_rect(b) == rect(85.0, 10.0, 125.0, 90.0)
+    assert o.global_rect(d) == rect(170.0, 10.0, 190.0, 90.0)
+}
+
+priv fn row_offsets(alignment: MainAxisAlignment, cross: CrossAxisAlignment) -> Vec<pulse_geometry.Offset> fails { pulse_foundation.FoundationError } {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 50.0))
+    let row = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Horizontal,
+        main_axis_size: MainAxisSize.Max,
+        main_axis_alignment: alignment,
+        cross_axis_alignment: cross,
+        children_flex: Vec.new<u64>(),
+    })
+    let a = o.create_node(sized_box(10.0, 10.0))
+    let b = o.create_node(sized_box(10.0, 20.0))
+    let d = o.create_node(sized_box(10.0, 30.0))
+    o.set_child(v, .Some(row))?
+    o.set_children(row, ids([a, b, d]))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    let out = Vec.new<pulse_geometry.Offset>()
+    out.push(o.offset(a) ?? pulse_geometry.OFFSET_INFINITE)
+    out.push(o.offset(b) ?? pulse_geometry.OFFSET_INFINITE)
+    out.push(o.offset(d) ?? pulse_geometry.OFFSET_INFINITE)
+    out
+}
+
+test "layout: MainAxisAlignment distributes free space like flex.dart _distributeSpace" {
+    // Row is tight 100x50; three 10-wide children leave 70 free.
+    let s = row_offsets(MainAxisAlignment.Start, CrossAxisAlignment.Start)?
+    assert s[0].dx == 0.0 && s[1].dx == 10.0 && s[2].dx == 20.0
+    let e = row_offsets(MainAxisAlignment.End, CrossAxisAlignment.Start)?
+    assert e[0].dx == 70.0 && e[1].dx == 80.0 && e[2].dx == 90.0
+    let c = row_offsets(MainAxisAlignment.Center, CrossAxisAlignment.Start)?
+    assert c[0].dx == 35.0 && c[1].dx == 45.0 && c[2].dx == 55.0
+    let sb = row_offsets(MainAxisAlignment.SpaceBetween, CrossAxisAlignment.Start)?
+    assert sb[0].dx == 0.0 && sb[1].dx == 45.0 && sb[2].dx == 90.0
+    let sa = row_offsets(MainAxisAlignment.SpaceAround, CrossAxisAlignment.Start)?
+    let lead = 70.0 / 3.0 / 2.0
+    let between = 70.0 / 3.0
+    assert near(sa[0].dx, lead) && near(sa[1].dx, lead + 10.0 + between) && near(sa[2].dx, lead + 20.0 + 2.0 * between)
+    let se = row_offsets(MainAxisAlignment.SpaceEvenly, CrossAxisAlignment.Start)?
+    assert se[0].dx == 17.5 && se[1].dx == 45.0 && se[2].dx == 72.5
+}
+
+test "layout: CrossAxisAlignment positions children on the cross axis" {
+    // Non-flex children get BoxConstraints(maxHeight: 50), so they keep heights 10 / 20 / 30
+    // and are positioned within the row's 50px cross extent; stretch forces them to 50.
+    let s = row_offsets(MainAxisAlignment.Start, CrossAxisAlignment.Start)?
+    assert s[0].dy == 0.0 && s[1].dy == 0.0 && s[2].dy == 0.0
+    let e = row_offsets(MainAxisAlignment.Start, CrossAxisAlignment.End)?
+    assert e[0].dy == 40.0 && e[1].dy == 30.0 && e[2].dy == 20.0
+    let c = row_offsets(MainAxisAlignment.Start, CrossAxisAlignment.Center)?
+    assert c[0].dy == 20.0 && c[1].dy == 15.0 && c[2].dy == 10.0
+    let st = row_offsets(MainAxisAlignment.Start, CrossAxisAlignment.Stretch)?
+    assert st[0].dy == 0.0 && st[1].dy == 0.0 && st[2].dy == 0.0
+}
+
+test "layout: Column flex children share remaining space (2-pass)" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 300.0))
+    let flex_factors = Vec.new<u64>()
+    flex_factors.push(0)
+    flex_factors.push(1)
+    flex_factors.push(2)
+    let col = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Vertical,
+        main_axis_size: MainAxisSize.Max,
+        main_axis_alignment: MainAxisAlignment.Start,
+        cross_axis_alignment: CrossAxisAlignment.Start,
+        children_flex: flex_factors,
+    })
+    let fixed = o.create_node(sized_box(20.0, 50.0))
+    let f1 = o.create_node(RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, 0.0, std.f64.INFINITY) })
+    let f2 = o.create_node(RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, 0.0, std.f64.INFINITY) })
+    o.set_child(v, .Some(col))?
+    o.set_children(col, ids([fixed, f1, f2]))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    let per_flex = 250.0 / 3.0
+    // Flex children get FlexFit.tight main-axis constraints (FlexParentData.fit defaults to tight).
+    assert o.constraints(f1) == .Some(pulse_geometry.BoxConstraints.new(0.0, 100.0, per_flex, per_flex))
+    assert o.size(fixed) == .Some(pulse_geometry.Size.new(20.0, 50.0))
+    assert o.size(f1) == .Some(pulse_geometry.Size.new(0.0, per_flex))
+    assert o.size(f2) == .Some(pulse_geometry.Size.new(0.0, per_flex * 2.0))
+    assert o.offset(f1) == .Some(pulse_geometry.Offset.new(0.0, 50.0))
+    assert o.offset(f2) == .Some(pulse_geometry.Offset.new(0.0, 50.0 + per_flex))
+    assert o.size(col) == .Some(pulse_geometry.Size.new(100.0, 300.0))
+}
+
+test "layout: flex factors are ignored under unbounded main-axis constraints" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 300.0))
+    let outer = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Vertical,
+        main_axis_size: MainAxisSize.Min,
+        main_axis_alignment: MainAxisAlignment.Start,
+        cross_axis_alignment: CrossAxisAlignment.Start,
+        children_flex: Vec.new<u64>(),
+    })
+    let factors = Vec.new<u64>()
+    factors.push(1)
+    let inner = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Vertical,
+        main_axis_size: MainAxisSize.Min,
+        main_axis_alignment: MainAxisAlignment.Start,
+        cross_axis_alignment: CrossAxisAlignment.Start,
+        children_flex: factors,
+    })
+    let leaf = o.create_node(sized_box(10.0, 25.0))
+    o.set_child(v, .Some(outer))?
+    o.set_children(outer, ids([inner]))?
+    o.set_children(inner, ids([leaf]))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    // Inner column sees maxHeight = infinity, so canFlex is false and the child is
+    // laid out as a non-flex child.
+    assert o.size(leaf) == .Some(pulse_geometry.Size.new(10.0, 25.0))
+    assert o.size(inner) == .Some(pulse_geometry.Size.new(10.0, 25.0))
+}
+
+test "layout: PositionedBox factors, alignment and unbounded shrink-wrap" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(300.0, 200.0))
+    let col = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Vertical,
+        main_axis_size: MainAxisSize.Min,
+        main_axis_alignment: MainAxisAlignment.Start,
+        cross_axis_alignment: CrossAxisAlignment.Start,
+        children_flex: Vec.new<u64>(),
+    })
+    // Under unbounded height the positioned box shrink-wraps vertically.
+    let pb = o.create_node(RenderObjectKind.PositionedBox { alignment: pulse_geometry.ALIGNMENT_BOTTOM_RIGHT, width_factor: .Some(2.0), height_factor: .None })
+    let leaf = o.create_node(sized_box(10.0, 20.0))
+    o.set_child(v, .Some(col))?
+    o.set_children(col, ids([pb]))?
+    o.set_child(pb, .Some(leaf))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    assert o.size(pb) == .Some(pulse_geometry.Size.new(20.0, 20.0))
+    assert o.offset(leaf) == .Some(pulse_geometry.Offset.new(10.0, 0.0))
+    // Childless: shrink-wrapped axes (width factor set, height unbounded) collapse to 0.
+    o.remove_node(leaf)?
+    o.flush_layout(measurer())
+    assert o.size(pb) == .Some(pulse_geometry.Size.new(0.0, 0.0))
+}
+
+test "layout: Paragraph wraps, max_lines truncates height, constraints clamp width" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 100.0))
+    let outer = o.create_node(center())
+    let sized = o.create_node(sized_box(60.0, 60.0))
+    let inner = o.create_node(center())
+    let p = o.create_node(RenderObjectKind.Paragraph { text: "aaaaaaaaaa", style: pulse_display_list.TextStyle.new().with_font_size(10.0), text_align: pulse_display_list.TextAlign.Start, max_lines: .None })
+    o.set_child(v, .Some(outer))?
+    o.set_child(outer, .Some(sized))?
+    o.set_child(sized, .Some(inner))?
+    o.set_child(inner, .Some(p))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    // 10 glyphs x 10px = 100 > 60: broken into lines of 6 and 4 glyphs; width is
+    // clamp(maxIntrinsicWidth 100, 0, 60) = 60.
+    assert o.size(p) == .Some(pulse_geometry.Size.new(60.0, 20.0))
+    assert o.offset(p) == .Some(pulse_geometry.Offset.new(0.0, 20.0))
+    o.update_node(p, RenderObjectKind.Paragraph { text: "aaaaaaaaaa", style: pulse_display_list.TextStyle.new().with_font_size(10.0), text_align: pulse_display_list.TextAlign.Start, max_lines: .Some(1) })?
+    assert o.needs_layout(p)
+    o.flush_layout(measurer())
+    assert o.size(p) == .Some(pulse_geometry.Size.new(60.0, 10.0))
+    // didExceedMaxLines => clipped paint.
+    let dl = o.flush_paint()
+    assert dl.ops.contains(pulse_display_list.DisplayOp.ClipRect { rect: rect(0.0, 0.0, 60.0, 10.0) })
+    // Empty text still has one line of height.
+    o.update_node(p, RenderObjectKind.Paragraph { text: "", style: pulse_display_list.TextStyle.new().with_font_size(10.0), text_align: pulse_display_list.TextAlign.Start, max_lines: .None })?
+    o.flush_layout(measurer())
+    assert o.size(p) == .Some(pulse_geometry.Size.new(0.0, 10.0))
+}
+
+// ---------------------------------------------------------------------------
+// Hit testing
+// ---------------------------------------------------------------------------
+
+test "hit_test: tap inside the button (fixture tap location) yields child-before-parent path" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    // counter_tap_trace.json taps[0].location
+    let r = o.hit_test(pulse_geometry.Offset.new(400.0, 307.0))
+    assert targets(r) == ids([c.label_text, c.inner_center, c.decorated, c.sized, c.tap_target, c.semantics, c.column, c.outer_center, c.view])
+    let path = r.path()
+    assert path[0].local_position == pulse_geometry.Offset.new(60.0, 14.0)
+    assert path[1].local_position == pulse_geometry.Offset.new(60.0, 24.0)
+    assert path[4].local_position == pulse_geometry.Offset.new(60.0, 24.0)
+    assert path[6].local_position == pulse_geometry.Offset.new(60.0, 38.0)
+    assert path[7].local_position == pulse_geometry.Offset.new(400.0, 307.0)
+    assert path[8].local_position == pulse_geometry.Offset.new(400.0, 307.0)
+    // The offset stack is balanced after the walk.
+    assert r.current_offset() == pulse_geometry.OFFSET_ZERO
+}
+
+test "hit_test: tap outside the button (adversarialTapOutside) only hits the view" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let r = o.hit_test(pulse_geometry.Offset.new(700.0, 550.0))
+    assert targets(r) == ids([c.view])
+    // Inside the column's box but between children: RenderFlex.hitTestSelf is false.
+    let r2 = o.hit_test(pulse_geometry.Offset.new(350.0, 275.0))
+    assert targets(r2) == ids([c.view])
+    // On the count text.
+    let r3 = o.hit_test(pulse_geometry.Offset.new(395.0, 275.0))
+    assert targets(r3) == ids([c.count_text, c.column, c.outer_center, c.view])
+    // Bottom/right edges are exclusive (Size.contains).
+    let r4 = o.hit_test(pulse_geometry.Offset.new(460.0, 300.0))
+    assert targets(r4) == ids([c.view])
+    // Left/top edges are inclusive: the left edge midpoint hits the button.
+    let r5 = o.hit_test(pulse_geometry.Offset.new(340.0, 307.0))
+    assert targets(r5).contains(c.tap_target)
+}
+
+test "hit_test: rounded DecoratedBox corners are not hit; button edge outside the text is" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    // (340.5, 283.5) is inside the 120x48 box but outside the 4px corner radius, and the
+    // label does not cover it (label starts at y = 293): no child hit, decoration misses.
+    let corner = o.hit_test(pulse_geometry.Offset.new(340.5, 283.5))
+    assert targets(corner) == ids([c.view])
+    // (345, 286) misses the label but is inside the rounded rect.
+    let edge = o.hit_test(pulse_geometry.Offset.new(345.0, 286.0))
+    assert targets(edge) == ids([c.decorated, c.sized, c.tap_target, c.semantics, c.column, c.outer_center, c.view])
+}
+
+priv fn behavior_scene(behavior: HitTestBehavior) -> (PipelineOwner, pulse_foundation.NodeId, pulse_foundation.NodeId, pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 100.0))
+    let c = o.create_node(center())
+    let l = o.create_node(RenderObjectKind.PointerListener { behavior, tap_target_id: .None })
+    let s = o.create_node(sized_box(40.0, 40.0))
+    o.set_child(v, .Some(c))?
+    o.set_child(c, .Some(l))?
+    o.set_child(l, .Some(s))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    (o, v, c, l)
+}
+
+test "hit_test: HitTestBehavior deferToChild / opaque / translucent" {
+    let p = pulse_geometry.Offset.new(50.0, 50.0)
+    let (o1, v1, _c1, _l1) = behavior_scene(HitTestBehavior.DeferToChild)?
+    assert targets(o1.hit_test(p)) == ids([v1])
+    let (o2, v2, c2, l2) = behavior_scene(HitTestBehavior.Opaque)?
+    assert targets(o2.hit_test(p)) == ids([l2, c2, v2])
+    // Translucent: the listener is added but reports no hit, so its parent is not added.
+    let (o3, v3, _c3, l3) = behavior_scene(HitTestBehavior.Translucent)?
+    assert targets(o3.hit_test(p)) == ids([l3, v3])
+    // Outside the listener box nothing but the view.
+    assert targets(o2.hit_test(pulse_geometry.Offset.new(5.0, 5.0))) == ids([v2])
+    // PointerListener without tap_target_id reports its own render id.
+    let path = o2.hit_test(p)
+    assert path.path()[0].local_position == pulse_geometry.Offset.new(20.0, 20.0)
+}
+
+test "hit_test: Row checks children last-to-first and stops at the first hit" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 20.0))
+    let row = o.create_node(RenderObjectKind.Flex {
+        direction: Axis.Horizontal,
+        main_axis_size: MainAxisSize.Max,
+        main_axis_alignment: MainAxisAlignment.Start,
+        cross_axis_alignment: CrossAxisAlignment.Start,
+        children_flex: Vec.new<u64>(),
+    })
+    let a = o.create_node(RenderObjectKind.PointerListener { behavior: HitTestBehavior.Opaque, tap_target_id: .None })
+    let b = o.create_node(RenderObjectKind.PointerListener { behavior: HitTestBehavior.Opaque, tap_target_id: .None })
+    let sa = o.create_node(sized_box(50.0, 20.0))
+    let sb = o.create_node(sized_box(50.0, 20.0))
+    o.set_child(v, .Some(row))?
+    o.set_children(row, ids([a, b]))?
+    o.set_child(a, .Some(sa))?
+    o.set_child(b, .Some(sb))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    let r = o.hit_test(pulse_geometry.Offset.new(75.0, 10.0))
+    assert targets(r) == ids([b, row, v])
+    assert r.path()[0].local_position == pulse_geometry.Offset.new(25.0, 10.0)
+    let r2 = o.hit_test(pulse_geometry.Offset.new(10.0, 10.0))
+    assert targets(r2) == ids([a, row, v])
+}
+
+test "hit_test: empty tree and tree without layout" {
+    let o = PipelineOwner.new()
+    assert o.hit_test(pulse_geometry.Offset.new(1.0, 1.0)).is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+// ---------------------------------------------------------------------------
+
+test "flush_paint: counter display list in pre-order with translates" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let dl = o.flush_paint()
+    let style = pulse_display_list.TextStyle.new()
+    let expected = Vec.new<pulse_display_list.DisplayOp>()
+    expected.push(pulse_display_list.DisplayOp.Save)
+    expected.push(pulse_display_list.DisplayOp.Translate { dx: 340.0, dy: 269.0 })
+    expected.push(pulse_display_list.DisplayOp.Save)
+    expected.push(pulse_display_list.DisplayOp.Translate { dx: 53.0, dy: 0.0 })
+    expected.push(pulse_display_list.DisplayOp.DrawText { text: "0", offset: pulse_geometry.OFFSET_ZERO, style })
+    expected.push(pulse_display_list.DisplayOp.Restore)
+    expected.push(pulse_display_list.DisplayOp.Save)
+    expected.push(pulse_display_list.DisplayOp.Translate { dx: 0.0, dy: 14.0 })
+    expected.push(pulse_display_list.DisplayOp.DrawRRect {
+        rrect: pulse_geometry.RRect.from_rect_and_radius(rect(0.0, 0.0, 120.0, 48.0), pulse_geometry.Radius.circular(4.0)),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_BLUE),
+    })
+    expected.push(pulse_display_list.DisplayOp.Save)
+    expected.push(pulse_display_list.DisplayOp.Translate { dx: 0.0, dy: 10.0 })
+    expected.push(pulse_display_list.DisplayOp.DrawText { text: "Increment", offset: pulse_geometry.OFFSET_ZERO, style })
+    expected.push(pulse_display_list.DisplayOp.Restore)
+    expected.push(pulse_display_list.DisplayOp.Restore)
+    expected.push(pulse_display_list.DisplayOp.Restore)
+    assert dl.ops == expected
+    assert dl.op_count() == 3
+    assert !o.needs_paint(c.view) && !o.needs_paint(c.label_text)
+}
+
+test "flush_paint: BoxDecoration border and rect background (box_decoration.dart)" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(100.0, 100.0))
+    let d = o.create_node(RenderObjectKind.DecoratedBox { decoration: BoxDecoration { color: .Some(pulse_display_list.COLOR_WHITE), border_color: .Some(pulse_display_list.COLOR_BLACK), border_width: 2.0, border_radius: .None } })
+    o.set_child(v, .Some(d))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    let dl = o.flush_paint()
+    let expected = Vec.new<pulse_display_list.DisplayOp>()
+    // Opaque solid border: background rect deflated by strokeInset / 2 = 1.
+    expected.push(pulse_display_list.DisplayOp.DrawRect { rect: rect(1.0, 1.0, 99.0, 99.0), paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_WHITE) })
+    // Uniform inside-aligned border: drawRect(rect.inflate(strokeOffset / 2)) = deflate(1).
+    expected.push(pulse_display_list.DisplayOp.DrawRect { rect: rect(1.0, 1.0, 99.0, 99.0), paint: pulse_display_list.Paint.stroke(pulse_display_list.COLOR_BLACK, 2.0) })
+    assert dl.ops == expected
+}
+
+test "flush_paint: overflowing paragraph is clipped to its size" {
+    let o = PipelineOwner.new()
+    // RenderView hands the paragraph tight 60x10 constraints; the text needs 60x20.
+    let v = o.create_node(view(60.0, 10.0))
+    let p = o.create_node(RenderObjectKind.Paragraph { text: "aaaaaaaaaa", style: pulse_display_list.TextStyle.new().with_font_size(10.0), text_align: pulse_display_list.TextAlign.Start, max_lines: .None })
+    o.set_child(v, .Some(p))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    let dl = o.flush_paint()
+    let expected = Vec.new<pulse_display_list.DisplayOp>()
+    expected.push(pulse_display_list.DisplayOp.Save)
+    expected.push(pulse_display_list.DisplayOp.ClipRect { rect: rect(0.0, 0.0, 60.0, 10.0) })
+    expected.push(pulse_display_list.DisplayOp.DrawText { text: "aaaaaaaaaa", offset: pulse_geometry.OFFSET_ZERO, style: pulse_display_list.TextStyle.new().with_font_size(10.0) })
+    expected.push(pulse_display_list.DisplayOp.Restore)
+    assert dl.ops == expected
+}
+
+test "flush_paint: text_align center offsets the line within the paragraph width" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(view(60.0, 20.0))
+    let p = o.create_node(RenderObjectKind.Paragraph { text: "ab", style: pulse_display_list.TextStyle.new().with_font_size(10.0), text_align: pulse_display_list.TextAlign.Center, max_lines: .None })
+    o.set_child(v, .Some(p))?
+    o.set_root(.Some(v))?
+    o.flush_layout(measurer())
+    // Tight 60 wide: contentWidth = clamp(20, 60, 60) = 60, line centered at (60 - 20) / 2.
+    assert o.size(p) == .Some(pulse_geometry.Size.new(60.0, 20.0))
+    let dl = o.flush_paint()
+    let expected = Vec.new<pulse_display_list.DisplayOp>()
+    expected.push(pulse_display_list.DisplayOp.DrawText { text: "ab", offset: pulse_geometry.Offset.new(20.0, 0.0), style: pulse_display_list.TextStyle.new().with_font_size(10.0) })
+    assert dl.ops == expected
+}
+
+test "flush_paint: count change repaints the new number" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let _first = o.flush_paint()
+    o.update_node(c.count_text, paragraph("1"))?
+    assert o.needs_paint(c.count_text)
+    o.flush_layout(measurer())
+    let dl = o.flush_paint()
+    assert dl.ops[4] == pulse_display_list.DisplayOp.DrawText { text: "1", offset: pulse_geometry.OFFSET_ZERO, style: pulse_display_list.TextStyle.new() }
+}
+
+// ---------------------------------------------------------------------------
+// Semantics
+// ---------------------------------------------------------------------------
+
+test "flush_semantics: initial counter tree matches counter_tap_trace.json" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let update = o.flush_semantics(mut sem)
+    assert update.nodes.len() == 3
+    let root = update.nodes[0].clone()
+    assert root.rect == rect(0.0, 0.0, 800.0, 600.0)
+    assert root.label == ""
+    let count = update.nodes[1].clone()
+    let button = update.nodes[2].clone()
+    // fixture initial.semantics[0]
+    assert count.label == "0" && count.value == "" && !count.flags.is_button
+    assert count.rect == rect(393.0, 269.0, 407.0, 283.0)
+    // fixture initial.semantics[1]
+    assert button.label == "Increment\nIncrement" && button.value == "0" && button.flags.is_button
+    assert button.rect == rect(340.0, 283.0, 460.0, 331.0)
+    assert root.children_ids == ids([count.id, button.id])
+    assert o.semantics_id(c.view) == .Some(root.id)
+    assert o.semantics_id(c.count_text) == .Some(count.id)
+    assert o.semantics_id(c.semantics) == .Some(button.id)
+    assert o.semantics_id(c.column) == .None
+    let expected = Vec.new<pulse_semantics.SemanticsNotification>()
+    expected.push(pulse_semantics.SemanticsNotification.NodeAdded { id: root.id })
+    expected.push(pulse_semantics.SemanticsNotification.NodeAdded { id: count.id })
+    expected.push(pulse_semantics.SemanticsNotification.NodeAdded { id: button.id })
+    assert update.notifications == expected
+    assert !o.needs_semantics_update(c.semantics)
+}
+
+test "flush_semantics: tap update changes text label and button value" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let _initial = o.flush_semantics(mut sem)
+    // Nothing changed: empty diff.
+    let idle = o.flush_semantics(mut sem)
+    assert idle.notifications.is_empty()
+
+    o.update_node(c.count_text, paragraph("1"))?
+    o.update_node(c.semantics, RenderObjectKind.SemanticsAnnotations { config: button_config("1") })?
+    assert o.needs_semantics_update(c.semantics)
+    o.flush_layout(measurer())
+    let update = o.flush_semantics(mut sem)
+    let count_id = o.semantics_id(c.count_text) ?? pulse_foundation.NODE_ID_NONE
+    let button_id = o.semantics_id(c.semantics) ?? pulse_foundation.NODE_ID_NONE
+    let expected = Vec.new<pulse_semantics.SemanticsNotification>()
+    expected.push(pulse_semantics.SemanticsNotification.LabelChanged { id: count_id, old_label: "0", new_label: "1" })
+    expected.push(pulse_semantics.SemanticsNotification.ValueChanged { id: button_id, old_value: "0", new_value: "1" })
+    assert update.notifications == expected
+    // fixture taps[0].semanticsValue
+    assert update.nodes[2].value == "1"
+    assert update.nodes[1].label == "1"
+}
+
+test "flush_semantics: geometry changes and removals are reported" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let _initial = o.flush_semantics(mut sem)
+    let count_id = o.semantics_id(c.count_text) ?? pulse_foundation.NODE_ID_NONE
+    let button_id = o.semantics_id(c.semantics) ?? pulse_foundation.NODE_ID_NONE
+
+    o.update_node(c.count_text, paragraph("10"))?
+    o.flush_layout(measurer())
+    let u1 = o.flush_semantics(mut sem)
+    let e1 = Vec.new<pulse_semantics.SemanticsNotification>()
+    e1.push(pulse_semantics.SemanticsNotification.LabelChanged { id: count_id, old_label: "0", new_label: "10" })
+    e1.push(pulse_semantics.SemanticsNotification.RectChanged { id: count_id, new_rect: rect(386.0, 269.0, 414.0, 283.0) })
+    assert u1.notifications == e1
+
+    o.remove_node(c.semantics)?
+    o.flush_layout(measurer())
+    let u2 = o.flush_semantics(mut sem)
+    // The column shrinks to the text (centered at y 293), and the button node disappears.
+    let e2 = Vec.new<pulse_semantics.SemanticsNotification>()
+    e2.push(pulse_semantics.SemanticsNotification.RectChanged { id: count_id, new_rect: rect(386.0, 293.0, 414.0, 307.0) })
+    e2.push(pulse_semantics.SemanticsNotification.NodeRemoved { id: button_id })
+    assert u2.notifications == e2
+    assert u2.nodes.len() == 2
+    assert o.semantics_id(c.semantics) == .None
+}
+
+test "flush_semantics: replacing the root rebuilds the semantics tree" {
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    o.flush_layout(measurer())
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let first = o.flush_semantics(mut sem)
+    let old_root = first.nodes[0].id
+    let v2 = o.create_node(view(100.0, 100.0))
+    let t = o.create_node(paragraph("hi"))
+    o.set_child(v2, .Some(t))?
+    o.set_root(.Some(v2))?
+    o.flush_layout(measurer())
+    let u = o.flush_semantics(mut sem)
+    assert u.nodes.len() == 2
+    assert u.nodes[1].label == "hi"
+    // Text fills the tight viewport.
+    assert u.nodes[1].rect == rect(0.0, 0.0, 100.0, 100.0)
+    assert u.notifications.contains(pulse_semantics.SemanticsNotification.NodeRemoved { id: old_root })
+    assert o.semantics_id(c.view) == .None
+    o.set_root(.None)?
+    let empty = o.flush_semantics(mut sem)
+    assert empty.nodes.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// End-to-end parity against reference/traces/fixtures/counter_tap_trace.json
+// ---------------------------------------------------------------------------
+
+test "parity: counter_tap_trace.json layout + semantics + tap path across two taps" {
+    // Values transcribed from reference/traces/fixtures/counter_tap_trace.json (generated by
+    // the pinned Flutter SDK; never regenerated from Pulse).
+    let o = PipelineOwner.new()
+    let c = build_counter(mut o)?
+    let sem = pulse_semantics.SemanticsOwner.new()
+    o.flush_layout(measurer())
+    let initial = o.flush_semantics(mut sem)
+    assert near_rect(o.global_rect(c.count_text), rect(393.0, 269.0, 407.0, 283.0))
+    assert near_rect(o.global_rect(c.semantics), rect(340.0, 283.0, 460.0, 331.0))
+    assert initial.nodes[1].label == "0"
+    assert initial.nodes[2].label == "Increment\nIncrement"
+    assert initial.nodes[2].value == "0"
+
+    let count: u64 = 0
+    for _tap in 0..2 {
+        // tester.getCenter(find.byKey(incrementButtonKey)) == (400, 307)
+        let b = o.global_rect(c.semantics)
+        let center_point = b.center()
+        assert center_point == pulse_geometry.Offset.new(400.0, 307.0)
+        let r = o.hit_test(center_point)
+        assert targets(r).contains(c.tap_target)
+        count = count + 1
+        o.update_node(c.count_text, paragraph("$count"))?
+        o.update_node(c.semantics, RenderObjectKind.SemanticsAnnotations { config: button_config("$count") })?
+        o.flush_layout(measurer())
+        let _dl = o.flush_paint()
+        let u = o.flush_semantics(mut sem)
+        assert u.nodes[2].value == "$count"
+        assert u.nodes[1].label == "$count"
+    }
+    // adversarialTapOutside: (700, 550) does not reach the tap target.
+    assert !targets(o.hit_test(pulse_geometry.Offset.new(700.0, 550.0))).contains(c.tap_target)
+}

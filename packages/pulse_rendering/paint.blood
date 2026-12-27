@@ -1,0 +1,129 @@
+namespace pulse_rendering
+
+// Painting: PipelineOwner.flushPaint into a pulse_display_list DisplayList.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/rendering/object.dart   PaintingContext.paintChild (pre-order,
+//       parent before children, children in list order)
+//   packages/flutter/lib/src/rendering/proxy_box.dart  RenderDecoratedBox.paint (background)
+//   packages/flutter/lib/src/painting/box_decoration.dart  _BoxDecorationPainter.paint,
+//       _paintBackgroundColor, _adjustedRectOnOutlinedBorder, _paintBox
+//   packages/flutter/lib/src/painting/box_border.dart  BoxBorder._paintUniformBorderWithRectangle
+//       / _paintUniformBorderWithRadius
+//   packages/flutter/lib/src/rendering/paragraph.dart  RenderParagraph.paint (clip when
+//       _needsClipping), text_painter.dart _computePaintOffsetFraction
+//
+// Deviations:
+//   * Flutter passes an accumulated `offset` to each paint method; Pulse records
+//     save / translate(child offset) / restore around each child, and paints every node at
+//     its local origin. Device-space geometry is identical; zero offsets record nothing
+//     (DisplayListBuilder drops identity translates and unneeded saves).
+//   * No layer tree / repaint boundaries yet: flush_paint repaints the attached tree into
+//     one DisplayList and clears every needs_paint flag. The View's device-pixel-ratio
+//     transform (RenderView's root TransformLayer) is not recorded: ops are in logical px.
+//   * Rounded borders: Flutter fills drawDRRect(outer, inner); Pulse strokes the border
+//     rrect deflated by width / 2 with strokeWidth = width (same coverage).
+//   * Paragraphs record one DrawText at the widest visible line's text-align offset
+//     (exact for single-line text; Pulse DrawText carries no per-line layout).
+//   * Text direction is LTR (TextAlign.start/justify -> left, end -> right).
+
+/// `TextPainter._computePaintOffsetFraction` for TextDirection.ltr.
+priv fn paint_offset_fraction(a: pulse_display_list.TextAlign) -> f64 {
+    match a {
+        .Left => 0.0,
+        .Right => 1.0,
+        .Center => 0.5,
+        .Justify => 0.0,
+        .Start => 0.0,
+        .End => 1.0,
+    }
+}
+
+priv fn usable_radius(r: Option<pulse_geometry.Radius>) -> Option<pulse_geometry.Radius> {
+    match r {
+        .Some(rad) => if rad != pulse_geometry.RADIUS_ZERO && pulse_geometry.radius_is_non_negative(rad) { .Some(rad) } else { .None },
+        .None => .None,
+    }
+}
+
+/// `_BoxDecorationPainter.paint` for the supported BoxDecoration subset.
+priv fn paint_decoration(mut canvas: pulse_display_list.Canvas, size: pulse_geometry.Size, d: BoxDecoration) {
+    let rect = pulse_geometry.OFFSET_ZERO.and_size(size)
+    let radius = usable_radius(d.border_radius)
+    if d.color is .Some(color) {
+        // _adjustedRectOnOutlinedBorder: an opaque solid border shrinks the background by
+        // strokeInset / 2 (strokeInset = width for BorderSide.strokeAlignInside).
+        let inset = match d.border_color {
+            .Some(bc) => if bc.alpha() == 255 { d.border_width / 2.0 } else { 0.0 },
+            .None => 0.0,
+        }
+        let adjusted = pulse_geometry.Rect.from_ltrb(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        let fill = pulse_display_list.Paint.fill(color)
+        match radius {
+            .Some(rad) => canvas.draw_rrect(pulse_geometry.RRect.from_rect_and_radius(adjusted, rad), fill),
+            .None => canvas.draw_rect(adjusted, fill),
+        }
+    }
+    if d.border_color is .Some(bc) {
+        let width = d.border_width
+        match radius {
+            .Some(rad) => {
+                let border_rrect = pulse_geometry.RRect.from_rect_and_radius(rect, rad)
+                if width == 0.0 {
+                    canvas.draw_rrect(border_rrect, pulse_display_list.Paint.stroke(bc, 0.0))
+                } else {
+                    canvas.draw_rrect(border_rrect.deflate(width / 2.0), pulse_display_list.Paint.stroke(bc, width))
+                }
+            },
+            // drawRect(rect.inflate(side.strokeOffset / 2)) with strokeOffset = -width.
+            .None => canvas.draw_rect(rect.inflate(-width / 2.0), pulse_display_list.Paint.stroke(bc, width)),
+        }
+    }
+}
+
+/// `RenderParagraph.paint` for one plain-text span.
+priv fn paint_paragraph(mut canvas: pulse_display_list.Canvas, size: pulse_geometry.Size, text: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign, pl: ParagraphLayout) {
+    let dx = paint_offset_fraction(text_align) * (pl.content_width - pl.longest_line)
+    let origin = pulse_geometry.Offset.new(dx, 0.0)
+    if pl.needs_clipping {
+        canvas.save()
+        canvas.clip_rect(pulse_geometry.OFFSET_ZERO.and_size(size))
+        canvas.draw_text(text, origin, style)
+        canvas.restore()
+    } else {
+        canvas.draw_text(text, origin, style)
+    }
+}
+
+priv fn paint_node(o: PipelineOwner, mut canvas: pulse_display_list.Canvas, id: pulse_foundation.NodeId) {
+    let n = o.tree.nodes[ix(id)]
+    match n.kind {
+        .DecoratedBox { decoration } => paint_decoration(mut canvas, n.size, decoration),
+        .Paragraph { text, style, text_align, .. } => {
+            if n.paragraph is .Some(pl) {
+                paint_paragraph(mut canvas, n.size, text, style, text_align, pl)
+            }
+        },
+        _ => {},
+    }
+    for child in n.children {
+        let off = o.tree.nodes[ix(child)].parent_data.offset
+        let _count = canvas.save()
+        canvas.translate(off.dx, off.dy)
+        paint_node(o, mut canvas, child)
+        canvas.restore()
+    }
+}
+
+/// `PipelineOwner.flushPaint`: paints the attached tree in pre-order and returns the
+/// recorded DisplayList (empty without a root).
+pub fn PipelineOwner.flush_paint(mut o: PipelineOwner) -> pulse_display_list.DisplayList {
+    let canvas = pulse_display_list.Canvas.new()
+    if o.tree.root is .Some(r) {
+        paint_node(o, mut canvas, r)
+    }
+    for n in mut o.tree.nodes {
+        n.needs_paint = false
+    }
+    canvas.build()
+}

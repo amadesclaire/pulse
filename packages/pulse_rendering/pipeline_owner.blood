@@ -1,0 +1,769 @@
+namespace pulse_rendering
+
+// PipelineOwner + slab render tree.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/rendering/object.dart
+//     PipelineOwner.flushLayout (dirty nodes sorted by depth, `_layoutWithoutResize`),
+//     RenderObject.markNeedsLayout / markParentNeedsLayout (`_isRelayoutBoundary`),
+//     RenderObject.layout (`_isRelayoutBoundary = !parentUsesSize || sizedByParent ||
+//     constraints.isTight || parent == null`; skip when clean and constraints equal),
+//     RenderObject.markNeedsPaint (propagates to the repaint boundary), adoptChild /
+//     dropChild (mark the parent for layout), scheduleInitialLayout.
+//   packages/flutter/lib/src/rendering/box.dart  RenderBox.size / BoxParentData.offset.
+//
+// Identity: render objects live in a slab (`Vec<RenderNode>`) owned by the PipelineOwner.
+// `NodeId.raw` is the slot index + 1; slots are never reused, so ids stay unique.
+// Removing a node disposes its whole subtree (Flutter would keep a detached subtree alive
+// until its RenderObjectElement unmounts; Pulse's widgets layer owns that decision).
+
+/// The slab-stored render tree.
+pub struct RenderTree {
+    priv nodes: Vec<RenderNode> = Vec.new<RenderNode>()
+    priv root: Option<pulse_foundation.NodeId> = .None
+}
+
+/// Owns the render tree and runs the layout / paint / semantics / hit-test pipeline.
+pub struct PipelineOwner {
+    priv tree: RenderTree = RenderTree {}
+    /// `PipelineOwner._nodesNeedingLayout` (relayout boundaries).
+    priv nodes_needing_layout: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+    /// Render id -> semantics node id for render objects that contribute semantics.
+    priv semantics_ids: Map<pulse_foundation.NodeId, pulse_foundation.NodeId> = Map.new<pulse_foundation.NodeId, pulse_foundation.NodeId>()
+    /// Render id whose semantics node is the current semantics root.
+    priv semantics_root_render: Option<pulse_foundation.NodeId> = .None
+}
+
+pub fn PipelineOwner.new() -> PipelineOwner {
+    PipelineOwner {}
+}
+
+// ---------------------------------------------------------------------------
+// Slab access
+// ---------------------------------------------------------------------------
+
+/// Slot index of a live node.
+priv fn slot(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<u64> {
+    if id.raw == 0 || id.raw > o.tree.nodes.len() {
+        return .None
+    }
+    let i = id.raw - 1
+    if o.tree.nodes[i].alive { .Some(i) } else { .None }
+}
+
+priv fn slot_or_fail(o: PipelineOwner, id: pulse_foundation.NodeId) -> u64 fails { pulse_foundation.FoundationError } {
+    let .Some(i) = slot(o, id) else {
+        fail pulse_foundation.FoundationError.NotFound
+    }
+    i
+}
+
+/// Raw slot index of an id known to be live (internal traversals only).
+priv fn ix(id: pulse_foundation.NodeId) -> u64 {
+    id.raw - 1
+}
+
+pub fn PipelineOwner.contains(o: PipelineOwner, id: pulse_foundation.NodeId) -> bool {
+    slot(o, id).is_some()
+}
+
+/// Number of live render objects.
+pub fn PipelineOwner.node_count(o: PipelineOwner) -> u64 {
+    let n: u64 = 0
+    for node in o.tree.nodes {
+        if node.alive {
+            n = n + 1
+        }
+    }
+    n
+}
+
+pub fn PipelineOwner.root(o: PipelineOwner) -> Option<pulse_foundation.NodeId> {
+    o.tree.root
+}
+
+/// A copy of the node's slot, if live.
+pub fn PipelineOwner.node(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<RenderNode> {
+    match slot(o, id) {
+        .Some(i) => .Some(o.tree.nodes[i].clone()),
+        .None => .None,
+    }
+}
+
+pub fn PipelineOwner.kind(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<RenderObjectKind> {
+    match slot(o, id) {
+        .Some(i) => .Some(o.tree.nodes[i].kind.clone()),
+        .None => .None,
+    }
+}
+
+pub fn PipelineOwner.parent(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].parent,
+        .None => .None,
+    }
+}
+
+pub fn PipelineOwner.children(o: PipelineOwner, id: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].children.clone(),
+        .None => Vec.new<pulse_foundation.NodeId>(),
+    }
+}
+
+/// `RenderBox.size` after the node has been laid out at least once.
+pub fn PipelineOwner.size(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<pulse_geometry.Size> {
+    match slot(o, id) {
+        .Some(i) => if o.tree.nodes[i].constraints.is_some() { .Some(o.tree.nodes[i].size) } else { .None },
+        .None => .None,
+    }
+}
+
+/// `BoxParentData.offset` (relative to the parent).
+pub fn PipelineOwner.offset(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<pulse_geometry.Offset> {
+    match slot(o, id) {
+        .Some(i) => .Some(o.tree.nodes[i].parent_data.offset),
+        .None => .None,
+    }
+}
+
+/// Constraints from the node's last layout.
+pub fn PipelineOwner.constraints(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<pulse_geometry.BoxConstraints> {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].constraints,
+        .None => .None,
+    }
+}
+
+pub fn PipelineOwner.needs_layout(o: PipelineOwner, id: pulse_foundation.NodeId) -> bool {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].needs_layout,
+        .None => false,
+    }
+}
+
+pub fn PipelineOwner.needs_paint(o: PipelineOwner, id: pulse_foundation.NodeId) -> bool {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].needs_paint,
+        .None => false,
+    }
+}
+
+pub fn PipelineOwner.needs_semantics_update(o: PipelineOwner, id: pulse_foundation.NodeId) -> bool {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].needs_semantics_update,
+        .None => false,
+    }
+}
+
+/// `RenderObject._isRelayoutBoundary` from the last layout (false before any layout).
+pub fn PipelineOwner.is_relayout_boundary(o: PipelineOwner, id: pulse_foundation.NodeId) -> bool {
+    match slot(o, id) {
+        .Some(i) => o.tree.nodes[i].is_relayout_boundary ?? false,
+        .None => false,
+    }
+}
+
+/// True when any relayout boundary is queued for `flush_layout`.
+pub fn PipelineOwner.has_pending_layout(o: PipelineOwner) -> bool {
+    !o.nodes_needing_layout.is_empty()
+}
+
+/// Offset of `id`'s origin in root (global, logical-pixel) coordinates.
+priv fn global_origin(o: PipelineOwner, id: pulse_foundation.NodeId) -> pulse_geometry.Offset {
+    loop (cur: pulse_foundation.NodeId = id, acc: pulse_geometry.Offset = pulse_geometry.OFFSET_ZERO) {
+        let n = o.tree.nodes[ix(cur)]
+        let next = acc.add(n.parent_data.offset)
+        match n.parent {
+            .Some(p) => continue(p, next),
+            .None => break next,
+        }
+    }
+}
+
+/// The node's paint bounds in global coordinates (`localToGlobal(Offset.zero) & size`).
+/// Unknown ids yield `RECT_ZERO`.
+pub fn PipelineOwner.global_rect(o: PipelineOwner, id: pulse_foundation.NodeId) -> pulse_geometry.Rect {
+    let .Some(i) = slot(o, id) else {
+        return pulse_geometry.RECT_ZERO
+    }
+    let origin = global_origin(o, id)
+    origin.and_size(o.tree.nodes[i].size)
+}
+
+/// Depth below the topmost ancestor (`RenderObject.depth`).
+priv fn depth_of(o: PipelineOwner, id: pulse_foundation.NodeId) -> u64 {
+    loop (cur: pulse_foundation.NodeId = id, d: u64 = 0) {
+        match o.tree.nodes[ix(cur)].parent {
+            .Some(p) => continue(p, d + 1),
+            .None => break d,
+        }
+    }
+}
+
+/// True when `id` is reachable from the root (Flutter: `owner != null`).
+priv fn is_attached(o: PipelineOwner, id: pulse_foundation.NodeId) -> bool {
+    let .Some(root) = o.tree.root else {
+        return false
+    }
+    loop (cur: pulse_foundation.NodeId = id) {
+        if cur == root {
+            break true
+        }
+        match o.tree.nodes[ix(cur)].parent {
+            .Some(p) => continue(p),
+            .None => break false,
+        }
+    }
+}
+
+/// True when `candidate` is `id` or one of its ancestors.
+priv fn is_ancestor_or_self(o: PipelineOwner, candidate: pulse_foundation.NodeId, id: pulse_foundation.NodeId) -> bool {
+    loop (cur: pulse_foundation.NodeId = id) {
+        if cur == candidate {
+            break true
+        }
+        match o.tree.nodes[ix(cur)].parent {
+            .Some(p) => continue(p),
+            .None => break false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dirty marking
+// ---------------------------------------------------------------------------
+
+/// `RenderObject.markNeedsLayout`.
+priv fn mark_layout(mut o: PipelineOwner, id: pulse_foundation.NodeId) {
+    let i = ix(id)
+    if o.tree.nodes[i].needs_layout {
+        return
+    }
+    o.tree.nodes[i].needs_layout = true
+    let boundary = o.tree.nodes[i].is_relayout_boundary ?? false
+    if boundary && is_attached(o, id) {
+        o.nodes_needing_layout.push(id)
+    } else if o.tree.nodes[i].parent is .Some(p) {
+        // markParentNeedsLayout
+        mark_layout(mut o, p)
+    }
+}
+
+/// `RenderObject.markNeedsPaint`: every ancestor up to the root (the only repaint
+/// boundary in Pulse, like RenderView) is marked as well.
+priv fn mark_paint(mut o: PipelineOwner, id: pulse_foundation.NodeId) {
+    loop (cur: pulse_foundation.NodeId = id) {
+        let i = ix(cur)
+        if o.tree.nodes[i].needs_paint && cur != id {
+            break
+        }
+        o.tree.nodes[i].needs_paint = true
+        match o.tree.nodes[i].parent {
+            .Some(p) => continue(p),
+            .None => break,
+        }
+    }
+}
+
+priv fn mark_semantics(mut o: PipelineOwner, id: pulse_foundation.NodeId) {
+    o.tree.nodes[ix(id)].needs_semantics_update = true
+}
+
+pub fn PipelineOwner.mark_needs_layout(mut o: PipelineOwner, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let _i = slot_or_fail(o, id)?
+    mark_layout(mut o, id)
+}
+
+pub fn PipelineOwner.mark_needs_paint(mut o: PipelineOwner, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let _i = slot_or_fail(o, id)?
+    mark_paint(mut o, id)
+}
+
+pub fn PipelineOwner.mark_needs_semantics_update(mut o: PipelineOwner, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let _i = slot_or_fail(o, id)?
+    mark_semantics(mut o, id)
+}
+
+// ---------------------------------------------------------------------------
+// Tree mutation
+// ---------------------------------------------------------------------------
+
+/// Creates a detached render object (needs layout, paint and semantics).
+pub fn PipelineOwner.create_node(mut o: PipelineOwner, move kind: RenderObjectKind) -> pulse_foundation.NodeId {
+    let id = pulse_foundation.NodeId.new(o.tree.nodes.len() + 1)
+    o.tree.nodes.push(RenderNode { id, kind })
+    id
+}
+
+/// What a property change invalidates, following each render object's setters.
+@derive(Copy, Eq, Show)
+priv struct Invalidation {
+    layout: bool = false
+    paint: bool = false
+    semantics: bool = false
+}
+
+priv fn style_changes_layout(a: pulse_display_list.TextStyle, b: pulse_display_list.TextStyle) -> bool {
+    a.font_size != b.font_size || a.font_weight != b.font_weight || a.height != b.height || a.letter_spacing != b.letter_spacing
+}
+
+/// RenderComparison per setter: layout properties call markNeedsLayout, decoration calls
+/// markNeedsPaint, semantics properties call markNeedsSemanticsUpdate, and
+/// RenderPointerListener.behavior is a plain field (no invalidation).
+priv fn invalidation_for(old: RenderObjectKind, new: RenderObjectKind) -> Invalidation {
+    if old.tag() != new.tag() {
+        return Invalidation { layout: true, paint: true, semantics: true }
+    }
+    match old {
+        .Paragraph { text: old_text, style: old_style, text_align: old_align, max_lines: old_max } => {
+            match new {
+                .Paragraph { text, style, text_align, max_lines } => {
+                    let text_changed = old_text != text
+                    let layout = text_changed || old_align != text_align || old_max != max_lines || style_changes_layout(old_style, style)
+                    Invalidation { layout, paint: layout || old_style.color != style.color, semantics: text_changed }
+                },
+                _ => Invalidation { layout: true, paint: true, semantics: true },
+            }
+        },
+        .DecoratedBox { .. } => Invalidation { paint: true },
+        .PointerListener { .. } => Invalidation {},
+        .SemanticsAnnotations { .. } => Invalidation { semantics: true },
+        _ => Invalidation { layout: true },
+    }
+}
+
+/// Replaces a node's properties and invalidates what the change affects. A no-op when
+/// nothing changed. Fails with `InvalidArgument` if the new kind cannot hold the node's
+/// current children.
+pub fn PipelineOwner.update_node(mut o: PipelineOwner, id: pulse_foundation.NodeId, move kind: RenderObjectKind) fails { pulse_foundation.FoundationError } {
+    let i = slot_or_fail(o, id)?
+    if o.tree.nodes[i].kind == kind {
+        return
+    }
+    if o.tree.nodes[i].children.len() > kind.max_children() {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    let inv = invalidation_for(o.tree.nodes[i].kind, kind)
+    o.tree.nodes[i].kind = kind
+    if inv.layout {
+        mark_layout(mut o, id)
+    }
+    if inv.paint || inv.layout {
+        mark_paint(mut o, id)
+    }
+    if inv.semantics {
+        mark_semantics(mut o, id)
+    }
+}
+
+/// Validates a prospective child list for `parent` without mutating anything.
+priv fn validate_children(o: PipelineOwner, parent: pulse_foundation.NodeId, children: Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let pi = slot_or_fail(o, parent)?
+    for c in children {
+        let _ci = slot_or_fail(o, c)?
+    }
+    if children.len() > o.tree.nodes[pi].kind.max_children() {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    let seen = Vec.new<pulse_foundation.NodeId>()
+    for c in children {
+        if seen.contains(c) {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+        seen.push(c)
+        // A node cannot become its own descendant.
+        if is_ancestor_or_self(o, c, parent) {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+        // adoptChild asserts `child.parent == null`; the root has no parent slot either.
+        if o.tree.nodes[ix(c)].parent is .Some(p) && p != parent {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+        if o.tree.root is .Some(r) && r == c {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+    }
+}
+
+/// dropChild / adoptChild for a validated list.
+priv fn replace_children(mut o: PipelineOwner, parent: pulse_foundation.NodeId, move children: Vec<pulse_foundation.NodeId>) {
+    let pi = ix(parent)
+    if o.tree.nodes[pi].children == children {
+        return
+    }
+    let old = o.tree.nodes[pi].children.clone()
+    for c in old {
+        if !children.contains(c) {
+            let ci = ix(c)
+            o.tree.nodes[ci].parent = .None
+            o.tree.nodes[ci].parent_data = BoxParentData {}
+        }
+    }
+    for c in children {
+        o.tree.nodes[ix(c)].parent = .Some(parent)
+    }
+    o.tree.nodes[pi].children = children
+    mark_layout(mut o, parent)
+    mark_paint(mut o, parent)
+    mark_semantics(mut o, parent)
+}
+
+/// `RenderObjectWithChildMixin.child = child` (`.None` drops the current child).
+pub fn PipelineOwner.set_child(mut o: PipelineOwner, parent: pulse_foundation.NodeId, child: Option<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let list = Vec.new<pulse_foundation.NodeId>()
+    if child is .Some(c) {
+        list.push(c)
+    }
+    validate_children(o, parent, list)?
+    replace_children(mut o, parent, move list)
+}
+
+/// Replaces the ordered child list (ContainerRenderObjectMixin insert/remove/move).
+pub fn PipelineOwner.set_children(mut o: PipelineOwner, parent: pulse_foundation.NodeId, move children: Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    validate_children(o, parent, children)?
+    replace_children(mut o, parent, move children)
+}
+
+/// Detaches `id` from its parent (or the root slot) and disposes its subtree.
+pub fn PipelineOwner.remove_node(mut o: PipelineOwner, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let i = slot_or_fail(o, id)?
+    if o.tree.nodes[i].parent is .Some(p) {
+        let kept = Vec.new<pulse_foundation.NodeId>()
+        for c in o.tree.nodes[ix(p)].children {
+            if c != id {
+                kept.push(c)
+            }
+        }
+        o.tree.nodes[ix(p)].children = kept
+        mark_layout(mut o, p)
+        mark_paint(mut o, p)
+        mark_semantics(mut o, p)
+    }
+    if o.tree.root is .Some(r) && r == id {
+        o.tree.root = .None
+    }
+    let stack = Vec.new<pulse_foundation.NodeId>()
+    stack.push(id)
+    while !stack.is_empty() {
+        let cur = stack.pop() ?? id
+        let ci = ix(cur)
+        for c in o.tree.nodes[ci].children {
+            stack.push(c)
+        }
+        o.tree.nodes[ci].alive = false
+        o.tree.nodes[ci].parent = .None
+        o.tree.nodes[ci].children = Vec.new<pulse_foundation.NodeId>()
+    }
+}
+
+/// Attaches `root` as the pipeline's root (`PipelineOwner.rootNode` +
+/// `scheduleInitialLayout`). The root must not have a parent.
+pub fn PipelineOwner.set_root(mut o: PipelineOwner, root: Option<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    if root is .Some(r) {
+        let i = slot_or_fail(o, r)?
+        if o.tree.nodes[i].parent.is_some() {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+    }
+    if o.tree.root == root {
+        return
+    }
+    o.tree.root = root
+    if root is .Some(r) {
+        let i = ix(r)
+        o.tree.nodes[i].is_relayout_boundary = .Some(true)
+        o.tree.nodes[i].needs_layout = true
+        o.nodes_needing_layout.push(r)
+        mark_paint(mut o, r)
+        mark_semantics(mut o, r)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+// ---------------------------------------------------------------------------
+
+/// `PipelineOwner.flushLayout`: relayouts every dirty relayout boundary, shallowest
+/// first, with its previous constraints.
+pub fn PipelineOwner.flush_layout(mut o: PipelineOwner, measurer: pulse_display_list.FixedMetricTextMeasurer) {
+    while !o.nodes_needing_layout.is_empty() {
+        let dirty = std.mem.take(mut o.nodes_needing_layout)
+        let keyed = Vec.new<(u64, pulse_foundation.NodeId)>()
+        for id in dirty {
+            if slot(o, id).is_some() {
+                keyed.push((depth_of(o, id), id))
+            }
+        }
+        keyed.sort_by { (a: (u64, pulse_foundation.NodeId), b: (u64, pulse_foundation.NodeId)) -> Ordering => a.0.cmp(b.0) }
+        for entry in keyed {
+            let id = entry.1
+            let i = ix(id)
+            if o.tree.nodes[i].alive && o.tree.nodes[i].needs_layout && is_attached(o, id) {
+                layout_without_resize(mut o, id, measurer)
+            }
+        }
+    }
+}
+
+/// `RenderObject._layoutWithoutResize`.
+priv fn layout_without_resize(mut o: PipelineOwner, id: pulse_foundation.NodeId, m: pulse_display_list.FixedMetricTextMeasurer) {
+    let i = ix(id)
+    let constraints = match o.tree.nodes[i].kind {
+        .View { viewport_size, .. } => pulse_geometry.BoxConstraints.tight(viewport_size),
+        _ => o.tree.nodes[i].constraints ?? pulse_geometry.BoxConstraints {},
+    }
+    o.tree.nodes[i].constraints = .Some(constraints)
+    perform_layout(mut o, id, constraints, m)
+}
+
+/// `RenderObject.layout(constraints, parentUsesSize:)`; returns the child's size.
+priv fn layout_child(mut o: PipelineOwner, id: pulse_foundation.NodeId, constraints: pulse_geometry.BoxConstraints, parent_uses_size: bool, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let i = ix(id)
+    let boundary = !parent_uses_size || constraints.is_tight() || o.tree.nodes[i].parent.is_none()
+    o.tree.nodes[i].is_relayout_boundary = .Some(boundary)
+    if !o.tree.nodes[i].needs_layout && o.tree.nodes[i].constraints == .Some(constraints) {
+        return o.tree.nodes[i].size
+    }
+    o.tree.nodes[i].constraints = .Some(constraints)
+    perform_layout(mut o, id, constraints, m)
+    o.tree.nodes[i].size
+}
+
+priv fn set_child_offset(mut o: PipelineOwner, child: pulse_foundation.NodeId, offset: pulse_geometry.Offset) {
+    o.tree.nodes[ix(child)].parent_data.offset = offset
+}
+
+priv fn first_child(o: PipelineOwner, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let n = o.tree.nodes[ix(id)]
+    if n.children.is_empty() { .None } else { .Some(n.children[0]) }
+}
+
+/// Dispatches `performLayout` and finishes like `RenderObject.layout`
+/// (`_needsLayout = false; markNeedsPaint()`).
+priv fn perform_layout(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_geometry.BoxConstraints, m: pulse_display_list.FixedMetricTextMeasurer) {
+    let i = ix(id)
+    let kind = o.tree.nodes[i].kind.clone()
+    let child = first_child(o, id)
+    let size = match kind {
+        .View { viewport_size, .. } => {
+            // RenderView.performLayout: child.layout(BoxConstraints.tight(size)) without
+            // parentUsesSize.
+            if child is .Some(ch) {
+                let _s = layout_child(mut o, ch, pulse_geometry.BoxConstraints.tight(viewport_size), false, m)
+                set_child_offset(mut o, ch, pulse_geometry.OFFSET_ZERO)
+            }
+            viewport_size
+        },
+        .PositionedBox { alignment, width_factor, height_factor } => layout_positioned_box(mut o, child, c, alignment, width_factor, height_factor, m),
+        .ConstrainedBox { additional_constraints } => {
+            // RenderConstrainedBox.performLayout
+            let enforced = additional_constraints.enforce(c)
+            match child {
+                .Some(ch) => layout_child(mut o, ch, enforced, true, m),
+                .None => enforced.constrain(pulse_geometry.SIZE_ZERO),
+            }
+        },
+        .Padding { padding } => {
+            // RenderPadding.performLayout
+            match child {
+                .None => c.constrain(pulse_geometry.Size.new(padding.horizontal(), padding.vertical())),
+                .Some(ch) => {
+                    let cs = layout_child(mut o, ch, c.deflate(padding), true, m)
+                    set_child_offset(mut o, ch, pulse_geometry.Offset.new(padding.left, padding.top))
+                    c.constrain(pulse_geometry.Size.new(padding.horizontal() + cs.width, padding.vertical() + cs.height))
+                },
+            }
+        },
+        .Flex { direction, main_axis_size, main_axis_alignment, cross_axis_alignment, children_flex } => {
+            layout_flex(mut o, id, c, direction, main_axis_size, main_axis_alignment, cross_axis_alignment, children_flex, m)
+        },
+        .Paragraph { text, style, text_align: _, max_lines } => {
+            let (size, pl) = layout_paragraph(text, style, max_lines, c, m)
+            o.tree.nodes[i].paragraph = .Some(pl)
+            size
+        },
+        .DecoratedBox { .. } | .PointerListener { .. } | .SemanticsAnnotations { .. } => {
+            // RenderProxyBox.performLayout
+            match child {
+                .Some(ch) => {
+                    let cs = layout_child(mut o, ch, c, true, m)
+                    set_child_offset(mut o, ch, pulse_geometry.OFFSET_ZERO)
+                    cs
+                },
+                .None => c.smallest(),
+            }
+        },
+    }
+    o.tree.nodes[i].size = size
+    o.tree.nodes[i].needs_layout = false
+    mark_paint(mut o, id)
+}
+
+/// RenderPositionedBox.performLayout + RenderAligningShiftedBox.alignChild.
+priv fn layout_positioned_box(mut o: PipelineOwner, child: Option<pulse_foundation.NodeId>, c: pulse_geometry.BoxConstraints, alignment: pulse_geometry.Alignment, width_factor: Option<f64>, height_factor: Option<f64>, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let shrink_wrap_width = width_factor.is_some() || c.max_width == std.f64.INFINITY
+    let shrink_wrap_height = height_factor.is_some() || c.max_height == std.f64.INFINITY
+    match child {
+        .Some(ch) => {
+            let cs = layout_child(mut o, ch, c.loosen(), true, m)
+            let size = c.constrain(pulse_geometry.Size.new(
+                if shrink_wrap_width { cs.width * (width_factor ?? 1.0) } else { std.f64.INFINITY },
+                if shrink_wrap_height { cs.height * (height_factor ?? 1.0) } else { std.f64.INFINITY },
+            ))
+            let free = pulse_geometry.Offset.new(size.width - cs.width, size.height - cs.height)
+            set_child_offset(mut o, ch, alignment.along_offset(free))
+            size
+        },
+        .None => c.constrain(pulse_geometry.Size.new(
+            if shrink_wrap_width { 0.0 } else { std.f64.INFINITY },
+            if shrink_wrap_height { 0.0 } else { std.f64.INFINITY },
+        )),
+    }
+}
+
+/// RenderParagraph.performLayout for one plain-text span (TextPainter.layout with
+/// minWidth / maxWidth from the constraints, TextWidthBasis.parent, TextOverflow.clip).
+priv fn layout_paragraph(text: str, style: pulse_display_list.TextStyle, max_lines: Option<u64>, c: pulse_geometry.BoxConstraints, m: pulse_display_list.FixedMetricTextMeasurer) -> (pulse_geometry.Size, ParagraphLayout) {
+    let layout = m.layout_text(text, style, c.max_width)
+    let line_count: u64 = if layout.lines.is_empty() { 1 } else { layout.lines.len() }
+    let visible = match max_lines {
+        .Some(n) => if n < line_count { if n == 0 { 1u64 } else { n } } else { line_count },
+        .None => line_count,
+    }
+    let did_exceed_max_lines = visible < line_count
+    let line_height = style.font_size * style.height
+    let text_height = visible.to_f64() * line_height
+    let longest: f64 = 0.0
+    let k: u64 = 0
+    for line in layout.lines {
+        if k < visible && line.width > longest {
+            longest = line.width
+        }
+        k = k + 1
+    }
+    // _TextLayout._contentWidthFor(TextWidthBasis.parent)
+    let content_width = pulse_geometry.clamp_double(layout.max_intrinsic_width, c.min_width, c.max_width)
+    let size = c.constrain(pulse_geometry.Size.new(content_width, text_height))
+    let needs_clipping = size.height < text_height || did_exceed_max_lines || size.width < content_width
+    (size, ParagraphLayout { content_width, text_height, longest_line: longest, needs_clipping })
+}
+
+priv fn main_extent(s: pulse_geometry.Size, d: Axis) -> f64 {
+    match d {
+        .Horizontal => s.width,
+        .Vertical => s.height,
+    }
+}
+
+priv fn cross_extent(s: pulse_geometry.Size, d: Axis) -> f64 {
+    match d {
+        .Horizontal => s.height,
+        .Vertical => s.width,
+    }
+}
+
+/// `MainAxisAlignment._distributeSpace` (spacing 0, unflipped main axis).
+priv fn distribute_space(a: MainAxisAlignment, free_space: f64, item_count: u64) -> (f64, f64) {
+    let n = item_count.to_f64()
+    match a {
+        .Start => (0.0, 0.0),
+        .End => (free_space, 0.0),
+        .SpaceBetween => if item_count < 2 { (0.0, 0.0) } else { (0.0, free_space / (n - 1.0)) },
+        .SpaceAround => if item_count == 0 { (0.0, 0.0) } else { (free_space / n / 2.0, free_space / n) },
+        .Center => (free_space / 2.0, 0.0),
+        .SpaceEvenly => (free_space / (n + 1.0), free_space / (n + 1.0)),
+    }
+}
+
+/// `CrossAxisAlignment._getChildCrossAxisOffset` (unflipped cross axis).
+priv fn cross_axis_offset(a: CrossAxisAlignment, free_space: f64) -> f64 {
+    match a {
+        .Stretch => 0.0,
+        .Start => 0.0,
+        .Center => free_space / 2.0,
+        .End => free_space,
+    }
+}
+
+/// `RenderFlex.performLayout` / `_computeSizes`: lay out non-flex children with
+/// `_constraintsForNonFlexChild`, then share the remaining main-axis space among flex
+/// children (`_constraintsForFlexChild`, FlexFit.tight), then position children with
+/// MainAxisAlignment / CrossAxisAlignment.
+priv fn layout_flex(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_geometry.BoxConstraints, direction: Axis, main_axis_size: MainAxisSize, main_axis_alignment: MainAxisAlignment, cross_axis_alignment: CrossAxisAlignment, children_flex: Vec<u64>, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let children = o.tree.nodes[ix(id)].children.clone()
+    let count = children.len()
+    let max_main = match direction {
+        .Horizontal => c.max_width,
+        .Vertical => c.max_height,
+    }
+    let can_flex = max_main.is_finite()
+    let fill_cross = cross_axis_alignment == CrossAxisAlignment.Stretch
+    let non_flex = match direction {
+        .Horizontal => if fill_cross { pulse_geometry.BoxConstraints.tight_for(.None, .Some(c.max_height)) } else { pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, 0.0, c.max_height) },
+        .Vertical => if fill_cross { pulse_geometry.BoxConstraints.tight_for(.Some(c.max_width), .None) } else { pulse_geometry.BoxConstraints.new(0.0, c.max_width, 0.0, std.f64.INFINITY) },
+    }
+    let flex_of = Vec.new<u64>()
+    for k in 0..count {
+        let f: u64 = if k < children_flex.len() { children_flex[k] } else { 0 }
+        flex_of.push(if can_flex { f } else { 0 })
+    }
+
+    let total_flex: u64 = 0
+    let acc_main: f64 = 0.0
+    let acc_cross: f64 = 0.0
+    for k in 0..count {
+        if flex_of[k] > 0 {
+            total_flex = total_flex + flex_of[k]
+        } else {
+            let cs = layout_child(mut o, children[k], non_flex, true, m)
+            acc_main = acc_main + main_extent(cs, direction)
+            acc_cross = pulse_geometry.dart_max(acc_cross, cross_extent(cs, direction))
+        }
+    }
+
+    if total_flex > 0 {
+        let flex_space = pulse_geometry.dart_max(0.0, max_main - acc_main)
+        let space_per_flex = flex_space / total_flex.to_f64()
+        for k in 0..count {
+            let f = flex_of[k]
+            if f > 0 {
+                let max_child_extent = space_per_flex * f.to_f64()
+                // FlexFit.tight: minChildExtent = maxChildExtent.
+                let fc = match direction {
+                    .Horizontal => pulse_geometry.BoxConstraints.new(max_child_extent, max_child_extent, if fill_cross { c.max_height } else { 0.0 }, c.max_height),
+                    .Vertical => pulse_geometry.BoxConstraints.new(if fill_cross { c.max_width } else { 0.0 }, c.max_width, max_child_extent, max_child_extent),
+                }
+                let cs = layout_child(mut o, children[k], fc, true, m)
+                acc_main = acc_main + main_extent(cs, direction)
+                acc_cross = pulse_geometry.dart_max(acc_cross, cross_extent(cs, direction))
+            }
+        }
+    }
+
+    let ideal_main = if main_axis_size == MainAxisSize.Max && max_main.is_finite() { max_main } else { acc_main }
+    // _AxisSize.applyConstraints
+    let size = match direction {
+        .Horizontal => c.constrain(pulse_geometry.Size.new(ideal_main, acc_cross)),
+        .Vertical => c.constrain(pulse_geometry.Size.new(acc_cross, ideal_main)),
+    }
+    let main_size = main_extent(size, direction)
+    let cross_size = cross_extent(size, direction)
+    let free_space = main_size - acc_main
+    let remaining = pulse_geometry.dart_max(0.0, free_space)
+    let (leading, between) = distribute_space(main_axis_alignment, remaining, count)
+
+    let pos = leading
+    for k in 0..count {
+        let ch = children[k]
+        let cs = o.tree.nodes[ix(ch)].size
+        let cross_pos = cross_axis_offset(cross_axis_alignment, cross_size - cross_extent(cs, direction))
+        let off = match direction {
+            .Horizontal => pulse_geometry.Offset.new(pos, cross_pos),
+            .Vertical => pulse_geometry.Offset.new(cross_pos, pos),
+        }
+        set_child_offset(mut o, ch, off)
+        pos = pos + main_extent(cs, direction) + between
+    }
+    size
+}
