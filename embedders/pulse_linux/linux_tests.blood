@@ -82,6 +82,15 @@ priv fn has_node_added(events: Vec<AtkEvent>, want: str) -> bool {
     false
 }
 
+priv fn has_node_removed(events: Vec<AtkEvent>, want: u64) -> bool {
+    for e in events {
+        if e is .NodeRemoved { id } {
+            if id == pulse_foundation.NodeId.new(want) { return true }
+        }
+    }
+    false
+}
+
 priv fn mk_atk(id: u64, role: str, name: str, value: str, states: Vec<str>) -> AtkNodeSnapshot {
     AtkNodeSnapshot { id: pulse_foundation.NodeId.new(id), role: role.clone(), name: name.clone(), value: value.clone(), states: states.clone() }
 }
@@ -163,6 +172,14 @@ test "POSIX locale codeset and modifier are dropped" {
     assert parse_posix_locale("zh_CN.utf8") == pulse_localizations.Locale.from_subtags("zh", .None, .Some("CN"))
 }
 
+test "POSIX locale edge cases parse without error" {
+    assert parse_posix_locale("fr") == pulse_localizations.Locale.from_subtags("fr", .None, .None)
+    assert parse_posix_locale("C.UTF-8") == pulse_localizations.Locale.from_subtags("C", .None, .None)
+    assert parse_posix_locale("en_US.") == pulse_localizations.Locale.from_subtags("en", .None, .Some("US"))
+    // Trailing underscore yields an empty territory, which from_subtags drops.
+    assert parse_posix_locale("en_") == pulse_localizations.Locale.from_subtags("en", .None, .None)
+}
+
 // -- ATK role & state mapping ------------------------------------------------
 
 test "ATK role maps button, text field, label and panel" {
@@ -221,6 +238,17 @@ test "atk_diff emits NodeAdded then ValueChanged on change" {
     with_a.push(a)
     let changed = atk_diff(with_a, cur)
     assert has_value_changed(changed, "0", "1")
+}
+
+test "atk_diff emits NodeRemoved when a node disappears" {
+    let a = mk_atk(2, "push-button", "Increment", "0", atk_states(button_flags()))
+    let prev = Vec.new<AtkNodeSnapshot>()
+    prev.push(a)
+    let empty = Vec.new<AtkNodeSnapshot>()
+    let events = atk_diff(prev, empty)
+    assert has_node_removed(events, 2)
+    assert !has_node_added(events, "push-button")
+    assert !has_value_changed(events, "0", "1")
 }
 
 // -- DisplayMetrics -> ViewConfiguration -------------------------------------
@@ -299,5 +327,29 @@ test "host routes key events through the logical-key translator" {
     let _down = host.send_key(0x61, true)
     let _up = host.send_key(0x61, false)
     assert gdk_keysym_to_logical_key(0x61) == pulse_services.LOGICAL_KEY_A
+    assert host.count() == 0
+}
+
+test "host routes Tab through the logical-key translator without trapping" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _down = host.send_key(GDK_KEY_Tab, true)
+    let _up = host.send_key(GDK_KEY_Tab, false)
+    assert gdk_keysym_to_logical_key(GDK_KEY_Tab) == pulse_services.LOGICAL_KEY_TAB
+    assert host.count() == 0
+}
+
+test "miss tap outside the button leaves the count at 0" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    let _down = host.send_pointer(.Down, 700.0, 550.0)
+    let _up = host.send_pointer(.Up, 700.0, 550.0)
+    assert host.count() == 0
+}
+
+test "NaN pointer events do not increment or trap" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    let _down = host.send_pointer(.Down, std.f64.NAN, std.f64.NAN)
+    let _up = host.send_pointer(.Up, std.f64.NAN, std.f64.NAN)
     assert host.count() == 0
 }

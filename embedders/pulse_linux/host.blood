@@ -36,6 +36,7 @@ pub struct LinuxEmbedderHost {
     priv metrics: DisplayMetrics
     priv last_surface: pulse_rasterizer.Surface
     priv last_atk: Vec<AtkNodeSnapshot>
+    priv last_pos: pulse_geometry.Offset
 }
 
 /// Root builder: the counter StatefulHost (same tree as pulse_widgets.CounterApp).
@@ -60,6 +61,7 @@ pub fn LinuxEmbedderHost.new(move metrics: DisplayMetrics) -> LinuxEmbedderHost 
         metrics: move metrics,
         last_surface: pulse_rasterizer.Surface.new(0, 0, pulse_display_list.COLOR_WHITE),
         last_atk: Vec.new<AtkNodeSnapshot>(),
+        last_pos: pulse_geometry.OFFSET_ZERO,
     }
 }
 
@@ -69,15 +71,19 @@ pub fn LinuxEmbedderHost.count(host: LinuxEmbedderHost) -> i64 {
 }
 
 /// Route a simulated GDK pointer event through the engine's hit test / gesture
-/// arena and return the tap actions that fired.
+/// arena and return the tap actions that fired. Move events carry a non-zero
+/// delta (position minus the previous position), matching the ABI host's
+/// `pointer_event` (pos.sub(last)).
 pub fn LinuxEmbedderHost.send_pointer(mut host: LinuxEmbedderHost, phase: PointerPhase, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
     let pos = pulse_geometry.Offset.new(x, y)
+    let delta = pos.sub(host.last_pos)
     let event = match phase {
         .Down => pulse_gestures.PointerEvent.down(1, pos),
-        .Move => pulse_gestures.PointerEvent.move_ev(1, pos, pulse_geometry.OFFSET_ZERO),
+        .Move => pulse_gestures.PointerEvent.move_ev(1, pos, delta),
         .Up => pulse_gestures.PointerEvent.up(1, pos),
         .Cancel => pulse_gestures.PointerEvent.cancel(1, pos),
     }
+    host.last_pos = pos
     host.engine.dispatch_pointer(event)
 }
 

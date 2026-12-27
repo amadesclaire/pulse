@@ -12,7 +12,8 @@ set -euo pipefail
 
 export PATH="$HOME/.blood/bin:$PATH"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-root="$(cd "$here/../.." && pwd)"
+# native/ -> pulse_linux/ -> embedders/ -> repo root (three levels up from here).
+root="$(cd "$here/../../.." && pwd)"
 out="${PULSE_LINUX_OUT:-/tmp}"
 lib="$out/libpulse_embedder_abi.a"
 hdr="$out/pulse_embedder_abi.h"

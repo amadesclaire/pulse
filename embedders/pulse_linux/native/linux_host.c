@@ -171,8 +171,12 @@ typedef struct {
   GtkWidget *window;
   GtkWidget *drawing_area;
   int32_t engine_handle;
-  uint32_t width;
-  uint32_t height;
+  /* Physical size of the engine (== the create() size, updated on resize). */
+  uint32_t engine_width;
+  uint32_t engine_height;
+  /* Retained software frame, the analogue of FlCompositorSoftware.surface:
+   * presented on every draw even when the engine has no new frame. */
+  cairo_surface_t *frame_surface;
 } Host;
 
 /* Convert straight RGBA (R,G,B,A per pixel) to Cairo CAIRO_FORMAT_ARGB32,
@@ -197,34 +201,47 @@ static cairo_surface_t *surface_from_rgba(const uint8_t *rgba, uint32_t width,
   return surface;
 }
 
-static void present_frame(Host *host) {
-  if (pulse_embedder_pump_frame(host->engine_handle, 16667) != 1) {
-    return;
-  }
+/* Refresh the retained software frame from the engine's latest RGBA frame.
+ * Mirrors FlCompositorSoftware.present_layers: the host keeps the frame alive
+ * and re-presents it on every draw until the next one arrives. */
+static void host_set_frame(Host *host) {
   int32_t len = 0;
   uint8_t *rgba = read_rgba(host->engine_handle, &len);
   if (!rgba) {
     return;
   }
-  GtkWidget *area = host->drawing_area;
-  GdkWindow *window = gtk_widget_get_window(area);
-  if (window == NULL) {
-    free(rgba);
+  cairo_surface_t *surface =
+      surface_from_rgba(rgba, host->engine_width, host->engine_height);
+  free(rgba);
+  if (surface == NULL) {
     return;
   }
-  cairo_surface_t *surface = surface_from_rgba(rgba, host->width, host->height);
-  cairo_t *cr = gdk_cairo_create(window);
-  cairo_set_source_surface(cr, surface, 0, 0);
+  if (host->frame_surface != NULL) {
+    cairo_surface_destroy(host->frame_surface);
+  }
+  host->frame_surface = surface;
+}
+
+/* Pump the engine; if a new frame was painted, refresh the retained surface,
+ * then present it into the draw handler's cairo_t. This mirrors
+ * fl_compositor_software_render (fl_compositor_software.cc): paint the
+ * retained surface into the supplied `cr`, and paint nothing before the first
+ * frame arrives. A redraw with no new engine frame re-presents the retained
+ * surface instead of leaving the widget unpainted. */
+static void present_frame(Host *host, cairo_t *cr) {
+  if (pulse_embedder_pump_frame(host->engine_handle, 16667) == 1) {
+    host_set_frame(host);
+  }
+  if (host->frame_surface == NULL) {
+    return;
+  }
+  cairo_set_source_surface(cr, host->frame_surface, 0.0, 0.0);
   cairo_paint(cr);
-  cairo_destroy(cr);
-  cairo_surface_destroy(surface);
-  free(rgba);
 }
 
 static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
   (void)widget;
-  (void)cr;
-  present_frame((Host *)data);
+  present_frame((Host *)data, cr);
   return TRUE;
 }
 
@@ -239,12 +256,37 @@ static gboolean on_button(GtkWidget *widget, GdkEventButton *event,
   return TRUE;
 }
 
+/* The pulse_embedder_abi exposes create/destroy but no resize entry point, so a
+ * geometry change tears the engine down and recreates it at the new physical
+ * size. Flutter instead sends a new FlutterWindowMetricsEvent (fl_view.cc);
+ * Pulse documents this recreate (the counter resets to the count-0 frame) as a
+ * deviation, and it is the only way to avoid overreading the old RGBA buffer. */
+static void host_resize(Host *host, uint32_t width, uint32_t height) {
+  if (host->engine_handle > 0) {
+    pulse_embedder_destroy(host->engine_handle);
+    host->engine_handle = 0;
+  }
+  if (host->frame_surface != NULL) {
+    cairo_surface_destroy(host->frame_surface);
+    host->frame_surface = NULL;
+  }
+  host->engine_handle = pulse_embedder_create(width, height);
+  host->engine_width = width;
+  host->engine_height = height;
+}
+
 static gboolean on_configure(GtkWidget *widget, GdkEventConfigure *event,
                              gpointer data) {
   (void)widget;
   Host *host = (Host *)data;
-  host->width = (uint32_t)event->width;
-  host->height = (uint32_t)event->height;
+  uint32_t width = (uint32_t)event->width;
+  uint32_t height = (uint32_t)event->height;
+  if (width == 0 || height == 0) {
+    return TRUE;
+  }
+  if (width != host->engine_width || height != host->engine_height) {
+    host_resize(host, width, height);
+  }
   gtk_widget_queue_draw(host->drawing_area);
   return TRUE;
 }
@@ -252,8 +294,14 @@ static gboolean on_configure(GtkWidget *widget, GdkEventConfigure *event,
 static void on_destroy(GtkWidget *widget, gpointer data) {
   (void)widget;
   Host *host = (Host *)data;
-  pulse_embedder_destroy(host->engine_handle);
-  host->engine_handle = 0;
+  if (host->frame_surface != NULL) {
+    cairo_surface_destroy(host->frame_surface);
+    host->frame_surface = NULL;
+  }
+  if (host->engine_handle > 0) {
+    pulse_embedder_destroy(host->engine_handle);
+    host->engine_handle = 0;
+  }
   gtk_main_quit();
 }
 
@@ -261,8 +309,8 @@ static int run_gtk(int argc, char **argv) {
   gtk_init(&argc, &argv);
 
   Host host = {0};
-  host.width = VIEW_WIDTH;
-  host.height = VIEW_HEIGHT;
+  host.engine_width = VIEW_WIDTH;
+  host.engine_height = VIEW_HEIGHT;
 
   host.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
   gtk_window_set_title(GTK_WINDOW(host.window), "Pulse (Linux)");
@@ -285,6 +333,11 @@ static int run_gtk(int argc, char **argv) {
   g_signal_connect(host.window, "destroy", G_CALLBACK(on_destroy), &host);
 
   host.engine_handle = pulse_embedder_create(VIEW_WIDTH, VIEW_HEIGHT);
+  if (host.engine_handle <= 0) {
+    fprintf(stderr, "pulse_embedder_create(%u, %u) failed: %d\n", VIEW_WIDTH,
+            VIEW_HEIGHT, host.engine_handle);
+    return 1;
+  }
 
   gtk_widget_show_all(host.window);
   gtk_main();
