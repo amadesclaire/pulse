@@ -1,0 +1,926 @@
+namespace pulse_widgets
+
+// WidgetsBinding / AppBinding: SchedulerBinding + GestureBinding + PipelineOwner +
+// SemanticsOwner + BuildOwner, plus the element tree.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/widgets/binding.dart
+//     WidgetsBinding.drawFrame (L1536): buildScope -> RendererBinding.drawFrame
+//     (flushLayout / flushPaint / flushSemantics) -> finalizeTree
+//   packages/flutter/lib/src/widgets/framework.dart  (see framework.blood)
+//   packages/flutter/lib/src/rendering/binding.dart  hitTest then dispatch
+//
+// Frame pipeline: handle_begin_frame + handle_draw_frame run
+//   BuildOwner.build_scope -> PipelineOwner.flush_layout -> flush_paint -> flush_semantics.
+// setState / mark_state_dirty only schedules a frame; it never paints synchronously.
+// Headless pump_frame advances a FakeClock and returns FrameOutput.
+
+/// Result of one pumped frame.
+@derive(Show)
+pub struct FrameOutput {
+    pub display_list: pulse_display_list.DisplayList
+    pub semantics_update: pulse_semantics.SemanticsUpdate
+    pub frame_number: u64
+}
+
+/// Tap phase mapped onto a GestureDetector `action_id`.
+@derive(Copy, Eq, Show)
+pub enum TapKind {
+    Down,
+    Up,
+    Tap,
+    Cancel,
+}
+
+/// One tap callback delivered to a GestureDetector action.
+@derive(Eq, Show)
+pub struct ActionTap {
+    pub action_id: u64
+    pub kind: TapKind
+    pub event: pulse_gestures.TapEvent
+}
+
+/// Combined widgets/rendering/gestures/scheduler binding.
+pub struct WidgetsBinding {
+    pub viewport_size: pulse_geometry.Size = pulse_geometry.Size.new(800.0, 600.0)
+    pub device_pixel_ratio: f64 = 1.0
+    priv clock: pulse_scheduler.FakeClock
+    priv scheduler: pulse_scheduler.SchedulerBinding
+    priv gestures: pulse_gestures.GestureBinding
+    priv pipeline: pulse_rendering.PipelineOwner
+    priv semantics: pulse_semantics.SemanticsOwner
+    priv measurer: pulse_display_list.FixedMetricTextMeasurer
+    priv build_owner: BuildOwner
+    priv ids: pulse_foundation.IdGen
+    priv elements: Map<pulse_foundation.NodeId, Element>
+    priv widgets: Map<pulse_foundation.NodeId, WidgetNode>
+    priv root_element: Option<pulse_foundation.NodeId>
+    priv user_root: Option<pulse_foundation.NodeId>
+    priv host_trees: Map<u64, WidgetNode>
+    priv host_counts: Map<u64, i64>
+    priv recognizer_of_element: Map<pulse_foundation.NodeId, pulse_foundation.NodeId>
+    priv action_of_recognizer: Map<pulse_foundation.NodeId, u64>
+    priv live_actions: Map<u64, pulse_foundation.NodeId>
+    priv last_output: FrameOutput
+    priv frame_number: u64 = 0
+}
+
+priv fn empty_display_list() -> pulse_display_list.DisplayList {
+    pulse_display_list.Canvas.new().build()
+}
+
+priv fn empty_semantics() -> pulse_semantics.SemanticsUpdate {
+    pulse_semantics.SemanticsUpdate {
+        nodes: Vec.new<pulse_semantics.SemanticsData>(),
+        notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
+    }
+}
+
+pub fn WidgetsBinding.new() -> WidgetsBinding {
+    let scheduler = pulse_scheduler.SchedulerBinding.new()
+    let _cb = scheduler.add_persistent_frame_callback(1)
+    WidgetsBinding {
+        clock: pulse_scheduler.FakeClock.new(pulse_foundation.DURATION_ZERO),
+        scheduler,
+        gestures: pulse_gestures.GestureBinding.new(),
+        pipeline: pulse_rendering.PipelineOwner.new(),
+        semantics: pulse_semantics.SemanticsOwner.new(),
+        measurer: pulse_display_list.FixedMetricTextMeasurer.flutter_test(),
+        build_owner: BuildOwner.new(),
+        ids: pulse_foundation.IdGen.new(),
+        elements: Map.new<pulse_foundation.NodeId, Element>(),
+        widgets: Map.new<pulse_foundation.NodeId, WidgetNode>(),
+        root_element: .None,
+        user_root: .None,
+        host_trees: Map.new<u64, WidgetNode>(),
+        host_counts: Map.new<u64, i64>(),
+        recognizer_of_element: Map.new<pulse_foundation.NodeId, pulse_foundation.NodeId>(),
+        action_of_recognizer: Map.new<pulse_foundation.NodeId, u64>(),
+        live_actions: Map.new<u64, pulse_foundation.NodeId>(),
+        last_output: FrameOutput {
+            display_list: empty_display_list(),
+            semantics_update: empty_semantics(),
+            frame_number: 0,
+        },
+    }
+}
+
+pub fn WidgetsBinding.has_scheduled_frame(b: WidgetsBinding) -> bool {
+    b.scheduler.has_scheduled_frame()
+}
+
+pub fn WidgetsBinding.frame_number(b: WidgetsBinding) -> u64 {
+    b.frame_number
+}
+
+pub fn WidgetsBinding.last_display_list(b: WidgetsBinding) -> pulse_display_list.DisplayList {
+    b.last_output.display_list.clone()
+}
+
+pub fn WidgetsBinding.last_semantics(b: WidgetsBinding) -> pulse_semantics.SemanticsUpdate {
+    b.last_output.semantics_update.clone()
+}
+
+pub fn WidgetsBinding.element(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<Element> {
+    b.elements.lookup(id)
+}
+
+pub fn WidgetsBinding.pipeline_contains(b: WidgetsBinding, id: pulse_foundation.NodeId) -> bool {
+    b.pipeline.contains(id)
+}
+
+pub fn WidgetsBinding.recognizer_live(b: WidgetsBinding, action_id: u64) -> bool {
+    b.live_actions.contains(action_id)
+}
+
+pub fn WidgetsBinding.set_host_tree(mut b: WidgetsBinding, state_id: u64, move tree: WidgetNode) {
+    b.host_trees.insert(state_id, move tree)
+}
+
+pub fn WidgetsBinding.set_host_count(mut b: WidgetsBinding, state_id: u64, count: i64) {
+    b.host_counts.insert(state_id, count)
+}
+
+pub fn WidgetsBinding.host_count(b: WidgetsBinding, state_id: u64) -> Option<i64> {
+    b.host_counts.lookup(state_id)
+}
+
+/// Root View element, if attached.
+pub fn WidgetsBinding.root_element_id(b: WidgetsBinding) -> Option<pulse_foundation.NodeId> {
+    b.root_element
+}
+
+/// Pre-order search for the first mounted element with `widget_tag`.
+pub fn WidgetsBinding.find_by_tag(b: WidgetsBinding, tag: u64) -> Option<pulse_foundation.NodeId> {
+    if b.root_element is .Some(root) {
+        return find_tag_from(b, root, tag)
+    }
+    .None
+}
+
+priv fn find_tag_from(b: WidgetsBinding, id: pulse_foundation.NodeId, tag: u64) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return .None
+    }
+    if e.mounted && e.widget_tag == tag {
+        return .Some(id)
+    }
+    for child in e.children {
+        let found = find_tag_from(b, child, tag)
+        if found.is_some() {
+            return found
+        }
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Attach / setState
+// ---------------------------------------------------------------------------
+
+/// Mount or update the root widget under an implicit RenderView.
+/// First build runs immediately (ComponentElement.mount); layout/paint wait for a frame.
+pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    if b.root_element is .None {
+        let view_id = b.ids.alloc()
+        b.elements.insert(view_id, Element {
+            id: view_id,
+            widget_tag: widget_tag_view(),
+            dirty: true,
+            mounted: false,
+            depth: 0,
+        })
+        b.root_element = .Some(view_id)
+        mount_view(mut b, view_id)?
+        let child_id = inflate(mut b, .Some(view_id), move widget, 0)?
+        set_children_ids(mut b, view_id, move one_id(child_id))
+        b.user_root = .Some(child_id)
+        sync_render_children(mut b, view_id)?
+    } else {
+        let view_id = b.root_element.unwrap_or(pulse_foundation.NODE_ID_NONE)
+        let old = b.user_root
+        let next = update_child(mut b, view_id, old, move .Some(move widget), 0)?
+        b.user_root = next
+        if next is .Some(cid) {
+            set_children_ids(mut b, view_id, move one_id(cid))
+        } else {
+            set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+        }
+        sync_render_children(mut b, view_id)?
+    }
+    b.scheduler.schedule_frame()
+}
+
+/// `State.setState`: mark the element dirty and schedule a frame. Does not rebuild or paint.
+pub fn WidgetsBinding.mark_state_dirty(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId) {
+    b.mark_element_dirty(element_id)
+    b.scheduler.schedule_frame()
+}
+
+pub fn WidgetsBinding.mark_element_dirty(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId) {
+    let el = b.elements.lookup(element_id)
+    if el is .Some(e) {
+        if e.mounted {
+            b.elements.insert(element_id, Element { dirty: true, ..e })
+            b.build_owner.schedule_build_for(element_id)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Frame pump
+// ---------------------------------------------------------------------------
+
+/// Advance the FakeClock by `dt` and, if a frame is scheduled, run the Flutter
+/// frame pipeline. Returns the last FrameOutput when no frame is scheduled.
+pub fn WidgetsBinding.pump_frame(mut b: WidgetsBinding, dt: pulse_foundation.Duration) -> FrameOutput fails { pulse_foundation.FoundationError } {
+    b.clock.advance(dt)
+    if !b.scheduler.has_scheduled_frame() {
+        return b.last_output.clone()
+    }
+    b.handle_begin_frame()
+    b.handle_draw_frame()?
+    b.last_output.clone()
+}
+
+pub fn WidgetsBinding.handle_begin_frame(mut b: WidgetsBinding) {
+    let _events = b.scheduler.begin_frame(.Some(b.clock.now()))
+}
+
+pub fn WidgetsBinding.handle_draw_frame(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    let _persistent = b.scheduler.draw_frame_persistent()
+    draw_pipeline(mut b)?
+    let _post = b.scheduler.draw_frame_post()
+}
+
+priv fn draw_pipeline(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    b.build_scope()?
+    b.pipeline.flush_layout(b.measurer)
+    let display_list = b.pipeline.flush_paint()
+    let semantics_update = b.pipeline.flush_semantics(mut b.semantics)
+    b.frame_number = b.frame_number + 1
+    b.last_output = FrameOutput { display_list, semantics_update, frame_number: b.frame_number }
+}
+
+/// Rebuild dirty elements in depth order (parent before child). Skips clean or
+/// unmounted elements. Returns the ids that actually rebuilt.
+pub fn WidgetsBinding.build_scope(mut b: WidgetsBinding) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    let rebuilt = Vec.new<pulse_foundation.NodeId>()
+    if b.build_owner.dirty_elements.is_empty() {
+        return rebuilt
+    }
+    let dirty = b.build_owner.dirty_elements.clone()
+    let keyed = Vec.new<(u64, pulse_foundation.NodeId)>()
+    for id in dirty {
+        let el = b.elements.lookup(id)
+        if el is .Some(e) {
+            keyed.push((e.depth, id))
+        }
+    }
+    keyed.sort_by { (a: (u64, pulse_foundation.NodeId), c: (u64, pulse_foundation.NodeId)) -> Ordering => a.0.cmp(c.0) }
+    for entry in keyed {
+        let id = entry.1
+        let el = b.elements.lookup(id)
+        if el is .Some(e) {
+            if e.mounted && e.dirty {
+                rebuild_element(mut b, id)?
+                rebuilt.push(id)
+            }
+        }
+    }
+    b.build_owner.clear_dirty()
+    rebuilt
+}
+
+/// Test helper: flush dirty elements without painting.
+pub fn WidgetsBinding.rebuild_dirty_now(mut b: WidgetsBinding) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    b.build_scope()?
+}
+
+// ---------------------------------------------------------------------------
+// Pointers
+// ---------------------------------------------------------------------------
+
+/// Hit-test the render tree, dispatch through GestureBinding, and map tap
+/// targets onto GestureDetector action ids.
+pub fn WidgetsBinding.handle_pointer_event(mut b: WidgetsBinding, event: pulse_gestures.PointerEvent) -> Vec<ActionTap> {
+    let hit = b.pipeline.hit_test(event.position)
+    let taps = b.gestures.dispatch_pointer_event(event, .Some(move hit))
+    let out = Vec.new<ActionTap>()
+    for tap in taps {
+        let target = tap_target(tap)
+        if b.action_of_recognizer.lookup(target) is .Some(action_id) {
+            if b.live_actions.lookup(action_id) is .Some(live) && live == target {
+                out.push(ActionTap { action_id, kind: tap_kind(tap), event: tap })
+            }
+        }
+    }
+    out
+}
+
+priv fn tap_target(tap: pulse_gestures.TapEvent) -> pulse_foundation.NodeId {
+    match tap {
+        .OnTapDown { target, .. } => target,
+        .OnTapUp { target, .. } => target,
+        .OnTap { target } => target,
+        .OnTapCancel { target } => target,
+    }
+}
+
+priv fn tap_kind(tap: pulse_gestures.TapEvent) -> TapKind {
+    match tap {
+        .OnTapDown { .. } => .Down,
+        .OnTapUp { .. } => .Up,
+        .OnTap { .. } => .Tap,
+        .OnTapCancel { .. } => .Cancel,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reconciliation
+// ---------------------------------------------------------------------------
+
+priv fn one_id(id: pulse_foundation.NodeId) -> Vec<pulse_foundation.NodeId> {
+    let v = Vec.new<pulse_foundation.NodeId>()
+    v.push(id)
+    v
+}
+
+priv fn set_children_ids(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move children: Vec<pulse_foundation.NodeId>) {
+    let el = b.elements.lookup(id)
+    if el is .Some(e) {
+        b.elements.insert(id, Element { children, ..e })
+    }
+}
+
+priv fn inflate(mut b: WidgetsBinding, parent: Option<pulse_foundation.NodeId>, move widget: WidgetNode, slot: u64) -> pulse_foundation.NodeId fails { pulse_foundation.FoundationError } {
+    let id = b.ids.alloc()
+    let depth = match parent {
+        .Some(pid) => {
+            let p = b.elements.lookup(pid).unwrap_or(Element {})
+            p.depth + 1
+        },
+        .None => 0,
+    }
+    b.elements.insert(id, Element {
+        id,
+        parent,
+        widget_key: widget.key.clone(),
+        widget_tag: widget.kind.tag(),
+        slot_index: slot,
+        dirty: true,
+        mounted: false,
+        depth,
+    })
+    b.widgets.insert(id, widget)
+    mount_element(mut b, id)?
+    id
+}
+
+priv fn mount_view(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let rid = b.pipeline.create_node(pulse_rendering.RenderObjectKind.View {
+        viewport_size: b.viewport_size,
+        device_pixel_ratio: b.device_pixel_ratio,
+    })
+    b.pipeline.set_root(.Some(rid))?
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element {
+        render_object_id: .Some(rid),
+        mounted: true,
+        dirty: false,
+        ..el
+    })
+}
+
+priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let widget = b.widgets.lookup(id).unwrap_or(WidgetNode.new(WidgetKind.Text {
+        data: "",
+        style: pulse_display_list.TextStyle.new(),
+        text_align: pulse_display_list.TextAlign.Start,
+    }))
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { mounted: true, ..el })
+
+    match widget.kind {
+        .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Column { .. } | .Row { .. } | .Semantics { .. } => {
+            create_and_attach_render(mut b, id, widget)?
+            mount_widget_children(mut b, id, widget)?
+        },
+        .GestureDetector { action_id, .. } => {
+            mount_gesture(mut b, id, action_id)
+            create_and_attach_render(mut b, id, widget)?
+            mount_widget_children(mut b, id, widget)?
+        },
+        .Container { .. } => {
+            let built = expand_container(move widget)
+            let child_id = inflate(mut b, .Some(id), move built, 0)?
+            set_children_ids(mut b, id, move one_id(child_id))
+        },
+        .StatefulHost { state_id, tag } => {
+            let built = host_build(b, state_id, tag)
+            let child_id = inflate(mut b, .Some(id), move built, 0)?
+            set_children_ids(mut b, id, move one_id(child_id))
+        },
+    }
+    let after = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { dirty: false, ..after })
+}
+
+priv fn mount_gesture(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action_id: u64) {
+    let recognizer_id = b.ids.alloc()
+    b.gestures.register_tap(pulse_gestures.TapGestureRecognizer.new(recognizer_id))
+    b.recognizer_of_element.insert(id, recognizer_id)
+    b.action_of_recognizer.insert(recognizer_id, action_id)
+    b.live_actions.insert(action_id, recognizer_id)
+}
+
+priv fn host_build(b: WidgetsBinding, state_id: u64, tag: u64) -> WidgetNode {
+    if b.host_trees.lookup(state_id) is .Some(tree) {
+        return tree
+    }
+    if tag == counter_host_tag() {
+        let count = b.host_counts.lookup(state_id).unwrap_or(0)
+        return build_counter_tree(count)
+    }
+    if b.host_counts.lookup(state_id) is .Some(count) {
+        return build_counter_tree(count)
+    }
+    text("")
+}
+
+priv fn create_and_attach_render(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let kind = render_kind_for(b, id, widget)
+    let rid = b.pipeline.create_node(kind)
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { render_object_id: .Some(rid), ..el })
+    attach_render_to_ancestor(mut b, id)?
+}
+
+priv fn render_kind_for(b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) -> pulse_rendering.RenderObjectKind {
+    match widget.kind {
+        .Text { data, style, text_align } => pulse_rendering.RenderObjectKind.Paragraph {
+            text: data.clone(),
+            style,
+            text_align,
+            max_lines: .None,
+        },
+        .Center { .. } => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            width_factor: .None,
+            height_factor: .None,
+        },
+        .Align { alignment, .. } => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment,
+            width_factor: .None,
+            height_factor: .None,
+        },
+        .Padding { padding, .. } => pulse_rendering.RenderObjectKind.Padding { padding },
+        .SizedBox { width, height, .. } => pulse_rendering.RenderObjectKind.ConstrainedBox {
+            additional_constraints: pulse_geometry.BoxConstraints.tight_for(width, height),
+        },
+        .ConstrainedBox { constraints, .. } => pulse_rendering.RenderObjectKind.ConstrainedBox {
+            additional_constraints: constraints,
+        },
+        .DecoratedBox { decoration, .. } => pulse_rendering.RenderObjectKind.DecoratedBox { decoration },
+        .Column { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
+            direction: pulse_rendering.Axis.Vertical,
+            main_axis_size,
+            main_axis_alignment,
+            cross_axis_alignment,
+            children_flex: Vec.new<u64>(),
+        },
+        .Row { main_axis_size, main_axis_alignment, cross_axis_alignment, .. } => pulse_rendering.RenderObjectKind.Flex {
+            direction: pulse_rendering.Axis.Horizontal,
+            main_axis_size,
+            main_axis_alignment,
+            cross_axis_alignment,
+            children_flex: Vec.new<u64>(),
+        },
+        .GestureDetector { behavior, .. } => {
+            let target = b.recognizer_of_element.lookup(id)
+            pulse_rendering.RenderObjectKind.PointerListener { behavior, tap_target_id: target }
+        },
+        .Semantics { label, value, hint, is_button, is_enabled, is_header, merge_descendants, explicit_child_nodes, container, .. } => {
+            pulse_rendering.RenderObjectKind.SemanticsAnnotations {
+                config: pulse_semantics.SemanticsConfiguration {
+                    is_semantic_boundary: container,
+                    explicit_child_nodes,
+                    is_merging_semantics_of_descendants: merge_descendants,
+                    label: label.clone(),
+                    value: value.clone(),
+                    hint: hint.clone(),
+                    flags: pulse_semantics.SemanticsFlags {
+                        is_button,
+                        is_enabled,
+                        is_header,
+                    },
+                },
+            }
+        },
+        _ => pulse_rendering.RenderObjectKind.PositionedBox {
+            alignment: pulse_geometry.ALIGNMENT_CENTER,
+            width_factor: .None,
+            height_factor: .None,
+        },
+    }
+}
+
+priv fn attach_render_to_ancestor(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let ancestor = ancestor_render_element(b, id)
+    if ancestor is .Some(aid) {
+        sync_render_children(mut b, aid)?
+    }
+}
+
+priv fn ancestor_render_element(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return .None
+    }
+    let parent = e.parent
+    loop (cur: Option<pulse_foundation.NodeId> = parent) {
+        if cur is .Some(pid) {
+            let p = b.elements.lookup(pid)
+            if p is .Some(pe) {
+                if pe.render_object_id.is_some() {
+                    break .Some(pid)
+                }
+                continue(pe.parent)
+            }
+            break .None
+        }
+        break .None
+    }
+}
+
+priv fn render_object_of_subtree(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return .None
+    }
+    if e.render_object_id is .Some(rid) {
+        return .Some(rid)
+    }
+    for child in e.children {
+        let found = render_object_of_subtree(b, child)
+        if found.is_some() {
+            return found
+        }
+    }
+    .None
+}
+
+priv fn sync_render_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return
+    }
+    let .Some(rid) = e.render_object_id else {
+        return
+    }
+    let ros = Vec.new<pulse_foundation.NodeId>()
+    for child in e.children {
+        if render_object_of_subtree(b, child) is .Some(cid) {
+            ros.push(cid)
+        }
+    }
+    let kind = b.pipeline.kind(rid)
+    if kind is .Some(k) {
+        match k {
+            .Flex { .. } => {
+                b.pipeline.set_children(rid, move ros)?
+            },
+            .Paragraph { .. } => {},
+            _ => {
+                if ros.is_empty() {
+                    b.pipeline.set_child(rid, .None)?
+                } else {
+                    b.pipeline.set_child(rid, .Some(ros[0]))?
+                }
+            },
+        }
+    }
+}
+
+priv fn mount_widget_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let kids = widget_children(widget)
+    let child_ids = Vec.new<pulse_foundation.NodeId>()
+    let slot: u64 = 0
+    for child in kids {
+        let cid = inflate(mut b, .Some(id), child.clone(), slot)?
+        child_ids.push(cid)
+        slot = slot + 1
+    }
+    set_children_ids(mut b, id, move child_ids)
+    if b.elements.lookup(id).unwrap_or(Element {}).render_object_id.is_some() {
+        sync_render_children(mut b, id)?
+    }
+}
+
+/// `Element.updateChild`.
+priv fn update_child(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, child: Option<pulse_foundation.NodeId>, move new_widget: Option<WidgetNode>, slot: u64) -> Option<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    match new_widget {
+        .None => {
+            if child is .Some(cid) {
+                unmount_element(mut b, cid)?
+            }
+            .None
+        },
+        .Some(widget) => {
+            if child is .Some(cid) {
+                let old_widget = b.widgets.lookup(cid)
+                if old_widget is .Some(old) {
+                    if old == widget {
+                        update_slot(mut b, cid, slot)
+                        return .Some(cid)
+                    }
+                    if can_update(old, widget) {
+                        update_slot(mut b, cid, slot)
+                        update_element(mut b, cid, move widget)?
+                        return .Some(cid)
+                    }
+                }
+                unmount_element(mut b, cid)?
+                let nid = inflate(mut b, .Some(parent_id), move widget, slot)?
+                return .Some(nid)
+            }
+            let nid = inflate(mut b, .Some(parent_id), move widget, slot)?
+            .Some(nid)
+        },
+    }
+}
+
+priv fn update_slot(mut b: WidgetsBinding, id: pulse_foundation.NodeId, slot: u64) {
+    let el = b.elements.lookup(id)
+    if el is .Some(e) {
+        if e.slot_index != slot {
+            b.elements.insert(id, Element { slot_index: slot, ..e })
+        }
+    }
+}
+
+priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    b.widgets.insert(id, widget.clone())
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
+
+    match widget.kind {
+        .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Semantics { .. } => {
+            update_render_props(mut b, id, widget)?
+            update_single_child(mut b, id, widget)?
+        },
+        .Column { .. } | .Row { .. } => {
+            update_render_props(mut b, id, widget)?
+            update_multi_children(mut b, id, widget)?
+        },
+        .GestureDetector { action_id, .. } => {
+            update_gesture_action(mut b, id, action_id)
+            update_render_props(mut b, id, widget)?
+            update_single_child(mut b, id, widget)?
+        },
+        .Container { .. } => {
+            let built = expand_container(move widget)
+            let old_child = first_child(b, id)
+            let next = update_child(mut b, id, old_child, move .Some(move built), 0)?
+            if next is .Some(cid) {
+                set_children_ids(mut b, id, move one_id(cid))
+            } else {
+                set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
+            }
+        },
+        .StatefulHost { state_id, tag } => {
+            let built = host_build(b, state_id, tag)
+            let old_child = first_child(b, id)
+            let next = update_child(mut b, id, old_child, move .Some(move built), 0)?
+            if next is .Some(cid) {
+                set_children_ids(mut b, id, move one_id(cid))
+            } else {
+                set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
+            }
+        },
+    }
+    let after = b.elements.lookup(id).unwrap_or(Element {})
+    b.elements.insert(id, Element { dirty: false, ..after })
+}
+
+priv fn update_gesture_action(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action_id: u64) {
+    if b.recognizer_of_element.lookup(id) is .Some(rid) {
+        if b.action_of_recognizer.lookup(rid) is .Some(old_action) {
+            if old_action != action_id {
+                let _ = b.live_actions.remove(old_action)
+            }
+        }
+        b.action_of_recognizer.insert(rid, action_id)
+        b.live_actions.insert(action_id, rid)
+    }
+}
+
+priv fn update_render_props(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    if el.render_object_id is .Some(rid) {
+        b.pipeline.update_node(rid, render_kind_for(b, id, widget))?
+    }
+}
+
+priv fn first_child(b: WidgetsBinding, id: pulse_foundation.NodeId) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id)
+    if el is .Some(e) {
+        if e.children.is_empty() {
+            return .None
+        }
+        return .Some(e.children[0])
+    }
+    .None
+}
+
+priv fn update_single_child(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let kids = widget_children(widget)
+    let new_child: Option<WidgetNode> = if kids.is_empty() { .None } else { .Some(kids[0].clone()) }
+    let old = first_child(b, id)
+    let next = update_child(mut b, id, old, move new_child, 0)?
+    if next is .Some(cid) {
+        set_children_ids(mut b, id, move one_id(cid))
+    } else {
+        set_children_ids(mut b, id, move Vec.new<pulse_foundation.NodeId>())
+    }
+    sync_render_children(mut b, id)?
+}
+
+priv fn update_multi_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    let new_widgets = widget_children(widget)
+    let old_children = b.elements.lookup(id).unwrap_or(Element {}).children.clone()
+    let next = update_children(mut b, id, old_children, new_widgets)?
+    set_children_ids(mut b, id, move next)
+    sync_render_children(mut b, id)?
+}
+
+/// `Element.updateChildren` (framework.dart L4186-4320).
+priv fn update_children(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, old_children: Vec<pulse_foundation.NodeId>, new_widgets: Vec<WidgetNode>) -> Vec<pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    let new_len = new_widgets.len()
+    let old_len = old_children.len()
+    let prefix = Vec.new<pulse_foundation.NodeId>()
+    let suffix = Vec.new<pulse_foundation.NodeId>()
+
+    let old_top: u64 = 0
+    let new_top: u64 = 0
+    let old_bottom: i64 = old_len.to_i64() - 1
+    let new_bottom: i64 = new_len.to_i64() - 1
+
+    // Sync matching prefix.
+    while old_top.to_i64() <= old_bottom && new_top.to_i64() <= new_bottom {
+        let old_child = old_children[old_top]
+        let new_widget = new_widgets[new_top].clone()
+        let old_widget = b.widgets.lookup(old_child)
+        let matches = if old_widget is .Some(ow) { can_update(ow, new_widget) } else { false }
+        if !matches {
+            break
+        }
+        let updated = update_child(mut b, parent_id, .Some(old_child), move .Some(move new_widget), new_top)?
+        if updated is .Some(nid) {
+            prefix.push(nid)
+        }
+        old_top = old_top + 1
+        new_top = new_top + 1
+    }
+
+    // Scan matching suffix without syncing yet.
+    while old_top.to_i64() <= old_bottom && new_top.to_i64() <= new_bottom {
+        if old_bottom < 0 || new_bottom < 0 {
+            break
+        }
+        let old_child = old_children[old_bottom.to_u64()]
+        let new_widget = new_widgets[new_bottom.to_u64()].clone()
+        let old_widget = b.widgets.lookup(old_child)
+        let matches = if old_widget is .Some(ow) { can_update(ow, new_widget) } else { false }
+        if !matches {
+            break
+        }
+        old_bottom = old_bottom - 1
+        new_bottom = new_bottom - 1
+    }
+
+    // Middle of the old list: collect keyed children, deactivate the rest.
+    let have_old_middle = old_top.to_i64() <= old_bottom
+    let keyed = Map.new<pulse_foundation.Key, pulse_foundation.NodeId>()
+    if have_old_middle {
+        let i = old_top
+        while i.to_i64() <= old_bottom {
+            let old_child = old_children[i]
+            let old_widget = b.widgets.lookup(old_child)
+            if old_widget is .Some(ow) {
+                if ow.key != pulse_foundation.Key.None {
+                    keyed.insert(ow.key.clone(), old_child)
+                } else {
+                    unmount_element(mut b, old_child)?
+                }
+            }
+            i = i + 1
+        }
+    }
+
+    // Middle of the new list.
+    let middle = Vec.new<pulse_foundation.NodeId>()
+    while new_top.to_i64() <= new_bottom {
+        let new_widget = new_widgets[new_top].clone()
+        let old_child: Option<pulse_foundation.NodeId> = .None
+        if have_old_middle {
+            if new_widget.key != pulse_foundation.Key.None {
+                if keyed.lookup(new_widget.key.clone()) is .Some(found) {
+                    let found_widget = b.widgets.lookup(found)
+                    if found_widget is .Some(fw) && can_update(fw, new_widget) {
+                        old_child = .Some(found)
+                        let _ = keyed.remove(new_widget.key.clone())
+                    }
+                }
+            }
+        }
+        let updated = update_child(mut b, parent_id, old_child, move .Some(move new_widget), new_top)?
+        if updated is .Some(nid) {
+            middle.push(nid)
+        }
+        new_top = new_top + 1
+    }
+
+    // Sync the suffix (from the scanned bottoms + 1 to the ends).
+    let suffix_old = if old_bottom < 0 { 0 } else { old_bottom.to_u64() + 1 }
+    let suffix_new = if new_bottom < 0 { 0 } else { new_bottom.to_u64() + 1 }
+    let si = suffix_new
+    let oi = suffix_old
+    while si < new_len && oi < old_len {
+        let old_child = old_children[oi]
+        let new_widget = new_widgets[si].clone()
+        let updated = update_child(mut b, parent_id, .Some(old_child), move .Some(move new_widget), si)?
+        if updated is .Some(nid) {
+            suffix.push(nid)
+        }
+        si = si + 1
+        oi = oi + 1
+    }
+
+    // Remaining keyed old children that were not reused.
+    if have_old_middle {
+        for key in keyed.keys_view() {
+            if keyed.lookup(key.clone()) is .Some(leftover) {
+                unmount_element(mut b, leftover)?
+            }
+        }
+    }
+
+    let new_children = Vec.new<pulse_foundation.NodeId>()
+    for id in prefix {
+        new_children.push(id)
+    }
+    for id in middle {
+        new_children.push(id)
+    }
+    for id in suffix {
+        new_children.push(id)
+    }
+    new_children
+}
+
+priv fn rebuild_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id)
+    if el is .None {
+        return
+    }
+    let e = el.unwrap_or(Element {})
+    if !e.mounted || !e.dirty {
+        return
+    }
+    if e.widget_tag == widget_tag_view() {
+        b.elements.insert(id, Element { dirty: false, ..e })
+        return
+    }
+    let widget = b.widgets.lookup(id)
+    if widget is .Some(w) {
+        update_element(mut b, id, w)?
+    }
+}
+
+priv fn unmount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id)
+    let .Some(e) = el else {
+        return
+    }
+    let kids = e.children.clone()
+    for child in kids {
+        unmount_element(mut b, child)?
+    }
+    if b.recognizer_of_element.lookup(id) is .Some(rid) {
+        if b.action_of_recognizer.lookup(rid) is .Some(action_id) {
+            let _ = b.live_actions.remove(action_id)
+            let _ = b.action_of_recognizer.remove(rid)
+        }
+        let _ = b.recognizer_of_element.remove(id)
+    }
+    if e.render_object_id is .Some(rid) {
+        if b.pipeline.contains(rid) {
+            b.pipeline.remove_node(rid)?
+        }
+    }
+    let _ = b.widgets.remove(id)
+    let _ = b.elements.remove(id)
+    b.build_owner.dirty_elements.retain { d => d != id }
+}

@@ -1,0 +1,348 @@
+namespace pulse_widgets
+
+// Behavioral tests for pulse_widgets (T-009).
+//
+// Expected values come from:
+//   packages/flutter/lib/src/widgets/framework.dart
+//     Widget.canUpdate (L382), Element.updateChild (L3995), updateChildren (L4138),
+//     BuildOwner.scheduleBuildFor / buildScope (L2949 / L3069),
+//     ComponentElement.mount first build (L5802), State.setState -> scheduleFrame
+//   packages/flutter/lib/src/widgets/binding.dart  WidgetsBinding.drawFrame (L1536)
+//   reference/traces/fixtures/counter_tap_trace.json  (pinned Flutter, never regenerated)
+//
+// Viewport 800x600, dpr 1.0, flutter_test font metrics.
+
+priv fn dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn rect(l: f64, t: f64, r: f64, b: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(l, t, r, b)
+}
+
+priv fn key_str(s: str) -> pulse_foundation.Key {
+    pulse_foundation.Key.ValueStr(s.clone())
+}
+
+priv fn texts(dl: pulse_display_list.DisplayList) -> Vec<str> {
+    let out = Vec.new<str>()
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            out.push(text.clone())
+        }
+    }
+    out
+}
+
+priv fn has_text(dl: pulse_display_list.DisplayList, want: str) -> bool {
+    texts(dl).contains(want)
+}
+
+priv fn tap_kinds(events: Vec<ActionTap>) -> Vec<TapKind> {
+    let out = Vec.new<TapKind>()
+    for e in events {
+        out.push(e.kind)
+    }
+    out
+}
+
+priv fn interesting_semantics(update: pulse_semantics.SemanticsUpdate) -> Vec<pulse_semantics.SemanticsData> {
+    let out = Vec.new<pulse_semantics.SemanticsData>()
+    for n in update.nodes {
+        if !n.label.is_empty() || !n.value.is_empty() || n.flags.is_button {
+            out.push(n.clone())
+        }
+    }
+    out
+}
+
+priv fn button_node(update: pulse_semantics.SemanticsUpdate) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.flags.is_button {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+priv fn value_changed(update: pulse_semantics.SemanticsUpdate, old_value: str, new_value: str) -> bool {
+    for n in update.notifications {
+        if n is .ValueChanged { old_value: ov, new_value: nv, .. } {
+            if ov == old_value && nv == new_value {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn down_up(mut b: WidgetsBinding, pos: pulse_geometry.Offset) -> Vec<ActionTap> {
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    let all = Vec.new<ActionTap>()
+    for e in down {
+        all.push(e.clone())
+    }
+    for e in up {
+        all.push(e.clone())
+    }
+    all
+}
+
+// ---------------------------------------------------------------------------
+// canUpdate
+// ---------------------------------------------------------------------------
+
+test "can_update: same kind and same key" {
+    let a = text("0")
+    let b = text("1")
+    assert can_update(a, b)
+    let keyed_a = with_key(text("0"), key_str("count"))
+    let keyed_b = with_key(text("1"), key_str("count"))
+    assert can_update(keyed_a, keyed_b)
+}
+
+test "can_update: key change or kind change is false" {
+    let a = with_key(text("0"), key_str("a"))
+    let b = with_key(text("0"), key_str("b"))
+    assert !can_update(a, b)
+    assert !can_update(text("0"), center(text("0")))
+    assert !can_update(center(text("x")), align(pulse_geometry.ALIGNMENT_CENTER, text("x")))
+}
+
+// ---------------------------------------------------------------------------
+// Element reconciliation
+// ---------------------------------------------------------------------------
+
+test "reconciliation: can_update preserves RenderObject NodeId across rebuild" {
+    let b = WidgetsBinding.new()
+    b.attach_root(text("0"))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "0")
+    let text_el = b.find_by_tag(widget_tag_text())
+    let .Some(eid) = text_el else {
+        assert false
+        return
+    }
+    let before = b.element(eid)
+    let .Some(el) = before else {
+        assert false
+        return
+    }
+    let .Some(rid) = el.render_object_id else {
+        assert false
+        return
+    }
+    b.attach_root(text("1"))?
+    let after = b.element(eid)
+    let .Some(el2) = after else {
+        assert false
+        return
+    }
+    assert el2.render_object_id == .Some(rid)
+    assert b.pipeline_contains(rid)
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "1")
+    assert !has_text(frame.display_list, "0")
+}
+
+test "reconciliation: key change replaces element and RenderObject" {
+    let b = WidgetsBinding.new()
+    b.attach_root(with_key(text("0"), key_str("a")))?
+    let _ = b.pump_frame(dt())?
+    let eid = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let el = b.element(eid).unwrap_or(Element {})
+    let rid = el.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.attach_root(with_key(text("0"), key_str("b")))?
+    assert b.element(eid).is_none()
+    assert !b.pipeline_contains(rid)
+    let new_eid = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert new_eid != eid
+    let new_el = b.element(new_eid).unwrap_or(Element {})
+    let new_rid = new_el.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert new_rid != rid
+    assert b.pipeline_contains(new_rid)
+}
+
+test "reconciliation: unmount cleans up render node and gesture recognizer" {
+    let b = WidgetsBinding.new()
+    let detector = gesture_detector(7, sized_box(.Some(120.0), .Some(48.0), center(text("Increment"))))
+    b.attach_root(center(detector))?
+    let _ = b.pump_frame(dt())?
+    assert b.recognizer_live(7)
+    let gid = b.find_by_tag(widget_tag_gesture_detector()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let gel = b.element(gid).unwrap_or(Element {})
+    let grid = gel.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert b.pipeline_contains(grid)
+    // Replace the detector with a plain Text: the old element unmounts.
+    b.attach_root(center(text("gone")))?
+    assert !b.recognizer_live(7)
+    assert !b.pipeline_contains(grid)
+    let _ = b.pump_frame(dt())?
+    let events = down_up(mut b, pulse_geometry.Offset.new(400.0, 300.0))
+    assert events.is_empty()
+}
+
+test "setState: mark_state_dirty schedules a frame and does not paint synchronously" {
+    let app = CounterApp.new()
+    app.attach()?
+    let first = app.pump_frame(dt())?
+    assert first.frame_number == 1
+    assert has_text(first.display_list, "0")
+    assert !app.has_scheduled_frame()
+    app.increment()
+    assert app.has_scheduled_frame()
+    // Display list from the previous frame is unchanged until the next pump.
+    assert has_text(app.last_display_list(), "0")
+    assert !has_text(app.last_display_list(), "1")
+    assert app.count() == 1
+    let second = app.pump_frame(dt())?
+    assert second.frame_number == 2
+    assert has_text(second.display_list, "1")
+}
+
+test "reconciliation: keyed children keep identity when reordered" {
+    let b = WidgetsBinding.new()
+    let a = with_key(text("A"), key_str("a"))
+    let c = with_key(text("B"), key_str("b"))
+    b.attach_root(column_min([a, c]))?
+    let _ = b.pump_frame(dt())?
+    let col = b.find_by_tag(widget_tag_column()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let col_el = b.element(col).unwrap_or(Element {})
+    assert col_el.children.len() == 2
+    let first = col_el.children[0]
+    let second = col_el.children[1]
+    let first_rid = b.element(first).unwrap_or(Element {}).render_object_id
+    let second_rid = b.element(second).unwrap_or(Element {}).render_object_id
+    let a2 = with_key(text("A"), key_str("a"))
+    let c2 = with_key(text("B"), key_str("b"))
+    b.attach_root(column_min([c2, a2]))?
+    let col2 = b.element(col).unwrap_or(Element {})
+    assert col2.children.len() == 2
+    assert col2.children[0] == second
+    assert col2.children[1] == first
+    assert b.element(first).unwrap_or(Element {}).render_object_id == first_rid
+    assert b.element(second).unwrap_or(Element {}).render_object_id == second_rid
+}
+
+test "build_scope: parent rebuilds before dirty child; unmounted dirty elements are skipped" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(column_min([text("a"), text("b")])))?
+    let _ = b.pump_frame(dt())?
+    let parent = b.find_by_tag(widget_tag_center()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    let child = b.find_by_tag(widget_tag_text()).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.mark_element_dirty(child)
+    b.mark_element_dirty(parent)
+    let order = b.rebuild_dirty_now()?
+    assert order.len() >= 2
+    assert order[0] == parent
+    // After rebuild both are clean.
+    assert !b.element(parent).unwrap_or(Element {}).dirty
+    assert !b.element(child).unwrap_or(Element {}).dirty
+}
+
+// ---------------------------------------------------------------------------
+// Headless counter parity vs counter_tap_trace.json
+// ---------------------------------------------------------------------------
+
+test "counter parity: initial render matches counter_tap_trace.json" {
+    let app = CounterApp.new()
+    app.attach()?
+    let frame = app.pump_frame(dt())?
+    // fixture initial.countText / frameCount
+    assert frame.frame_number == 1
+    assert has_text(frame.display_list, "0")
+    assert has_text(frame.display_list, "Increment")
+    // fixture initial.layout.incrementButton.rect 340,283,460,331
+    let button = button_node(frame.semantics_update)
+    let .Some(btn) = button else {
+        assert false
+        return
+    }
+    assert btn.rect == rect(340.0, 283.0, 460.0, 331.0)
+    // fixture initial.semantics: count label "0"; button "Increment\nIncrement" value "0"
+    let nodes = interesting_semantics(frame.semantics_update)
+    assert nodes.len() == 2
+    assert nodes[0].label == "0" && nodes[0].value == "" && !nodes[0].flags.is_button
+    assert nodes[1].label == "Increment\nIncrement" && nodes[1].value == "0" && nodes[1].flags.is_button
+    // fixture taps[0].location is the button center (400, 307)
+    assert btn.rect.center() == pulse_geometry.Offset.new(400.0, 307.0)
+}
+
+test "counter parity: tap, second tap, and adversarial outside tap" {
+    let app = CounterApp.new()
+    app.attach()?
+    let initial = app.pump_frame(dt())?
+    assert initial.frame_number == 1
+
+    let center = pulse_geometry.Offset.new(400.0, 307.0)
+    let tap1 = app.tap(center)
+    // fixture taps[0].gestureSequence
+    assert tap_kinds(tap1) == tap_kind_list([.Down, .Up, .Tap])
+    assert app.count() == 1
+    // setState schedules a frame; paint is not synchronous.
+    assert app.has_scheduled_frame()
+    assert has_text(app.last_display_list(), "0")
+    let frame2 = app.pump_frame(dt())?
+    assert frame2.frame_number == 2
+    assert has_text(frame2.display_list, "1")
+    assert !has_text(frame2.display_list, "0")
+    assert value_changed(frame2.semantics_update, "0", "1")
+    let btn1 = button_node(frame2.semantics_update).unwrap_or(pulse_semantics.SemanticsData {
+        id: pulse_foundation.NODE_ID_NONE,
+        rect: pulse_geometry.RECT_ZERO,
+        label: "",
+        value: "",
+        hint: "",
+        flags: pulse_semantics.SemanticsFlags {},
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    })
+    assert btn1.value == "1"
+
+    let tap2 = app.tap(center)
+    assert tap_kinds(tap2) == tap_kind_list([.Down, .Up, .Tap])
+    assert app.count() == 2
+    let frame3 = app.pump_frame(dt())?
+    assert frame3.frame_number == 3
+    assert has_text(frame3.display_list, "2")
+    assert value_changed(frame3.semantics_update, "1", "2")
+
+    // fixture adversarialTapOutside location (700, 550)
+    let outside = pulse_geometry.Offset.new(700.0, 550.0)
+    let missed = app.tap(outside)
+    assert missed.is_empty()
+    assert !app.has_scheduled_frame()
+    assert app.count() == 2
+    assert has_text(app.last_display_list(), "2")
+    let still = button_node(app.last_semantics()).unwrap_or(pulse_semantics.SemanticsData {
+        id: pulse_foundation.NODE_ID_NONE,
+        rect: pulse_geometry.RECT_ZERO,
+        label: "",
+        value: "",
+        hint: "",
+        flags: pulse_semantics.SemanticsFlags {},
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    })
+    assert still.value == "2"
+    // Pumping without a scheduled frame does not advance the frame number.
+    let idle = app.pump_frame(dt())?
+    assert idle.frame_number == 3
+}
+
+priv fn tap_kind_list(xs: [TapKind]) -> Vec<TapKind> {
+    let out = Vec.new<TapKind>()
+    for x in xs {
+        out.push(x)
+    }
+    out
+}
+
+priv fn column_min(children: [WidgetNode]) -> WidgetNode {
+    let list = Vec.new<WidgetNode>()
+    for c in children {
+        list.push(c.clone())
+    }
+    column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Center, move list)
+}

@@ -1,6 +1,31 @@
 namespace pulse_widgets
 
-/// Placeholder marker replaced by T-009 (Widget/Element/State/BuildOwner/WidgetsBinding + Milestone 1 widgets).
+// pulse_widgets: Blood port of Flutter's Widget / Element / State / BuildOwner /
+// WidgetsBinding and the Milestone 1 counter widgets.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   widgets/framework.dart         -> widget.blood, framework.blood, binding.blood
+//   widgets/basic.dart             -> widget.blood (Padding, Align, Center, SizedBox,
+//                                     ConstrainedBox, Column, Row, Semantics)
+//   widgets/text.dart              -> Text -> RenderParagraph
+//   widgets/gesture_detector.dart  -> GestureDetector -> PointerListener + TapGestureRecognizer
+//   widgets/binding.dart           -> WidgetsBinding.drawFrame pipeline
+//   widgets/container.dart         -> DecoratedBox, Container.build expansion
+//
+// API mapping (Dart -> Blood):
+//   Widget subclasses                 -> WidgetKind variants on WidgetNode
+//   Widget.canUpdate                  -> can_update
+//   Element / RenderObjectElement     -> Element in a NodeId slab
+//   BuildOwner                        -> BuildOwner + WidgetsBinding.build_scope
+//   State.setState                    -> mark_state_dirty (schedules a frame)
+//   WidgetsBinding.drawFrame          -> pump_frame / handle_draw_frame
+//   GestureDetector callbacks         -> ActionTap { action_id, kind }
+//   StatefulWidget / State            -> StatefulHost + host tree/count tables
+//
+// Deviations are listed in docs/evidence/T-009.md.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     pulse_rendering.package_ready()
 }
