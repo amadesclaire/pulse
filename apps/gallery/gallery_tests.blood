@@ -1,0 +1,316 @@
+namespace pulse_gallery_app
+
+// Integration tests for the Pulse Gallery showcase (T-028).
+//
+// Each test builds its own deterministic GalleryApp (800x600, dpr 1.0, FakeClock
+// 16 ms pumps, flutter_test font metrics, white background) and drives the real
+// PulseEngine pipeline. Expected behaviour traces back to the pinned Flutter
+// reference and the individual package contracts (see docs/evidence/T-020..T-027).
+
+fn raster(move app: GalleryApp) -> GalleryApp {
+    app.engine.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    app
+}
+
+fn surface_of(frame: pulse_engine.EngineFrame) -> pulse_rasterizer.Surface {
+    match frame.surface {
+        .Some(s) => s.clone(),
+        .None => pulse_rasterizer.Surface.new(0, 0, pulse_display_list.COLOR_WHITE),
+    }
+}
+
+fn first_item(dl: pulse_display_list.DisplayList) -> str {
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            if text.contains("Item ") { return text.clone() }
+        }
+    }
+    ""
+}
+
+fn pump(mut app: GalleryApp) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    app.pump(ms(16))?
+}
+
+// ---------------------------------------------------------------------------
+// Screens
+// ---------------------------------------------------------------------------
+
+test "home screen boots with M3 Scaffold, AppBar and four navigation buttons" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    assert f.did_paint && f.frame_number == 1
+    assert app.route() == "/"
+    assert has_text(f.display_list, "Pulse Gallery")
+    assert has_text(f.display_list, "Counter Demo")
+    assert has_text(f.display_list, "Cupertino Demo")
+    assert has_text(f.display_list, "List & Input")
+    assert has_text(f.display_list, "Toggle Theme")
+    let header = false
+    for n in f.semantics_update.nodes {
+        if n.flags.is_header && n.label == "Pulse Gallery" {
+            header = true
+            assert n.rect.height() == 56.0
+        }
+    }
+    assert header
+}
+
+test "all four routes render their own screen" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/counter")?
+    let f1 = pump(mut app)?
+    assert app.route() == "/counter" && has_text(f1.display_list, "Count 0")
+    app.navigate("/cupertino")?
+    let f2 = pump(mut app)?
+    assert app.route() == "/cupertino" && has_text(f2.display_list, "Cupertino")
+    app.navigate("/list_and_input")?
+    let f3 = pump(mut app)?
+    assert app.route() == "/list_and_input" && has_text(f3.display_list, "List & Input")
+    assert count_text(f3.display_list, "Item ") > 0
+}
+
+test "navigation push and pop maintain the NavigatorState stack" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    assert app.engine.navigator.history_len() == 1
+    app.navigate("/counter")?
+    assert app.engine.navigator.history_len() == 2
+    app.navigate("/cupertino")?
+    assert app.engine.navigator.history_len() == 3
+    assert app.route() == "/cupertino"
+    app.navigate_back()?
+    assert app.engine.navigator.history_len() == 2 && app.route() == "/counter"
+    app.navigate_back()?
+    assert app.engine.navigator.history_len() == 1 && app.route() == "/"
+    assert !app.engine.navigator.can_pop()
+}
+
+test "counter screen increments via FAB and button, checkbox and switch toggle" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/counter")?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Count 0") && has_text(f.display_list, "Enable") && has_text(f.display_list, "Alerts")
+    assert find_button(f.semantics_update, "Add").is_some()
+
+    let taps = tap_button(mut app, f.semantics_update, "Add")
+    let f = pump(mut app)?
+    assert did_tap(taps, COUNTER_ACTION) && app.count() == 1 && has_text(f.display_list, "Count 1")
+
+    let taps = tap_button(mut app, f.semantics_update, "Count 1")
+    let f = pump(mut app)?
+    assert did_tap(taps, COUNTER_ACTION) && app.count() == 2 && has_text(f.display_list, "Count 2")
+
+    let taps = tap_label(mut app, f.semantics_update, "Enable")
+    let f = pump(mut app)?
+    assert did_tap(taps, CHECK_ACTION) && node_value(f.semantics_update, "Enable") == .Some("checked")
+
+    let taps = tap_label(mut app, f.semantics_update, "Enable")
+    let f = pump(mut app)?
+    assert did_tap(taps, CHECK_ACTION) && node_value(f.semantics_update, "Enable") == .Some("unchecked")
+
+    let taps = tap_label(mut app, f.semantics_update, "Alerts")
+    let f = pump(mut app)?
+    assert did_tap(taps, SWITCH_ACTION) && node_value(f.semantics_update, "Alerts") == .Some("on")
+}
+
+test "cupertino screen renders nav bar, button and switch; switch toggles" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/cupertino")?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Cupertino")
+    let header = false
+    for n in f.semantics_update.nodes {
+        if n.flags.is_header && n.label == "Cupertino" {
+            header = true
+            assert n.rect.height() == 44.0
+        }
+    }
+    assert header
+    assert find_button(f.semantics_update, "Back").is_some()
+    assert find_label(f.semantics_update, "Wi-Fi").is_some()
+    assert node_value(f.semantics_update, "Wi-Fi") == .Some("off")
+
+    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")
+    let f = pump(mut app)?
+    assert did_tap(taps, CUP_SWITCH_ACTION) && node_value(f.semantics_update, "Wi-Fi") == .Some("on")
+
+    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")
+    let f = pump(mut app)?
+    assert did_tap(taps, CUP_SWITCH_ACTION) && node_value(f.semantics_update, "Wi-Fi") == .Some("off")
+
+    let taps = tap_button(mut app, f.semantics_update, "Back")
+    app.navigate_back()?
+    let _ = pump(mut app)?
+    assert did_tap(taps, BACK_ACTION) && app.route() == "/"
+}
+
+test "10000-item list is virtualized and scrolling changes the visible rows" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/list_and_input")?
+    let f = pump(mut app)?
+    let rows = count_text(f.display_list, "Item ")
+    assert rows > 0 && rows <= 20
+    let before = first_item(f.display_list)
+    assert before == "Item 0"
+
+    let _ = app.scroll.apply_user_drag(-9000.0)
+    app.refresh()?
+    let f = pump(mut app)?
+    assert app.scroll.position.metrics.pixels > 0.0
+    let after = first_item(f.display_list)
+    assert after != "Item 0"
+    assert after != ""
+}
+
+test "text field focuses, types, backspaces and IME commits" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/list_and_input")?
+    let _ = pump(mut app)?
+    assert !app.text_field.focused
+
+    app.focus_text_field()
+    assert app.text_field.focused && app.engine.focus.primary_focus() == .Some(app.text_field.id)
+
+    let ev_h = pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO)
+    let ev_i = pulse_services.KeyEvent.down(0, .Some("i"), pulse_foundation.DURATION_ZERO)
+    let r1 = app.text_field.handle_key_event(mut app.engine.keyboard, ev_h, mut app.clipboard)
+    let r2 = app.text_field.handle_key_event(mut app.engine.keyboard, ev_i, mut app.clipboard)
+    assert r1.handled && r2.handled
+    assert app.text_field.controller.text() == "Hi"
+    app.refresh()?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Hi")
+
+    app.text_field.handle_ime_composing("字")
+    assert app.text_field.controller.text() == "Hi字"
+    app.text_field.commit_ime_text("字")
+    assert app.text_field.controller.text() == "Hi字"
+    assert !app.text_field.controller.composing().is_valid()
+    app.refresh()?
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Hi字")
+
+    let bs = pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_BACKSPACE, .None, pulse_foundation.DURATION_ZERO)
+    let _ = app.text_field.handle_key_event(mut app.engine.keyboard, bs, mut app.clipboard)
+    assert app.text_field.controller.text() == "Hi"
+}
+
+test "tap to focus works on a non-empty text field" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.text_field.controller.set_text("hello")
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/list_and_input")?
+    let f = pump(mut app)?
+    let taps = tap_label(mut app, f.semantics_update, "Search")
+    let focused = false
+    for t in taps {
+        if t.kind == pulse_widgets.TapKind.Tap {
+            if app.text_field.handle_tap(mut app.engine.focus, TEXT_FIELD_ACTION, t) { focused = true }
+        }
+    }
+    assert focused
+    assert app.text_field.focused
+    assert app.engine.focus.primary_focus() == .Some(app.text_field.id)
+}
+
+test "locale toggle flips RTL and localizes labels" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    assert app.engine.dispatcher.locale().language_code == "en"
+    assert app.engine.dispatcher.text_direction() == pulse_display_list.TextDirection.Ltr
+    app.navigate("/list_and_input")?
+    let _ = pump(mut app)?
+    assert find_label(pump(mut app)?.semantics_update, "Search").is_some()
+
+    app.toggle_locale()?
+    let f = pump(mut app)?
+    assert app.engine.dispatcher.locale().language_code == "ar"
+    assert app.engine.dispatcher.text_direction() == pulse_display_list.TextDirection.Rtl
+    assert has_text(f.display_list, "رجوع")
+    assert find_label(f.semantics_update, "بحث").is_some()
+
+    app.toggle_locale()?
+    let f = pump(mut app)?
+    assert app.engine.dispatcher.locale().language_code == "en"
+    assert app.engine.dispatcher.text_direction() == pulse_display_list.TextDirection.Ltr
+    assert has_text(f.display_list, "Back")
+}
+
+test "theme toggle switches light/dark and changes surface pixels" {
+    let app = raster(GalleryApp.new(800.0, 600.0))
+    app.refresh()?
+    let f = pump(mut app)?
+    let light = surface_of(f).fnv1a_hash()
+    assert !app.engine.dispatcher.configuration().platform_brightness_dark
+
+    app.toggle_theme()?
+    let f = pump(mut app)?
+    let dark = surface_of(f).fnv1a_hash()
+    assert app.engine.dispatcher.configuration().platform_brightness_dark
+    assert dark != light
+}
+
+test "hot reload reassemble preserves counter state and applies new code" {
+    let app = GalleryApp.new(800.0, 600.0)
+    app.refresh()?
+    let _ = pump(mut app)?
+    app.navigate("/counter")?
+    let f = pump(mut app)?
+    for _i in 0..3 {
+        let taps = tap_button(mut app, f.semantics_update, "Add")
+        assert did_tap(taps, COUNTER_ACTION)
+        f = pump(mut app)?
+    }
+    assert app.count() == 3 && has_text(f.display_list, "Count 3")
+
+    // Empty-patch reassemble: same code, same pixels, state kept.
+    let f = app.engine.reassemble()?
+    assert app.count() == 3 && has_text(f.display_list, "Count 3")
+
+    // Hot reload v2: new build, kept state.
+    let patch = pulse_engine.HotReloadPatch.new()
+    patch.stateful_widgets.push(pulse_engine.StatefulRegistration { tag: COUNTER_TAG, spec: pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: counter_build_v2 } })
+    let f = app.engine.hot_reload(move patch)?
+    assert app.count() == 3
+    assert has_text(f.display_list, "Items: 3")
+    assert !has_text(f.display_list, "Count 3")
+    // Both the empty-patch reassemble and the hot reload increment the counter.
+    assert app.engine.reassemble_count() == 2
+}
+
+test "GoldenDiff surface verification across screens and theme" {
+    let app = raster(GalleryApp.new(800.0, 600.0))
+    app.refresh()?
+    let home1 = surface_of(pump(mut app)?)
+    let home2 = surface_of(app.engine.reassemble()?)
+
+    // Identical reassemble produces a matching surface.
+    let same = pulse_rasterizer.GoldenDiff.diff_surfaces(home1, home2, 0)
+    assert same.matches && same.differing_pixels == 0
+
+    app.toggle_theme()?
+    let dark = surface_of(pump(mut app)?)
+    let theme_diff = pulse_rasterizer.GoldenDiff.diff_surfaces(home1, dark, 0)
+    assert !theme_diff.matches && theme_diff.differing_pixels > 0
+
+    app.toggle_theme()?
+    app.navigate("/counter")?
+    let counter = surface_of(pump(mut app)?)
+    let screen_diff = pulse_rasterizer.GoldenDiff.diff_surfaces(home1, counter, 0)
+    assert !screen_diff.matches && screen_diff.differing_pixels > 0
+}

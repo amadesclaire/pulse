@@ -1,14 +1,520 @@
 namespace pulse_gallery_app
 
-/// Placeholder marker replaced by T-028 (Full Pulse Showcase & Integration Test App).
-pub fn gallery_ready() -> bool {
-    pulse_engine.engine_ready()
+// Pulse Gallery Showcase & End-to-End Integration App (T-028).
+//
+// A multi-route showcase that exercises every Pulse framework package together:
+//   pulse_engine        PulseEngine runtime shell + PlatformDispatcher + hot reload
+//   pulse_navigation    NavigatorState route stack (push/pop/current_route)
+//   pulse_material      M3 Scaffold/AppBar/Card/ElevatedButton/FAB/Checkbox/Switch
+//   pulse_cupertino     CupertinoPageScaffold/CupertinoNavigationBar/Button/Switch
+//   pulse_scrolling     virtualized 10,000-row ListView + ScrollController
+//   pulse_text_input    TextField focus + keyboard typing + IME commit
+//   pulse_localizations en/ar locale resolution + RTL text direction
+//   pulse_rasterizer    SoftwareRasterizer surface pixel hashes + GoldenDiff
+//
+// Ownership model: the engine's dispatcher is the source of truth for the
+// platform context (viewport, brightness, locale), and `navigator` is the source
+// of truth for the route stack. Interactive widget state that fits a `i64` lives
+// in StatefulHosts (counter, checkbox, switches); the TextField text and the
+// scroll offset are owned by `GalleryApp` because Blood has no capturing closures
+// and StatefulHost state is typed `i64`. `build_tree` reads all of them and
+// `refresh` re-mounts the tree through `PulseEngine.mount_widget`, so every
+// interaction is a real build -> layout -> paint -> semantics pass.
+//
+// Documented deviations are in docs/evidence/T-028.md.
+
+// ---------------------------------------------------------------------------
+// IDs, tags and actions
+// ---------------------------------------------------------------------------
+
+pub const COUNTER_STATE: u64 = 1
+pub const COUNTER_TAG: u64 = 1
+pub const COUNTER_ACTION: u64 = 1
+pub const CHECK_STATE: u64 = 2
+pub const CHECK_TAG: u64 = 2
+pub const CHECK_ACTION: u64 = 2
+pub const SWITCH_STATE: u64 = 3
+pub const SWITCH_TAG: u64 = 3
+pub const SWITCH_ACTION: u64 = 3
+pub const CUP_SWITCH_STATE: u64 = 4
+pub const CUP_SWITCH_TAG: u64 = 4
+pub const CUP_SWITCH_ACTION: u64 = 4
+
+pub const NAV_COUNTER: u64 = 10
+pub const NAV_CUPERTINO: u64 = 11
+pub const NAV_LIST: u64 = 12
+pub const THEME_TOGGLE: u64 = 20
+pub const LOCALE_TOGGLE: u64 = 21
+pub const BACK_ACTION: u64 = 22
+pub const TEXT_FIELD_ACTION: u64 = 50
+
+pub const ITEM_COUNT: u64 = 10000
+pub const ITEM_EXTENT: f64 = 30.0
+pub const LIST_VIEWPORT: f64 = 300.0
+pub const LIST_CACHE: f64 = 30.0
+
+// ---------------------------------------------------------------------------
+// StatefulHost builders (fixed light theme; see evidence T-028 deviations)
+// ---------------------------------------------------------------------------
+
+fn increment(state: i64) -> i64 {
+    state + 1
+}
+
+fn toggle(state: i64) -> i64 {
+    if state == 0 { 1 } else { 0 }
+}
+
+/// Counter button v1: an M3 `ElevatedButton` whose label carries the count.
+fn counter_build(state: i64) -> pulse_widgets.WidgetNode {
+    pulse_material.elevated_button("Count $state", COUNTER_ACTION, true, pulse_material.ThemeData.light())
+}
+
+/// Counter button v2 (the "edited source" after hot reload): different label and
+/// dark theme, so a hot reload visibly changes the button while the count survives.
+fn counter_build_v2(state: i64) -> pulse_widgets.WidgetNode {
+    pulse_material.elevated_button("Items: $state", COUNTER_ACTION, true, pulse_material.ThemeData.dark())
+}
+
+fn check_build(state: i64) -> pulse_widgets.WidgetNode {
+    pulse_material.material_checkbox(state == 1, "Enable", CHECK_ACTION, pulse_material.ThemeData.light())
+}
+
+fn switch_build(state: i64) -> pulse_widgets.WidgetNode {
+    pulse_material.material_switch(state == 1, "Alerts", SWITCH_ACTION, pulse_material.ThemeData.light())
+}
+
+fn cup_switch_build(state: i64) -> pulse_widgets.WidgetNode {
+    pulse_cupertino.cupertino_switch(state == 1, "Wi-Fi", CUP_SWITCH_ACTION, pulse_cupertino.CupertinoThemeData.light())
+}
+
+// ---------------------------------------------------------------------------
+// Screen builders
+// ---------------------------------------------------------------------------
+
+fn build_home(theme: pulse_material.ThemeData, loc: pulse_localizations.MaterialLocalizations, dark: bool) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.text(loc.search_field_label))
+    children.push(pulse_widgets.text(if dark { "Theme: dark" } else { "Theme: light" }))
+    children.push(pulse_material.elevated_button("Toggle Theme", THEME_TOGGLE, true, theme))
+    children.push(pulse_material.elevated_button("Counter Demo", NAV_COUNTER, true, theme))
+    children.push(pulse_material.elevated_button("Cupertino Demo", NAV_CUPERTINO, true, theme))
+    children.push(pulse_material.elevated_button("List & Input", NAV_LIST, true, theme))
+    let body = pulse_widgets.padding(pulse_geometry.EdgeInsets.all(16.0),
+        pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+            pulse_rendering.CrossAxisAlignment.Start, move children))
+    pulse_material.material_scaffold(.Some(pulse_material.material_app_bar("Pulse Gallery", theme)), move body, .None, theme)
+}
+
+fn build_counter(theme: pulse_material.ThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.stateful_host(COUNTER_STATE, COUNTER_TAG))
+    children.push(pulse_widgets.stateful_host(CHECK_STATE, CHECK_TAG))
+    children.push(pulse_widgets.stateful_host(SWITCH_STATE, SWITCH_TAG))
+    children.push(pulse_material.elevated_button("Back", BACK_ACTION, true, theme))
+    let body = pulse_material.material_card(
+        pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+            pulse_rendering.CrossAxisAlignment.Center, move children), theme)
+    pulse_material.material_scaffold(.Some(pulse_material.material_app_bar("Counter", theme)), move body,
+        .Some(pulse_material.floating_action_button("Add", "+", COUNTER_ACTION, theme)), theme)
+}
+
+fn build_cupertino(ctheme: pulse_cupertino.CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_cupertino.cupertino_button("Back", BACK_ACTION, true, true, ctheme))
+    children.push(pulse_widgets.stateful_host(CUP_SWITCH_STATE, CUP_SWITCH_TAG))
+    let body = pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Center, move children)
+    pulse_cupertino.cupertino_page_scaffold(.Some(pulse_cupertino.cupertino_navigation_bar("Cupertino", ctheme)), body, ctheme)
+}
+
+fn build_list_and_input(app: GalleryApp, theme: pulse_material.ThemeData, loc: pulse_localizations.MaterialLocalizations) -> pulse_widgets.WidgetNode {
+    let style = theme.text_theme.body_large
+    let field = pulse_text_input.build_text_field_widget(app.text_field.controller, app.text_field.focused,
+        loc.search_field_label, false, TEXT_FIELD_ACTION, style)
+    let field_box = pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
+        color: .Some(theme.color_scheme.surface_container_highest),
+        border_radius: .Some(pulse_geometry.Radius.circular(8.0)),
+    }, pulse_widgets.padding(pulse_geometry.EdgeInsets.all(12.0), field))
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(pulse_widgets.sized_box(.None, .Some(56.0), field_box))
+    children.push(pulse_material.elevated_button(loc.back_button_tooltip, BACK_ACTION, true, theme))
+    children.push(pulse_material.elevated_button("Toggle Locale", LOCALE_TOGGLE, true, theme))
+    children.push(pulse_scrolling.build_list_view_widget(ITEM_COUNT, ITEM_EXTENT,
+        app.scroll.position.metrics.pixels, LIST_VIEWPORT, LIST_CACHE))
+    let body = pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Start, move children)
+    pulse_material.material_scaffold(.Some(pulse_material.material_app_bar("List & Input", theme)), move body, .None, theme)
+}
+
+// ---------------------------------------------------------------------------
+// GalleryApp
+// ---------------------------------------------------------------------------
+
+pub struct GalleryApp {
+    pub engine: pulse_engine.PulseEngine
+    pub text_field: pulse_text_input.TextFieldState
+    pub scroll: pulse_scrolling.ScrollController
+    clipboard: str
+}
+
+pub fn GalleryApp.new(w: f64, h: f64) -> GalleryApp {
+    let e = pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(w, h), 1.0))
+    let supported = Vec.new<pulse_localizations.Locale>()
+    supported.push(pulse_localizations.Locale.new("en"))
+    supported.push(pulse_localizations.Locale.new("ar"))
+    e.set_supported_locales(move supported)
+    e.register_stateful_widget(COUNTER_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: counter_build })
+    e.register_stateful_widget(CHECK_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: check_build })
+    e.register_stateful_widget(SWITCH_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: switch_build })
+    e.register_stateful_widget(CUP_SWITCH_TAG, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: cup_switch_build })
+    e.register_tap_handler(COUNTER_ACTION, pulse_widgets.TapHandler { state_id: COUNTER_STATE, on_tap: increment })
+    e.register_tap_handler(CHECK_ACTION, pulse_widgets.TapHandler { state_id: CHECK_STATE, on_tap: toggle })
+    e.register_tap_handler(SWITCH_ACTION, pulse_widgets.TapHandler { state_id: SWITCH_STATE, on_tap: toggle })
+    e.register_tap_handler(CUP_SWITCH_ACTION, pulse_widgets.TapHandler { state_id: CUP_SWITCH_STATE, on_tap: toggle })
+    let focus_id = e.focus.register_node(pulse_text_input.FocusNode.new("gallery-search"))
+    let tf = pulse_text_input.TextFieldState.new(focus_id, "")
+    let max_extent = ITEM_COUNT.to_f64() * ITEM_EXTENT - LIST_VIEWPORT
+    let sc = pulse_scrolling.ScrollController.new(0.0, pulse_scrolling.ScrollPhysics.new(.Clamping), LIST_VIEWPORT, max_extent)
+    GalleryApp { engine: e, text_field: tf, scroll: sc, clipboard: "" }
+}
+
+fn GalleryApp.build_tree(app: GalleryApp) -> pulse_widgets.WidgetNode {
+    let route = match app.engine.navigator.current_route() {
+        .Some(r) => r.settings.name.clone().unwrap_or("/"),
+        .None => "/",
+    }
+    let dark = app.engine.dispatcher.configuration().platform_brightness_dark
+    let material_theme = if dark { pulse_material.ThemeData.dark() } else { pulse_material.ThemeData.light() }
+    let loc = app.engine.dispatcher.localizations.material
+    match route {
+        "/counter" => build_counter(material_theme),
+        "/cupertino" => build_cupertino(if dark { pulse_cupertino.CupertinoThemeData.dark() } else { pulse_cupertino.CupertinoThemeData.light() }),
+        "/list_and_input" => build_list_and_input(app, material_theme, loc),
+        _ => build_home(material_theme, loc, dark),
+    }
+}
+
+/// Re-render the current route through `PulseEngine.mount_widget`. StatefulHost
+/// state survives because hosts with the same tag and state_id are reconciled in
+/// place.
+pub fn GalleryApp.refresh(mut app: GalleryApp) fails { pulse_foundation.FoundationError } {
+    let tree = app.build_tree()
+    app.engine.mount_widget(move tree)?
+}
+
+pub fn GalleryApp.pump(mut app: GalleryApp, dt: pulse_foundation.Duration) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    app.engine.pump_frame(dt)?
+}
+
+pub fn GalleryApp.count(app: GalleryApp) -> i64 {
+    app.engine.state(COUNTER_STATE).unwrap_or(0)
+}
+
+pub fn GalleryApp.route(app: GalleryApp) -> str {
+    match app.engine.navigator.current_route() {
+        .Some(r) => r.settings.name.clone().unwrap_or("/"),
+        .None => "/",
+    }
+}
+
+pub fn GalleryApp.navigate(mut app: GalleryApp, name: str) fails { pulse_foundation.FoundationError } {
+    let _id = app.engine.navigator.push(pulse_navigation.RouteSettings.new(.Some(name.clone()), .None))
+    app.refresh()?
+}
+
+pub fn GalleryApp.navigate_back(mut app: GalleryApp) fails { pulse_foundation.FoundationError } {
+    let _ = app.engine.navigator.pop(.None)
+    app.refresh()?
+}
+
+pub fn GalleryApp.toggle_theme(mut app: GalleryApp) fails { pulse_foundation.FoundationError } {
+    let dark = !app.engine.dispatcher.configuration().platform_brightness_dark
+    app.engine.set_platform_brightness(dark)
+    app.refresh()?
+}
+
+pub fn GalleryApp.toggle_locale(mut app: GalleryApp) fails { pulse_foundation.FoundationError } {
+    if app.engine.dispatcher.locale().language_code == "ar" {
+        app.engine.set_locale(pulse_localizations.Locale.new("en"))
+    } else {
+        app.engine.set_locale(pulse_localizations.Locale.new("ar"))
+    }
+    app.refresh()?
+}
+
+// ---------------------------------------------------------------------------
+// Interaction helpers
+// ---------------------------------------------------------------------------
+
+pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let down = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
+    let up = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
+    let all = Vec.new<pulse_widgets.ActionTap>()
+    for t in down { all.push(t.clone()) }
+    for t in up { all.push(t.clone()) }
+    all
+}
+
+/// Tap the center of the first semantics node with `label`, returning the taps.
+pub fn tap_label(mut app: GalleryApp, update: pulse_semantics.SemanticsUpdate, label: str) -> Vec<pulse_widgets.ActionTap> {
+    match find_label(update, label) {
+        .Some(n) => app.tap_at(n.rect.center().dx, n.rect.center().dy),
+        .None => Vec.new<pulse_widgets.ActionTap>(),
+    }
+}
+
+/// Find a button semantics node whose label equals or contains `name`. The
+/// Cupertino button merges its label with the child text ("Back" -> "Back\nBack"),
+/// so a plain equality finder misses it; `contains` covers both Material (whose
+/// label is the merged child text) and Cupertino buttons.
+pub fn find_button(update: pulse_semantics.SemanticsUpdate, name: str) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.flags.is_button && (n.label == name || n.label.contains(name)) {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+/// Tap the center of the first button semantics node matching `name`.
+pub fn tap_button(mut app: GalleryApp, update: pulse_semantics.SemanticsUpdate, name: str) -> Vec<pulse_widgets.ActionTap> {
+    match find_button(update, name) {
+        .Some(n) => app.tap_at(n.rect.center().dx, n.rect.center().dy),
+        .None => Vec.new<pulse_widgets.ActionTap>(),
+    }
+}
+
+/// True when any tap event reports a completed `.Tap` for `action_id`.
+pub fn did_tap(taps: Vec<pulse_widgets.ActionTap>, action_id: u64) -> bool {
+    for t in taps {
+        if t.action_id == action_id && t.kind == pulse_widgets.TapKind.Tap { return true }
+    }
+    false
+}
+
+/// Request primary focus for the text field (`FocusNode.requestFocus` +
+/// `EditableText` focused state). The empty field has a zero-width tap target, so
+/// focus is requested programmatically; tap-to-focus on a non-empty field is
+/// exercised in gallery_tests.blood (mirroring the pulse_text_input test).
+pub fn GalleryApp.focus_text_field(mut app: GalleryApp) {
+    let _ = app.engine.focus.request_focus(app.text_field.id)
+    app.text_field.focused = true
+    app.text_field.controller.ensure_selection()
+}
+
+pub fn find_label(update: pulse_semantics.SemanticsUpdate, label: str) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.label == label {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+pub fn node_value(update: pulse_semantics.SemanticsUpdate, label: str) -> Option<str> {
+    match find_label(update, label) {
+        .Some(n) => .Some(n.value.clone()),
+        .None => .None,
+    }
+}
+
+pub fn texts_of(dl: pulse_display_list.DisplayList) -> Vec<str> {
+    let out = Vec.new<str>()
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            out.push(text.clone())
+        }
+    }
+    out
+}
+
+pub fn has_text(dl: pulse_display_list.DisplayList, want: str) -> bool {
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            if text == want { return true }
+        }
+    }
+    false
+}
+
+pub fn count_text(dl: pulse_display_list.DisplayList, prefix: str) -> u64 {
+    let n: u64 = 0
+    for op in dl.ops {
+        if op is .DrawText { text, .. } {
+            if text.contains(prefix) { n = n + 1 }
+        }
+    }
+    n
+}
+
+pub fn surface_hash(frame: pulse_engine.EngineFrame) -> u64 {
+    match frame.surface {
+        .Some(s) => s.fnv1a_hash(),
+        .None => 0,
+    }
+}
+
+pub fn ms(n: i64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(n)
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic headless walkthrough
+// ---------------------------------------------------------------------------
+
+struct Walk {
+    failed: u64
+    lines: Vec<str>
+}
+
+fn record(mut w: Walk, name: str, ok: bool) {
+    if !ok { w.failed = w.failed + 1 }
+    w.lines.push(if ok { "PASS  $name" } else { "FAIL  $name" })
+}
+
+fn dark_of(app: GalleryApp) -> bool {
+    app.engine.dispatcher.configuration().platform_brightness_dark
+}
+
+fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pulse_foundation.FoundationError } {
+    let w = Walk { failed: 0, lines: Vec.new<str>() }
+    let app = GalleryApp.new(800.0, 600.0)
+    app.engine.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    app.refresh()?
+
+    let f = app.pump(ms(16))?
+    let home_light = surface_hash(f)
+    record(mut w, "home first frame paints", f.did_paint && f.frame_number == 1)
+    record(mut w, "home shows navigation buttons", has_text(f.display_list, "Counter Demo") && has_text(f.display_list, "Cupertino Demo") && has_text(f.display_list, "List & Input") && has_text(f.display_list, "Toggle Theme"))
+    record(mut w, "home surface is non-empty", home_light != 0)
+
+    // -- Counter screen ------------------------------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Counter Demo")
+    let nav_ok = did_tap(taps, NAV_COUNTER)
+    app.navigate("/counter")?
+    let f = app.pump(ms(16))?
+    record(mut w, "navigation button fires", nav_ok)
+    record(mut w, "navigate to /counter", app.route() == "/counter")
+    let counter0 = surface_hash(f)
+    record(mut w, "counter screen renders Card+controls", has_text(f.display_list, "Count 0") && has_text(f.display_list, "Enable") && has_text(f.display_list, "Alerts") && has_text(f.display_list, "Counter"))
+    record(mut w, "counter screen differs from home", counter0 != home_light)
+
+    let taps = tap_button(mut app, f.semantics_update, "Add")
+    let fab_ok = did_tap(taps, COUNTER_ACTION)
+    let f = app.pump(ms(16))?
+    record(mut w, "FAB tap increments", fab_ok && app.count() == 1 && has_text(f.display_list, "Count 1"))
+    let counter1 = surface_hash(f)
+    record(mut w, "counter pixels change on increment", counter1 != counter0)
+
+    let taps = tap_button(mut app, f.semantics_update, "Count 1")
+    let btn_ok = did_tap(taps, COUNTER_ACTION)
+    let f = app.pump(ms(16))?
+    record(mut w, "ElevatedButton tap increments", btn_ok && app.count() == 2 && has_text(f.display_list, "Count 2"))
+
+    let taps = tap_label(mut app, f.semantics_update, "Enable")
+    let f = app.pump(ms(16))?
+    record(mut w, "Checkbox toggles to checked", did_tap(taps, CHECK_ACTION) && node_value(f.semantics_update, "Enable") == .Some("checked"))
+
+    let taps = tap_label(mut app, f.semantics_update, "Alerts")
+    let f = app.pump(ms(16))?
+    record(mut w, "Switch toggles to on", did_tap(taps, SWITCH_ACTION) && node_value(f.semantics_update, "Alerts") == .Some("on"))
+
+    // -- Hot reload preserving counter State ---------------------------------
+    let patch = pulse_engine.HotReloadPatch.new()
+    patch.stateful_widgets.push(pulse_engine.StatefulRegistration { tag: COUNTER_TAG, spec: pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: counter_build_v2 } })
+    let f = app.engine.hot_reload(move patch)?
+    record(mut w, "hot reload repaints", f.did_paint)
+    record(mut w, "hot reload preserves count 2", app.count() == 2)
+    record(mut w, "hot reload applies new code", has_text(f.display_list, "Items: 2") && !has_text(f.display_list, "Count 2"))
+    record(mut w, "hot reload changes pixels", surface_hash(f) != counter1)
+
+    // -- Back home + theme toggle -------------------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Back")
+    app.navigate_back()?
+    let f = app.pump(ms(16))?
+    record(mut w, "back returns home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+
+    let taps = tap_button(mut app, f.semantics_update, "Toggle Theme")
+    app.toggle_theme()?
+    let f = app.pump(ms(16))?
+    let home_dark = surface_hash(f)
+    record(mut w, "theme toggles to dark", did_tap(taps, THEME_TOGGLE) && dark_of(app))
+    record(mut w, "theme changes home pixels", home_dark != home_light)
+
+    // -- Cupertino screen ----------------------------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "Cupertino Demo")
+    app.navigate("/cupertino")?
+    let f = app.pump(ms(16))?
+    record(mut w, "navigate to /cupertino", did_tap(taps, NAV_CUPERTINO) && app.route() == "/cupertino")
+    record(mut w, "cupertino screen renders", has_text(f.display_list, "Cupertino") && has_text(f.display_list, "Back") && find_label(f.semantics_update, "Wi-Fi").is_some())
+
+    let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")
+    let f = app.pump(ms(16))?
+    record(mut w, "CupertinoSwitch toggles", did_tap(taps, CUP_SWITCH_ACTION) && node_value(f.semantics_update, "Wi-Fi") == .Some("on"))
+
+    let taps = tap_button(mut app, f.semantics_update, "Back")
+    app.navigate_back()?
+    let f = app.pump(ms(16))?
+    record(mut w, "cupertino back to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+
+    // -- List & input screen -------------------------------------------------
+    let taps = tap_button(mut app, f.semantics_update, "List & Input")
+    app.navigate("/list_and_input")?
+    let f = app.pump(ms(16))?
+    record(mut w, "navigate to /list_and_input", did_tap(taps, NAV_LIST) && app.route() == "/list_and_input")
+    let visible_rows = count_text(f.display_list, "Item ")
+    record(mut w, "10000-item list is virtualized", visible_rows > 0 && visible_rows <= 20)
+
+    app.focus_text_field()
+    app.refresh()?
+    let _ = app.pump(ms(16))?
+    record(mut w, "text field gains focus", app.text_field.focused && app.engine.focus.primary_focus().is_some())
+
+    let ev_h = pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO)
+    let ev_i = pulse_services.KeyEvent.down(0, .Some("i"), pulse_foundation.DURATION_ZERO)
+    let _ = app.text_field.handle_key_event(mut app.engine.keyboard, ev_h, mut app.clipboard)
+    let _ = app.text_field.handle_key_event(mut app.engine.keyboard, ev_i, mut app.clipboard)
+    app.refresh()?
+    let f = app.pump(ms(16))?
+    record(mut w, "keyboard typing reaches TextField", app.text_field.controller.text() == "Hi" && has_text(f.display_list, "Hi"))
+
+    app.text_field.handle_ime_composing("字")
+    app.text_field.commit_ime_text("字")
+    app.refresh()?
+    let f = app.pump(ms(16))?
+    let input_typed = surface_hash(f)
+    record(mut w, "IME commit appends text", app.text_field.controller.text() == "Hi字" && has_text(f.display_list, "Hi字"))
+
+    let _ = app.scroll.apply_user_drag(-9000.0)
+    app.refresh()?
+    let f = app.pump(ms(16))?
+    record(mut w, "scrolling advances the list", app.scroll.position.metrics.pixels > 0.0)
+    record(mut w, "scroll changes pixels", surface_hash(f) != input_typed)
+
+    let taps = tap_button(mut app, f.semantics_update, "Toggle Locale")
+    app.toggle_locale()?
+    let f = app.pump(ms(16))?
+    let input_ar = surface_hash(f)
+    record(mut w, "locale toggles to ar", did_tap(taps, LOCALE_TOGGLE) && app.engine.dispatcher.locale().language_code == "ar")
+    record(mut w, "RTL direction flips", app.engine.dispatcher.text_direction() == pulse_display_list.TextDirection.Rtl)
+    record(mut w, "localization localizes labels", has_text(f.display_list, "رجوع") && find_label(f.semantics_update, "بحث").is_some())
+    record(mut w, "locale changes pixels", input_ar != input_typed)
+
+    // -- Summary -------------------------------------------------------------
+    let summary = "Pulse Gallery walkthrough\n"
+    summary.push("steps=${w.lines.len()} failed=${w.failed}\n")
+    for line in w.lines {
+        summary.push(line)
+        summary.push("\n")
+    }
+    std.sys.Stdio.write_out(std.bytes.of_str(summary))?
+    w.failed == 0
 }
 
 pub fn main() -> u8 {
-    if gallery_ready() { 0 } else { 1 }
-}
-
-test "pulse_gallery_app baseline smoke" {
-    assert gallery_ready()
+    provide { std.sys.Host } {
+        if run_walkthrough() ?? false { 0 } else { 1 }
+    }
 }
