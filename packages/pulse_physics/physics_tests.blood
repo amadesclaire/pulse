@@ -337,3 +337,199 @@ test "Simulation enum evaluates any simulation polymorphically" {
     // is_done is forwarded to the underlying simulation (endDistance 0 => always done).
     assert Simulation.is_done(clamped, 0.0)
 }
+
+// ---------------------------------------------------------------------------
+// Unified Simulation enum: shared tolerance (upstream `Simulation.tolerance`)
+// ---------------------------------------------------------------------------
+
+test "Simulation.tolerance getter and set_tolerance round-trip" {
+    let sim = Simulation.Spring(SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0), 0.0, 1.0, 0.0))
+    assert Simulation.tolerance(sim) == TOLERANCE_DEFAULT
+    let updated = Simulation.set_tolerance(move sim, Tolerance { velocity: 2.0 })
+    assert Simulation.tolerance(updated).velocity == 2.0
+    assert Simulation.tolerance(updated).distance == 0.001
+
+    // Setting tolerance on a BoundedFriction reaches the inner FrictionSimulation.
+    let bounded = Simulation.BoundedFriction(BoundedFrictionSimulation.new(0.3, 100.0, 400.0, 50.0, 150.0))
+    let updated2 = Simulation.set_tolerance(move bounded, Tolerance { velocity: 9.0 })
+    assert Simulation.tolerance(updated2).velocity == 9.0
+    assert Simulation.is_done(updated2, 3.0)
+}
+
+// ---------------------------------------------------------------------------
+// newton_test.dart (packages/flutter/test/physics/newton_test.dart)
+// ---------------------------------------------------------------------------
+// `BouncingScrollSimulation` cases (test_kinetic_scroll, scroll_with_inf_edge_ends,
+// over/under scroll spring) live in widgets/overscroll_indicator.dart, not physics/,
+// and are out of scope for this ticket.
+
+test "newton: test_friction" {
+    let friction = FrictionSimulation.new(0.3, 100.0, 400.0)
+    friction.tolerance = Tolerance { velocity: 1.0 }
+
+    assert !friction.is_done(0.0)
+    assert friction.x(0.0) == 100.0
+    assert friction.dx(0.0) == 400.0
+
+    assert friction.x(1.0) > 330.0 && friction.x(1.0) < 335.0
+
+    assert friction.dx(1.0) == 120.0
+    assert friction.dx(2.0) == 36.0
+    assert close_to(friction.dx(3.0), 10.8, 1.0e-9)
+    assert friction.dx(4.0) < 3.5
+
+    assert friction.is_done(5.0)
+    assert friction.x(5.0) > 431.0 && friction.x(5.0) < 432.0
+}
+
+test "newton: test_friction_through" {
+    // Use a normal FrictionSimulation to generate start and end velocity and
+    // positions with drag = 0.025.
+    let start_position = 10.0
+    let start_velocity = 600.0
+    let base = FrictionSimulation.new(0.025, start_position, start_velocity)
+    let end_position = base.x(1.0)
+    let end_velocity = base.dx(1.0)
+    assert end_position > start_position
+    assert end_velocity < start_velocity
+
+    let friction = FrictionSimulation.through(start_position, end_position, start_velocity, end_velocity)
+    assert !friction.is_done(0.0)
+    assert friction.x(0.0) == 10.0
+    assert friction.dx(0.0) == 600.0
+    assert friction.is_done(1.0 + 1.0e-10)
+    assert close_to(friction.x(1.0), end_position, 1.0e-9)
+    assert close_to(friction.dx(1.0), end_velocity, 1.0e-9)
+
+    // Same scenario, but with negative velocities.
+    let start_position2 = 1000.0
+    let start_velocity2 = -500.0
+    let base2 = FrictionSimulation.new(0.025, start_position2, start_velocity2)
+    let end_position2 = base2.x(1.0)
+    let end_velocity2 = base2.dx(1.0)
+    assert end_position2 < start_position2
+    assert end_velocity2 > start_velocity2
+
+    let friction2 = FrictionSimulation.through(start_position2, end_position2, start_velocity2, end_velocity2)
+    assert friction2.is_done(1.0 + 1.0e-10)
+    assert close_to(friction2.x(1.0), end_position2, 1.0e-9)
+    assert close_to(friction2.dx(1.0), end_velocity2, 1.0e-9)
+}
+
+test "newton: BoundedFrictionSimulation control test" {
+    let friction = BoundedFrictionSimulation.new(0.3, 100.0, 400.0, 50.0, 150.0)
+    friction.friction.tolerance = Tolerance { velocity: 1.0 }
+
+    assert !friction.is_done(0.0)
+    assert friction.x(0.0) == 100.0
+    assert friction.dx(0.0) == 400.0
+
+    assert friction.x(1.0) == 150.0
+    assert friction.is_done(1.0)
+}
+
+test "newton: test_gravity" {
+    let gravity = GravitySimulation.new(200.0, 100.0, 600.0, 0.0)
+
+    assert !gravity.is_done(0.0)
+    assert gravity.x(0.0) == 100.0
+    assert gravity.dx(0.0) == 0.0
+
+    assert gravity.x(0.25) == 106.25
+    assert gravity.x(0.5) == 125.0
+    assert gravity.x(0.75) == 156.25
+    assert gravity.x(1.0) == 200.0
+    assert gravity.x(1.25) == 256.25
+    assert gravity.x(1.5) == 325.0
+    assert gravity.x(1.75) == 406.25
+
+    assert gravity.dx(0.25) == 50.0
+    assert gravity.dx(0.5) == 100.0
+    assert gravity.dx(0.75) == 150.0
+    assert gravity.dx(1.0) == 200.0
+    assert gravity.dx(1.25) == 250.0
+    assert gravity.dx(1.5) == 300.0
+    assert gravity.dx(1.75) == 350.0
+
+    assert gravity.is_done(2.5)
+    assert gravity.x(2.5) == 725.0
+    assert gravity.dx(2.5) == 500.0
+}
+
+test "newton: spring_types" {
+    let crit = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0), 0.0, 300.0, 0.0)
+    assert crit.spring_type() == SpringType.CriticallyDamped
+
+    let under = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0, 0.75), 0.0, 300.0, 0.0)
+    assert under.spring_type() == SpringType.UnderDamped
+
+    let over = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0, 1.25), 0.0, 300.0, 0.0)
+    assert over.spring_type() == SpringType.OverDamped
+
+    // A description created without a damping ratio (damping = 20 → critical).
+    let other = SpringSimulation.new(SpringDescription.new(1.0, 100.0, 20.0), 0.0, 20.0, 20.0)
+    assert other.spring_type() == SpringType.CriticallyDamped
+}
+
+test "newton: crit_spring" {
+    let crit = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0), 0.0, 500.0, 0.0)
+    crit.tolerance = Tolerance { distance: 0.01, velocity: 0.01 }
+
+    assert crit.spring_type() == SpringType.CriticallyDamped
+
+    assert !crit.is_done(0.0)
+    assert crit.x(0.0) == 0.0
+    assert crit.dx(0.0) == 0.0
+
+    assert std.f64.floor(crit.x(0.25)) == 356.0
+    assert std.f64.floor(crit.x(0.5)) == 479.0
+    assert std.f64.floor(crit.x(0.75)) == 497.0
+
+    assert std.f64.floor(crit.dx(0.25)) == 1026.0
+    assert std.f64.floor(crit.dx(0.5)) == 168.0
+    assert std.f64.floor(crit.dx(0.75)) == 20.0
+
+    assert crit.x(1.5) > 499.0 && crit.x(1.5) < 501.0
+    assert crit.dx(1.5) < 0.1
+    assert crit.is_done(1.6)
+}
+
+test "newton: overdamped_spring" {
+    let over = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0, 1.25), 0.0, 500.0, 0.0)
+    over.tolerance = Tolerance { distance: 0.01, velocity: 0.01 }
+
+    assert over.spring_type() == SpringType.OverDamped
+
+    assert !over.is_done(0.0)
+    assert over.x(0.0) == 0.0
+    assert close_to(over.dx(0.0), 0.0, 1.0e-9)
+
+    assert std.f64.floor(over.x(0.5)) == 445.0
+    assert std.f64.floor(over.x(1.0)) == 495.0
+    assert std.f64.floor(over.x(1.5)) == 499.0
+
+    assert std.f64.floor(over.dx(0.5)) == 273.0
+    assert std.f64.floor(over.dx(1.0)) == 22.0
+    assert std.f64.floor(over.dx(1.5)) == 1.0
+
+    assert over.is_done(3.0)
+}
+
+test "newton: underdamped_spring" {
+    let under = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0, 0.25), 0.0, 300.0, 0.0)
+
+    assert under.spring_type() == SpringType.UnderDamped
+
+    assert !under.is_done(0.0)
+    assert close_to(under.x(0.0), 0.0, 1.0e-9)
+    assert close_to(under.dx(0.0), 0.0, 1.0e-9)
+
+    // Overshot with negative velocity.
+    assert std.f64.floor(under.x(1.0)) == 325.0
+    assert std.f64.floor(under.dx(1.0)) == -65.0
+
+    assert std.f64.floor(under.dx(6.0)) == 0.0
+    assert std.f64.floor(under.x(6.0)) == 299.0
+
+    assert under.is_done(6.0)
+}

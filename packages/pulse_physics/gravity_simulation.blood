@@ -8,6 +8,7 @@ namespace pulse_physics
 /// A simulation that applies a constant accelerating force.
 @derive(Copy, Eq, Show)
 pub struct GravitySimulation {
+    pub tolerance: Tolerance
     priv acceleration: f64
     priv distance: f64
     priv velocity: f64
@@ -16,7 +17,8 @@ pub struct GravitySimulation {
 
 /// `GravitySimulation(acceleration, distance, endDistance, velocity)`.
 pub fn GravitySimulation.new(acceleration: f64, distance: f64, end_distance: f64, velocity: f64) -> GravitySimulation {
-    GravitySimulation { acceleration, distance, velocity, end_distance }
+    assert end_distance >= 0.0
+    GravitySimulation { tolerance: TOLERANCE_DEFAULT, acceleration, distance, velocity, end_distance }
 }
 
 /// `x + v*t + 0.5*a*t*t`.

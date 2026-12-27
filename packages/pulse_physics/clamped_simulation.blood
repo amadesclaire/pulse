@@ -13,6 +13,7 @@ namespace pulse_physics
 @derive(Eq, Show)
 pub struct ClampedSimulation {
     pub simulation: std.Box<Simulation>
+    pub tolerance: Tolerance
     pub x_min: f64
     pub x_max: f64
     pub dx_min: f64
@@ -23,7 +24,7 @@ pub struct ClampedSimulation {
 pub fn ClampedSimulation.new(move simulation: Simulation, x_min: f64 = std.f64.NEG_INFINITY, x_max: f64 = std.f64.INFINITY, dx_min: f64 = std.f64.NEG_INFINITY, dx_max: f64 = std.f64.INFINITY) -> ClampedSimulation {
     assert x_max >= x_min
     assert dx_max >= dx_min
-    ClampedSimulation { simulation: std.Box.new(simulation), x_min, x_max, dx_min, dx_max }
+    ClampedSimulation { simulation: std.Box.new(simulation), tolerance: TOLERANCE_DEFAULT, x_min, x_max, dx_min, dx_max }
 }
 
 /// `clampDouble(simulation.x(time), xMin, xMax)`.

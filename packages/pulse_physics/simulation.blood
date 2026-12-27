@@ -58,3 +58,55 @@ pub fn Simulation.is_done(s: Simulation, time: f64) -> bool {
         .Clamped(sim) => sim.is_done(time),
     }
 }
+
+/// The shared mutable tolerance of the simulation (upstream `Simulation.tolerance`).
+///
+/// Every concrete simulation carries a `tolerance` field; `pulse_animation` and
+/// scrolling read and write it through this getter and [Simulation.set_tolerance]
+/// without needing to know the concrete variant.
+pub fn Simulation.tolerance(s: Simulation) -> Tolerance {
+    match s {
+        .Spring(sim) => sim.tolerance,
+        .ScrollSpring(sim) => sim.tolerance,
+        .Friction(sim) => sim.tolerance,
+        .BoundedFriction(sim) => sim.friction.tolerance,
+        .Gravity(sim) => sim.tolerance,
+        .Clamped(sim) => sim.tolerance,
+    }
+}
+
+/// Sets the shared tolerance field of the simulation (upstream `tolerance = ...`).
+///
+/// Blood's `match` cannot mutate what it matches on, so this takes the enum by
+/// value (`match move`), updates the concrete simulation's `tolerance` field in the
+/// arm, and returns the reconstructed enum. For `Clamped` it sets the clamp's own
+/// (unused by [ClampedSimulation.is_done]) tolerance, exactly as assigning
+/// `clamped.tolerance` does upstream; the wrapped simulation's tolerance is untouched.
+pub fn Simulation.set_tolerance(move s: Simulation, tolerance: Tolerance) -> Simulation {
+    match move s {
+        .Spring(sim) => {
+            sim.tolerance = tolerance
+            Simulation.Spring(sim)
+        },
+        .ScrollSpring(sim) => {
+            sim.tolerance = tolerance
+            Simulation.ScrollSpring(sim)
+        },
+        .Friction(sim) => {
+            sim.tolerance = tolerance
+            Simulation.Friction(sim)
+        },
+        .BoundedFriction(sim) => {
+            sim.friction.tolerance = tolerance
+            Simulation.BoundedFriction(sim)
+        },
+        .Gravity(sim) => {
+            sim.tolerance = tolerance
+            Simulation.Gravity(sim)
+        },
+        .Clamped(sim) => {
+            sim.tolerance = tolerance
+            Simulation.Clamped(sim)
+        },
+    }
+}

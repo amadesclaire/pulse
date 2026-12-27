@@ -29,6 +29,17 @@ priv fn drag_for(start_position: f64, end_position: f64, start_velocity: f64, en
     std.f64.exp((start_velocity - end_velocity) / (start_position - end_position))
 }
 
+/// Dart's `double.sign`: `-1.0` for `x < 0`, `1.0` for `x > 0`, and `x` itself for
+/// `-0.0`, `0.0`, and `NaN`. Blood's `std.f64.signum` returns `1.0`/`-1.0` for
+/// `±0.0` instead, so it diverges from Dart exactly where velocity is zero (used by
+/// `FrictionSimulation.new` and the `through` asserts).
+priv fn dart_sign(x: f64) -> f64 {
+    if x.is_nan() || x == 0.0 {
+        return x
+    }
+    if x < 0.0 { -1.0 } else { 1.0 }
+}
+
 /// A simulation that applies a drag to slow a particle down.
 @derive(Copy, Eq, Show)
 pub struct FrictionSimulation {
@@ -44,7 +55,7 @@ pub struct FrictionSimulation {
 /// `FrictionSimulation(drag, position, velocity, {tolerance, constantDeceleration: 0})`.
 pub fn FrictionSimulation.new(drag: f64, position: f64, velocity: f64, tolerance: Tolerance = TOLERANCE_DEFAULT, constant_deceleration: f64 = 0.0) -> FrictionSimulation {
     let drag_log = std.f64.ln(drag)
-    let cd = constant_deceleration * std.f64.signum(velocity)
+    let cd = constant_deceleration * dart_sign(velocity)
     let final_time = solve_final_time(velocity, drag, drag_log, cd)
     FrictionSimulation { tolerance, drag, drag_log, position, velocity, constant_deceleration: cd, final_time }
 }
@@ -52,9 +63,9 @@ pub fn FrictionSimulation.new(drag: f64, position: f64, velocity: f64, tolerance
 /// `FrictionSimulation.through(startPosition, endPosition, startVelocity, endVelocity)`
 /// with a drag chosen so the simulation passes through both positions and velocities.
 pub fn FrictionSimulation.through(start_position: f64, end_position: f64, start_velocity: f64, end_velocity: f64) -> FrictionSimulation {
-    assert start_velocity == 0.0 || end_velocity == 0.0 || std.f64.signum(start_velocity) == std.f64.signum(end_velocity)
+    assert start_velocity == 0.0 || end_velocity == 0.0 || dart_sign(start_velocity) == dart_sign(end_velocity)
     assert std.f64.abs(start_velocity) >= std.f64.abs(end_velocity)
-    assert std.f64.signum(end_position - start_position) == std.f64.signum(start_velocity)
+    assert dart_sign(end_position - start_position) == dart_sign(start_velocity)
     FrictionSimulation.new(
         drag_for(start_position, end_position, start_velocity, end_velocity),
         start_position,
@@ -123,6 +134,7 @@ pub struct BoundedFrictionSimulation {
 
 /// `BoundedFrictionSimulation(drag, position, velocity, minX, maxX)`.
 pub fn BoundedFrictionSimulation.new(drag: f64, position: f64, velocity: f64, min_x: f64, max_x: f64) -> BoundedFrictionSimulation {
+    assert clamp_double(position, min_x, max_x) == position
     BoundedFrictionSimulation { friction: FrictionSimulation.new(drag, position, velocity), min_x, max_x }
 }
 
