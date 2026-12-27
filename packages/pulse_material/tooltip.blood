@@ -1,0 +1,52 @@
+namespace pulse_material
+
+// Material Tooltip subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/tooltip.dart
+//     _defaultShowDuration 1500 ms, _defaultWaitDuration 0 (L392-394)
+//     desktop min height 24, padding horizontal 8 vertical 4 (L425-438)
+//     default decoration Colors.grey[700].withOpacity(0.9), radius 4 (L509-512)
+//     default text white
+//   colors.dart grey[700] = 0xFF616161
+//   test/material/tooltip_test.dart
+//     'Material3 - Default tooltip message textStyle - light' text white
+//
+// Deviation: no Overlay, hover or long-press timer. The caller sets `visible`.
+// Height uses the desktop default (24) because the founding machine is macOS.
+
+/// Desktop tooltip minimum height.
+pub const K_TOOLTIP_HEIGHT: f64 = 24.0
+/// Default tooltip show duration in milliseconds.
+pub const K_TOOLTIP_SHOW_DURATION_MS: i64 = 1500
+/// Default tooltip fill: grey[700] at 0.9 opacity.
+pub const K_TOOLTIP_BACKGROUND: pulse_display_list.Color = pulse_display_list.Color { value: 0xE6616161 }
+/// Tooltip corner radius.
+pub const K_TOOLTIP_RADIUS: f64 = 4.0
+
+/// `Tooltip` wrapping `child`. The message bubble is painted only when `visible`.
+pub fn material_tooltip(message: str, visible: bool, move child: pulse_widgets.WidgetNode, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let _theme = theme
+    if !visible {
+        return move child
+    }
+    let style = pulse_display_list.TextStyle {
+        color: pulse_display_list.COLOR_WHITE, font_size: 12.0,
+        font_weight: pulse_display_list.FONT_WEIGHT_W400, height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.text_styled(message, style, .Start)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(8.0, 4.0, 8.0, 4.0), move text)
+    let bubble = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(0.0, std.f64.INFINITY, K_TOOLTIP_HEIGHT, std.f64.INFINITY),
+        surface(K_TOOLTIP_BACKGROUND, K_TOOLTIP_RADIUS, pulse_widgets.center(move padded)),
+    )
+    let tip = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: message.clone(), value: "", hint: "",
+        is_button: false, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move bubble),
+    })
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move child)
+    children.push(move tip)
+    pulse_widgets.column(.Min, .Start, .Start, move children)
+}

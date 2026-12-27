@@ -1,0 +1,69 @@
+namespace pulse_material
+
+// Material Stepper subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/stepper.dart
+//     _kStepSize 24 (L122)
+//     vertical content padding start 60 end 24 bottom 24 (L126-130)
+//     header padding horizontal 24 (L132)
+//     M3 controls use sentence case Continue / Cancel
+//   test/material/stepper_test.dart
+//     'Material3 has sentence case labels', 'Stepper tap callback test'
+//
+// Deviation: vertical type only. Step header taps use action ids
+// `continue_id + 2 + index`. The caller owns `current` and rebuilds.
+
+/// Step circle diameter (`_kStepSize`).
+pub const K_STEP_SIZE: f64 = 24.0
+
+/// One stepper step: header `title` and body `content`.
+@derive(Eq, Show)
+pub struct StepSpec {
+    pub title: str
+    pub content: str
+}
+
+priv fn step_header(index: u64, spec: StepSpec, current: bool, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let fill = if current { theme.color_scheme.primary } else { theme.color_scheme.surface_container_highest }
+    let num_style = theme.text_theme.label_small
+    num_style.color = if current { theme.color_scheme.on_primary } else { theme.color_scheme.on_surface }
+    let n = index + 1
+    let circle = pulse_widgets.sized_box(.Some(K_STEP_SIZE), .Some(K_STEP_SIZE),
+        surface(fill, K_STEP_SIZE / 2.0, pulse_widgets.center(pulse_widgets.text_styled("$n", num_style, .Center))))
+    let title_style = theme.text_theme.body_large
+    title_style.color = theme.color_scheme.on_surface
+    let title = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(12.0, 0.0, 0.0, 0.0),
+        pulse_widgets.text_styled(spec.title, title_style, .Start))
+    let row = pulse_widgets.row(.Min, .Start, .Center, [move circle, move title])
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(24.0, 8.0, 24.0, 8.0), move row)
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spec.title.clone(), value: if current { "current" } else { "" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move padded),
+    })
+    pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move sem)
+}
+
+/// Vertical `Stepper`. Continue / Cancel use the given action ids.
+pub fn material_stepper(move steps: Vec<StepSpec>, current: u64, continue_id: u64, cancel_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let nodes = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for spec in steps {
+        nodes.push(step_header(i, spec, i == current, continue_id + 2 + i, theme))
+        if i == current {
+            let body_style = theme.text_theme.body_medium
+            body_style.color = theme.color_scheme.on_surface
+            let body = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(60.0, 0.0, 24.0, 24.0),
+                pulse_widgets.text_styled(spec.content, body_style, .Start))
+            nodes.push(move body)
+            let buttons = Vec.new<pulse_widgets.WidgetNode>()
+            buttons.push(elevated_button("Continue", continue_id, true, theme))
+            buttons.push(text_button("Cancel", cancel_id, true, theme))
+            nodes.push(pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(60.0, 0.0, 24.0, 16.0),
+                pulse_widgets.row(.Min, .Start, .Center, move buttons)))
+        }
+        i = i + 1
+    }
+    pulse_widgets.column(.Min, .Start, .Stretch, move nodes)
+}

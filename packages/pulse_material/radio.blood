@@ -1,0 +1,67 @@
+namespace pulse_material
+
+// Material Radio subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/radio.dart
+//     _kOuterRadius 8, _kInnerRadius 4.5 (L31-32)
+//     padded tap target kMinInteractiveDimension 48 (L739-741)
+//     _RadioDefaultsM3 selected fill primary, unselected onSurfaceVariant,
+//     disabled onSurface 0.38
+//   test/material/radio_test.dart
+//     'Radio size is configurable by ThemeData.materialTapTargetSize' padded 48x48
+//
+// Deviation: the 16px ring is a rounded square because Pulse has no arc painter.
+// `pump_material_frame` maps hint "Radio" onto has_checked_state / is_checked.
+
+/// Padded Radio tap target (`kMinInteractiveDimension`).
+pub const K_RADIO_SIZE: f64 = 48.0
+/// Outer ring diameter (`_kOuterRadius * 2`).
+pub const K_RADIO_OUTER: f64 = 16.0
+/// Inner selected disc diameter (`_kInnerRadius * 2`).
+pub const K_RADIO_INNER: f64 = 9.0
+
+/// `Radio` with a spoken `label`. `selected` is whether this value is the group value.
+pub fn material_radio(selected: bool, label: str, action_id: u64, enabled: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let colors = theme.color_scheme.clone()
+    let ring_color = if !enabled {
+        colors.on_surface.with_opacity(0.38)
+    } else if selected {
+        colors.primary
+    } else {
+        colors.on_surface_variant
+    }
+    let inner = if selected {
+        pulse_widgets.sized_box(.Some(K_RADIO_INNER), .Some(K_RADIO_INNER),
+            surface(ring_color, K_RADIO_INNER / 2.0, pulse_widgets.text("")))
+    } else {
+        pulse_widgets.text("")
+    }
+    let ring = pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
+        color: .None,
+        border_color: .Some(ring_color),
+        border_width: 2.0,
+        border_radius: .Some(pulse_geometry.Radius.circular(K_RADIO_OUTER / 2.0)),
+    }, pulse_widgets.center(move inner))
+    let mark = pulse_widgets.sized_box(.Some(K_RADIO_OUTER), .Some(K_RADIO_OUTER), move ring)
+    let caption_style = theme.text_theme.body_large
+    caption_style.color = if enabled { colors.on_surface } else { colors.on_surface.with_opacity(0.38) }
+    let caption = pulse_widgets.text_styled(label, caption_style, .Start)
+    let row = pulse_widgets.row(.Min, .Start, .Center, [
+        pulse_widgets.padding(pulse_geometry.EdgeInsets.all(8.0), move mark), move caption,
+    ])
+    let target = pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints { min_width: K_RADIO_SIZE, min_height: K_RADIO_SIZE },
+        move row,
+    )
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: label.clone(), value: if selected { "selected" } else { "unselected" }, hint: "Radio",
+        is_button: false, is_enabled: enabled, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move target),
+    })
+    if enabled {
+        pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move sem)
+    } else {
+        move sem
+    }
+}

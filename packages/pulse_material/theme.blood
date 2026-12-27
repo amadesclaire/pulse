@@ -44,6 +44,7 @@ pub struct ColorScheme {
     pub primary_container: pulse_display_list.Color
     pub on_primary_container: pulse_display_list.Color
     pub surface_container_low: pulse_display_list.Color
+    pub surface_container: pulse_display_list.Color
     pub surface_container_high: pulse_display_list.Color
     pub surface_container_highest: pulse_display_list.Color
     pub secondary_container: pulse_display_list.Color
@@ -70,6 +71,7 @@ pub fn ColorScheme.light() -> ColorScheme {
         primary_container: pulse_display_list.Color.new(0xFFEADDFF),
         on_primary_container: pulse_display_list.Color.new(0xFF4F378B),
         surface_container_low: pulse_display_list.Color.new(0xFFF7F2FA),
+        surface_container: pulse_display_list.Color.new(0xFFF3EDF7),
         surface_container_high: pulse_display_list.Color.new(0xFFECE6F0),
         surface_container_highest: pulse_display_list.Color.new(0xFFE6E0E9),
         secondary_container: pulse_display_list.Color.new(0xFFE8DEF8),
@@ -97,6 +99,7 @@ pub fn ColorScheme.dark() -> ColorScheme {
         primary_container: pulse_display_list.Color.new(0xFF4F378B),
         on_primary_container: pulse_display_list.Color.new(0xFFEADDFF),
         surface_container_low: pulse_display_list.Color.new(0xFF1D1B20),
+        surface_container: pulse_display_list.Color.new(0xFF211F26),
         surface_container_high: pulse_display_list.Color.new(0xFF2B2930),
         surface_container_highest: pulse_display_list.Color.new(0xFF36343B),
         secondary_container: pulse_display_list.Color.new(0xFF4A4458),
@@ -115,6 +118,8 @@ pub struct TextTheme {
     pub body_large: pulse_display_list.TextStyle
     pub body_medium: pulse_display_list.TextStyle
     pub label_large: pulse_display_list.TextStyle
+    pub label_medium: pulse_display_list.TextStyle
+    pub label_small: pulse_display_list.TextStyle
 }
 
 pub struct ThemeData {
@@ -133,6 +138,8 @@ priv fn make_theme(brightness: Brightness, move color_scheme: ColorScheme) -> Th
         body_large: pulse_display_list.TextStyle { color, font_size: 16.0, height: 1.5, letter_spacing: 0.5 },
         body_medium: pulse_display_list.TextStyle { color, height: 1.43, letter_spacing: 0.25 },
         label_large: pulse_display_list.TextStyle { color, height: 1.43, letter_spacing: 0.1, font_weight: pulse_display_list.FONT_WEIGHT_W500 },
+        label_medium: pulse_display_list.TextStyle { color, font_size: 12.0, height: 1.33, letter_spacing: 0.5, font_weight: pulse_display_list.FONT_WEIGHT_W500 },
+        label_small: pulse_display_list.TextStyle { color, font_size: 11.0, height: 1.45, letter_spacing: 0.5, font_weight: pulse_display_list.FONT_WEIGHT_W500 },
     }
     ThemeData { brightness, color_scheme, text_theme, use_material3: true }
 }

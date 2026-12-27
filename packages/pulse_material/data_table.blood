@@ -1,0 +1,88 @@
+namespace pulse_material
+
+// Material DataTable subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/data_table.dart
+//     _headingRowHeight 56, _horizontalMargin 24, _columnSpacing 56 (L819-826)
+//     dataRowMinHeight defaults to kMinInteractiveDimension 48 (L983-987)
+//   test/material/data_table_test.dart  'DataTable control test'
+//
+// Deviation: no checkboxes, sort arrows or horizontal scroll. Row taps use
+// `DataRowSpec.action_id`. The first cell is the spoken row label.
+
+/// Heading row height.
+pub const K_DATA_TABLE_HEADING_HEIGHT: f64 = 56.0
+/// Default data row height (`kMinInteractiveDimension`).
+pub const K_DATA_TABLE_ROW_HEIGHT: f64 = 48.0
+/// Horizontal margin at the table edges.
+pub const K_DATA_TABLE_HORIZONTAL_MARGIN: f64 = 24.0
+/// Spacing between columns.
+pub const K_DATA_TABLE_COLUMN_SPACING: f64 = 56.0
+
+/// One heading cell.
+@derive(Eq, Show)
+pub struct DataColumnSpec {
+    pub label: str
+}
+
+/// One data row. `cells` align with the table columns.
+@derive(Eq, Show)
+pub struct DataRowSpec {
+    pub cells: Vec<str>
+    pub action_id: u64
+}
+
+priv fn table_cell(text: str, header: bool, height: f64, first: bool, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let style = if header { theme.text_theme.label_large } else { theme.text_theme.body_medium }
+    style.color = theme.color_scheme.on_surface
+    let label = pulse_widgets.text_styled(text, style, .Start)
+    let start = if first { K_DATA_TABLE_HORIZONTAL_MARGIN } else { K_DATA_TABLE_COLUMN_SPACING }
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(start, 0.0, 0.0, 0.0),
+        pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_LEFT, move label))
+    let box = pulse_widgets.sized_box(.None, .Some(height), move padded)
+    pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: text.clone(), value: "", hint: "",
+        is_button: false, is_enabled: true, is_header: header,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+}
+
+priv fn heading_row(columns: Vec<DataColumnSpec>, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let cells = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for col in columns {
+        cells.push(table_cell(col.label, true, K_DATA_TABLE_HEADING_HEIGHT, i == 0, theme))
+        i = i + 1
+    }
+    pulse_widgets.row(.Min, .Start, .Center, move cells)
+}
+
+priv fn data_row(spec: DataRowSpec, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let cells = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    let spoken = if spec.cells.len() > 0 { spec.cells[0].clone() } else { "" }
+    for cell in spec.cells {
+        cells.push(table_cell(cell, false, K_DATA_TABLE_ROW_HEIGHT, i == 0, theme))
+        i = i + 1
+    }
+    let row = pulse_widgets.row(.Min, .Start, .Center, move cells)
+    let box = pulse_widgets.sized_box(.None, .Some(K_DATA_TABLE_ROW_HEIGHT), move row)
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spoken, value: "", hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, .Opaque, move sem)
+}
+
+/// `DataTable` of heading labels and string rows.
+pub fn material_data_table(move columns: Vec<DataColumnSpec>, move rows: Vec<DataRowSpec>, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let nodes = Vec.new<pulse_widgets.WidgetNode>()
+    nodes.push(heading_row(columns, theme))
+    for spec in rows {
+        nodes.push(data_row(spec, theme))
+    }
+    pulse_widgets.column(.Min, .Start, .Start, move nodes)
+}

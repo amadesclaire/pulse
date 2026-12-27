@@ -1,0 +1,86 @@
+namespace pulse_material
+
+// Material DropdownButton and PopupMenu subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/material/dropdown.dart
+//     _kMenuItemHeight = kMinInteractiveDimension = 48 (L36, constants.dart L27)
+//     _kMenuItemPadding horizontal 16
+//     _kDropdownMenuDuration 300 ms
+//   packages/flutter/lib/src/material/popup_menu.dart
+//     _kMenuMinWidth = 2 * 56 = 112, _kMenuDuration 300 ms
+//     _PopupMenuDefaultsM3 color surfaceContainer, elevation 3, radius 4,
+//     labelLarge onSurface
+//
+// Deviation: no overlay route. The caller owns `open` and rebuilds. Closed
+// dropdown shows the selected value; open dropdown lists 48px items.
+
+/// Dropdown / popup menu item height (`kMinInteractiveDimension`).
+pub const K_DROPDOWN_ITEM_HEIGHT: f64 = 48.0
+/// Popup menu minimum width (`_kMenuMinWidth`).
+pub const K_POPUP_MENU_MIN_WIDTH: f64 = 112.0
+/// M3 popup menu corner radius.
+pub const K_POPUP_MENU_RADIUS: f64 = 4.0
+
+/// One dropdown or popup item.
+@derive(Eq, Show)
+pub struct DropdownItemSpec {
+    pub label: str
+    pub action_id: u64
+}
+
+priv fn menu_item(spec: DropdownItemSpec, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let style = theme.text_theme.label_large
+    style.color = theme.color_scheme.on_surface
+    let text = pulse_widgets.text_styled(spec.label, style, .Start)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(16.0, 0.0, 16.0, 0.0),
+        pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_LEFT, move text))
+    let box = pulse_widgets.sized_box(.None, .Some(K_DROPDOWN_ITEM_HEIGHT), move padded)
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spec.label.clone(), value: "", hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, .Opaque, move sem)
+}
+
+/// `DropdownButton`. Closed: shows `value`. Open: lists `items` under the button.
+pub fn material_dropdown_button(value: str, move items: Vec<DropdownItemSpec>, open: bool, action_id: u64, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let style = theme.text_theme.body_large
+    style.color = theme.color_scheme.on_surface
+    let text = pulse_widgets.text_styled(value, style, .Start)
+    let padded = pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(16.0, 0.0, 4.0, 0.0),
+        pulse_widgets.align(pulse_geometry.ALIGNMENT_CENTER_LEFT, move text))
+    let box = pulse_widgets.sized_box(.None, .Some(K_DROPDOWN_ITEM_HEIGHT), move padded)
+    let button_sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: value.clone(), value: if open { "open" } else { "closed" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move box),
+    })
+    let button = pulse_widgets.gesture_detector_with_behavior(action_id, .Opaque, move button_sem)
+    if !open {
+        return move button
+    }
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(move button)
+    for spec in items {
+        children.push(menu_item(spec, theme))
+    }
+    let menu = pulse_widgets.column(.Min, .Start, .Stretch, move children)
+    surface(theme.color_scheme.surface_container, K_POPUP_MENU_RADIUS, move menu)
+}
+
+/// `PopupMenu` surface listing `items`.
+pub fn material_popup_menu(move items: Vec<DropdownItemSpec>, theme: ThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    for spec in items {
+        children.push(menu_item(spec, theme))
+    }
+    let column = pulse_widgets.column(.Min, .Start, .Stretch, move children)
+    let body = surface(theme.color_scheme.surface_container, K_POPUP_MENU_RADIUS, move column)
+    pulse_widgets.constrained_box(
+        pulse_geometry.BoxConstraints.new(K_POPUP_MENU_MIN_WIDTH, std.f64.INFINITY, 0.0, std.f64.INFINITY),
+        move body,
+    )
+}

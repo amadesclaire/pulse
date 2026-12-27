@@ -1,0 +1,78 @@
+namespace pulse_cupertino
+
+// CupertinoPicker subset.
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/picker.dart
+//     _kDefaultDiameterRatio 1.07, _kSqueeze 1.45 (L20-22)
+//     _kOverAndUnderCenterOpacity 0.447
+//     CupertinoPickerDefaultSelectionOverlay radius 8, horizontal margin 9
+//     background tertiarySystemFill
+//   test/cupertino/picker_test.dart
+//     'selected item is in the middle',
+//     'Tapping on child in a CupertinoPicker selects that child'
+//
+// Deviation: no ListWheelScrollView physics or 3D perspective. Items are a
+// vertical list of `item_extent` rows; the selected item is marked. Overlay
+// uses tertiarySystemFill.
+
+/// Default diameter ratio (`_kDefaultDiameterRatio`).
+pub const K_CUPERTINO_PICKER_DIAMETER_RATIO: f64 = 1.07
+/// Default squeeze (`_kSqueeze`).
+pub const K_CUPERTINO_PICKER_SQUEEZE: f64 = 1.45
+/// Selection overlay corner radius.
+pub const K_CUPERTINO_PICKER_OVERLAY_RADIUS: f64 = 8.0
+/// Selection overlay horizontal margin.
+pub const K_CUPERTINO_PICKER_OVERLAY_MARGIN: f64 = 9.0
+
+/// One picker row.
+pub struct CupertinoPickerItemSpec {
+    pub label: str
+    pub action_id: u64
+}
+
+priv fn picker_fill(theme: CupertinoThemeData) -> pulse_display_list.Color {
+    if theme.brightness_dark { DARK_TERTIARY_SYSTEM_FILL } else { TERTIARY_SYSTEM_FILL }
+}
+
+priv fn picker_item(spec: CupertinoPickerItemSpec, selected: bool, item_extent: f64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let style = pulse_display_list.TextStyle {
+        color: theme.text_color, font_size: 21.0, font_weight: pulse_display_list.FONT_WEIGHT_W400,
+        height: 1.0, letter_spacing: 0.0,
+    }
+    let text = pulse_widgets.center(pulse_widgets.text_styled(spec.label, style, .Center))
+    let box = pulse_widgets.sized_box(.None, .Some(item_extent), move text)
+    let child = if selected {
+        let overlay = pulse_widgets.padding(
+            pulse_geometry.EdgeInsets.from_ltrb(K_CUPERTINO_PICKER_OVERLAY_MARGIN, 0.0, K_CUPERTINO_PICKER_OVERLAY_MARGIN, 0.0),
+            pulse_widgets.decorated_box(
+                pulse_rendering.BoxDecoration {
+                    color: .Some(picker_fill(theme)),
+                    border_radius: .Some(pulse_geometry.Radius.circular(K_CUPERTINO_PICKER_OVERLAY_RADIUS)),
+                },
+                move box,
+            ),
+        )
+        overlay
+    } else {
+        move box
+    }
+    let sem = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
+        label: spec.label.clone(), value: if selected { "selected" } else { "" }, hint: "",
+        is_button: true, is_enabled: true, is_header: false,
+        merge_descendants: false, explicit_child_nodes: true, container: true,
+        child: .Some(move child),
+    })
+    pulse_widgets.gesture_detector_with_behavior(spec.action_id, pulse_rendering.HitTestBehavior.Opaque, move sem)
+}
+
+/// `CupertinoPicker` listing `items`. `selected` is the current index.
+pub fn cupertino_picker(move items: Vec<CupertinoPickerItemSpec>, selected: u64, item_extent: f64, height: f64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    let i: u64 = 0
+    for spec in items {
+        children.push(picker_item(spec, i == selected, item_extent, theme))
+        i = i + 1
+    }
+    let column = pulse_widgets.column(.Min, .Center, .Stretch, move children)
+    pulse_widgets.sized_box(.None, .Some(height), pulse_widgets.center(move column))
+}
