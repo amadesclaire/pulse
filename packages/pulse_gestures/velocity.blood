@@ -1,0 +1,246 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/velocity_tracker.dart and the
+// least-squares solver from lsq_solver.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse's VelocityTracker discards the real-time Stopwatch "has the pointer
+// recently stopped moving" check (upstream reads GestureBinding.instance
+// .samplingClock); Pulse uses deterministic clocks, so only the per-sample
+// horizon (100ms), the inter-sample gap (40ms) and the sample-count window
+// (20) prune samples. `get_velocity` folds the drag recognizer's fling
+// clamping into the tracker: magnitudes above `kMaxFlingVelocity` are scaled
+// down and magnitudes below `kMinFlingVelocity` become `Velocity.zero`.
+
+priv const VELOCITY_HORIZON_MS: f64 = 100.0
+priv const VELOCITY_STOP_MS: f64 = 40.0
+priv const VELOCITY_HISTORY_SIZE: u64 = 20
+priv const VELOCITY_MIN_SAMPLE_SIZE: u64 = 3
+priv const PRECISION_ERROR_TOLERANCE: f64 = 0.0000000001
+
+/// A velocity in two dimensions (`Velocity`).
+@derive(Copy, Eq, Show)
+pub struct Velocity {
+    pub pixels_per_second: pulse_geometry.Offset
+}
+
+/// `Velocity.zero`.
+pub fn Velocity.zero() -> Velocity {
+    Velocity { pixels_per_second: pulse_geometry.OFFSET_ZERO }
+}
+
+@derive(Copy, Eq, Show)
+struct VelocitySample {
+    time: pulse_foundation.Duration
+    position: pulse_geometry.Offset
+}
+
+/// Computes a pointer's velocity from `PointerMoveEvent` samples
+/// (`VelocityTracker`).
+pub struct VelocityTracker {
+    priv samples: Vec<VelocitySample>
+}
+
+pub fn VelocityTracker.new() -> VelocityTracker {
+    VelocityTracker { samples: Vec.new<VelocitySample>() }
+}
+
+/// `addPosition`.
+pub fn VelocityTracker.add_position(mut v: VelocityTracker, timestamp: pulse_foundation.Duration, position: pulse_geometry.Offset) {
+    v.samples.push(VelocitySample { time: timestamp, position })
+}
+
+/// Dot product of two rows of a row-major matrix (`cols` columns).
+priv fn row_dot(m: Vec<f64>, cols: u64, ra: u64, rb: u64) -> f64 {
+    let acc: f64 = 0.0
+    for h in 0..cols {
+        acc = acc + m[ra * cols + h] * m[rb * cols + h]
+    }
+    acc
+}
+
+/// Dot product of row `ra` of `a` with row `rb` of `b` (both `cols` columns).
+priv fn cross_row_dot(a: Vec<f64>, b: Vec<f64>, cols: u64, ra: u64, rb: u64) -> f64 {
+    let acc: f64 = 0.0
+    for h in 0..cols {
+        acc = acc + a[ra * cols + h] * b[rb * cols + h]
+    }
+    acc
+}
+
+/// Dot product of row `row` of `m` (`cols` columns) with a vector of length
+/// `cols`.
+priv fn row_vec_dot(m: Vec<f64>, cols: u64, row: u64, vec: Vec<f64>) -> f64 {
+    let acc: f64 = 0.0
+    for h in 0..cols {
+        acc = acc + m[row * cols + h] * vec[h]
+    }
+    acc
+}
+
+/// Least-squares polynomial fit of `degree` to `(x, y, w)` via Gram-Schmidt
+/// QR decomposition. Returns the `degree + 1` coefficients (lowest power
+/// first), or `None` when the system is rank-deficient.
+priv fn least_squares(x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, degree: u64) -> Option<Vec<f64>> {
+    if degree > x.len() {
+        return .None
+    }
+    let m = x.len()
+    let n = degree + 1
+
+    // Build matrix a (n x m), pre-multiplied by the weights, row-major.
+    let a = Vec.new<f64>()
+    for h in 0..m {
+        a.push(w[h])
+    }
+    let ii: u64 = 1
+    while ii < n {
+        for h in 0..m {
+            let prev = a[(ii - 1) * m + h]
+            a.push(prev * x[h])
+        }
+        ii = ii + 1
+    }
+
+    // Gram-Schmidt QR decomposition (q: n x m, r: n x n).
+    let q = Vec.new<f64>()
+    let qi: u64 = 0
+    while qi < n * m {
+        q.push(0.0)
+        qi = qi + 1
+    }
+    let r = Vec.new<f64>()
+    let ri: u64 = 0
+    while ri < n * n {
+        r.push(0.0)
+        ri = ri + 1
+    }
+
+    let j: u64 = 0
+    while j < n {
+        let h: u64 = 0
+        while h < m {
+            let _ = std.Vec.replace(mut q, j * m + h, a[j * m + h]) ?? 0.0
+            h = h + 1
+        }
+        let i: u64 = 0
+        while i < j {
+            let dot = row_dot(q, m, j, i)
+            let hh: u64 = 0
+            while hh < m {
+                let val = q[j * m + hh] - dot * q[i * m + hh]
+                let _ = std.Vec.replace(mut q, j * m + hh, val) ?? 0.0
+                hh = hh + 1
+            }
+            i = i + 1
+        }
+        let norm = std.f64.sqrt(row_dot(q, m, j, j))
+        if norm < PRECISION_ERROR_TOLERANCE {
+            return .None
+        }
+        let inv = 1.0 / norm
+        let h2: u64 = 0
+        while h2 < m {
+            let val = q[j * m + h2] * inv
+            let _ = std.Vec.replace(mut q, j * m + h2, val) ?? 0.0
+            h2 = h2 + 1
+        }
+        let i2: u64 = 0
+        while i2 < n {
+            let val = if i2 < j { 0.0 } else { cross_row_dot(q, a, m, j, i2) }
+            let _ = std.Vec.replace(mut r, j * n + i2, val) ?? 0.0
+            i2 = i2 + 1
+        }
+        j = j + 1
+    }
+
+    // wy = y .* w.
+    let wy = Vec.new<f64>()
+    for h in 0..m {
+        wy.push(y[h] * w[h])
+    }
+
+    // Solve R B = Q^T W Y.
+    let coeffs = Vec.new<f64>()
+    let ck: u64 = 0
+    while ck < n {
+        coeffs.push(0.0)
+        ck = ck + 1
+    }
+    let ii2: i64 = n.to_i64() - 1
+    while ii2 >= 0 {
+        let row = ii2.to_u64()
+        let acc = row_vec_dot(q, m, row, wy)
+        let jj: i64 = n.to_i64() - 1
+        while jj > ii2 {
+            let col = jj.to_u64()
+            let rv = r[row * n + col]
+            let cv = coeffs[col]
+            acc = acc - rv * cv
+            jj = jj - 1
+        }
+        let rdiag = r[row * n + row]
+        let _ = std.Vec.replace(mut coeffs, row, acc / rdiag) ?? 0.0
+        ii2 = ii2 - 1
+    }
+    .Some(coeffs)
+}
+
+/// Clamp a velocity estimate to `[kMinFlingVelocity, kMaxFlingVelocity]`
+/// magnitude (zero below the minimum).
+priv fn clamp_velocity(v: Velocity) -> Velocity {
+    let speed_sq = v.pixels_per_second.distance_squared()
+    if speed_sq > K_MAX_FLING_VELOCITY * K_MAX_FLING_VELOCITY {
+        let speed = v.pixels_per_second.distance()
+        return Velocity { pixels_per_second: v.pixels_per_second.mul(K_MAX_FLING_VELOCITY / speed) }
+    }
+    if speed_sq < K_MIN_FLING_VELOCITY * K_MIN_FLING_VELOCITY {
+        return Velocity.zero()
+    }
+    v
+}
+
+/// `getVelocity`: least-squares estimate of the pointer velocity in logical
+/// pixels per second, discarding samples older than 100ms (or separated by
+/// more than 40ms) and clamped to the fling velocity range.
+pub fn VelocityTracker.get_velocity(v: VelocityTracker) -> Velocity {
+    if v.samples.is_empty() {
+        return Velocity.zero()
+    }
+    let newest = v.samples[v.samples.len() - 1]
+    let xs = Vec.new<f64>()
+    let ys = Vec.new<f64>()
+    let ws = Vec.new<f64>()
+    let ts = Vec.new<f64>()
+    let count: u64 = 0
+    let idx: i64 = v.samples.len().to_i64() - 1
+    let previous_time = newest.time
+    while idx >= 0 && count < VELOCITY_HISTORY_SIZE {
+        let sample = v.samples[idx.to_u64()]
+        let age_ms = (newest.time.in_microseconds - sample.time.in_microseconds).to_f64() / 1000.0
+        let raw_delta = sample.time.in_microseconds - previous_time.in_microseconds
+        let delta_ms = std.f64.abs(raw_delta.to_f64()) / 1000.0
+        if age_ms > VELOCITY_HORIZON_MS || delta_ms > VELOCITY_STOP_MS {
+            break
+        }
+        previous_time = sample.time
+        xs.push(sample.position.dx)
+        ys.push(sample.position.dy)
+        ws.push(1.0)
+        ts.push(-age_ms)
+        count = count + 1
+        idx = idx - 1
+    }
+    if count < VELOCITY_MIN_SAMPLE_SIZE {
+        return Velocity.zero()
+    }
+    let vx: f64 = match least_squares(ts, xs, ws, 2) {
+        .Some(coeffs) => coeffs[1] * 1000.0,
+        .None => 0.0,
+    }
+    let vy: f64 = match least_squares(ts, ys, ws, 2) {
+        .Some(coeffs) => coeffs[1] * 1000.0,
+        .None => 0.0,
+    }
+    clamp_velocity(Velocity { pixels_per_second: pulse_geometry.Offset { dx: vx, dy: vy } })
+}

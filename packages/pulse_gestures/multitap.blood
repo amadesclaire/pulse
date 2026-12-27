@@ -1,0 +1,152 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/multitap.dart (DoubleTapGestureRecognizer)
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse's DoubleTapGestureRecognizer is self-contained: it does not join the
+// gesture arena (upstream holds the arena between the two taps), so it does
+// not compete with other recognizers. The kDoubleTapTimeout window is checked
+// against the event timestamps and via the deterministic `check_timeout(now)`.
+// kDoubleTapMinTime is recorded but not enforced.
+
+@derive(Copy, Eq, Show)
+pub enum DoubleTapEvent {
+    DoubleTapDown { target: pulse_foundation.NodeId, global_position: pulse_geometry.Offset },
+    DoubleTap { target: pulse_foundation.NodeId },
+    DoubleTapCancel { target: pulse_foundation.NodeId },
+}
+
+@derive(Copy, Eq, Show)
+struct DoubleTapRecord {
+    down_global: pulse_geometry.Offset
+    up_time: pulse_foundation.Duration
+}
+
+/// Recognizes two taps at the same location in quick succession.
+pub struct DoubleTapGestureRecognizer {
+    pub target: pulse_foundation.NodeId
+    pub bounds: Option<pulse_geometry.Rect>
+    pub local_transform: Option<pulse_geometry.Offset>
+    priv first_tap: Option<DoubleTapRecord>
+    priv current_pointer: Option<u64>
+    priv current_down_global: pulse_geometry.Offset
+    priv current_down_time: pulse_foundation.Duration
+    priv is_second: bool
+}
+
+pub fn DoubleTapGestureRecognizer.new(target: pulse_foundation.NodeId) -> DoubleTapGestureRecognizer {
+    DoubleTapGestureRecognizer {
+        target,
+        bounds: .None,
+        local_transform: .None,
+        first_tap: .None,
+        current_pointer: .None,
+        current_down_global: pulse_geometry.OFFSET_ZERO,
+        current_down_time: pulse_foundation.DURATION_ZERO,
+        is_second: false,
+    }
+}
+
+pub fn DoubleTapGestureRecognizer.hits(r: DoubleTapGestureRecognizer, position: pulse_geometry.Offset) -> bool {
+    match r.bounds {
+        .None => true,
+        .Some(rect) => rect.contains(position),
+    }
+}
+
+pub fn DoubleTapGestureRecognizer.is_tracking(r: DoubleTapGestureRecognizer, pointer: u64) -> bool {
+    match r.current_pointer {
+        .Some(p) => p == pointer,
+        .None => false,
+    }
+}
+
+priv fn DoubleTapGestureRecognizer.reset(mut r: DoubleTapGestureRecognizer) {
+    r.first_tap = .None
+    r.current_pointer = .None
+    r.current_down_global = pulse_geometry.OFFSET_ZERO
+    r.current_down_time = pulse_foundation.DURATION_ZERO
+    r.is_second = false
+}
+
+/// `addAllowedPointer`: a down either starts the first tap or (within slop and
+/// timeout) the second tap.
+pub fn DoubleTapGestureRecognizer.add_pointer(mut r: DoubleTapGestureRecognizer, event: PointerEvent, move events: Vec<DoubleTapEvent>) -> Vec<DoubleTapEvent> {
+    if event.buttons != K_PRIMARY_BUTTON {
+        return events
+    }
+    if r.current_pointer is .Some(_) {
+        return events
+    }
+    r.current_pointer = .Some(event.pointer)
+    r.current_down_global = event.position
+    r.current_down_time = event.timestamp
+    r.is_second = false
+    match r.first_tap {
+        .Some(first) => {
+            let within_slop = event.position.sub(first.down_global).distance() <= K_DOUBLE_TAP_SLOP
+            let within_timeout = event.timestamp.in_microseconds - first.up_time.in_microseconds <= K_DOUBLE_TAP_TIMEOUT.in_microseconds
+            if within_slop && within_timeout {
+                r.is_second = true
+                events.push(DoubleTapEvent.DoubleTapDown { target: r.target, global_position: event.position })
+            } else {
+                // Second tap out of range: start a fresh first tap.
+                r.first_tap = .None
+            }
+        },
+        .None => {},
+    }
+    events
+}
+
+/// `handleEvent`: up completes a tap; move beyond slop rejects; cancel rejects.
+pub fn DoubleTapGestureRecognizer.handle_event(mut r: DoubleTapGestureRecognizer, event: PointerEvent, move events: Vec<DoubleTapEvent>) -> Vec<DoubleTapEvent> {
+    if !r.is_tracking(event.pointer) {
+        return events
+    }
+    match event.kind {
+        .Up => {
+            if r.is_second {
+                events.push(DoubleTapEvent.DoubleTap { target: r.target })
+                r.reset()
+            } else {
+                r.first_tap = .Some(DoubleTapRecord { down_global: r.current_down_global, up_time: event.timestamp })
+                r.current_pointer = .None
+            }
+        },
+        .Move => {
+            let past_slop = event.position.sub(r.current_down_global).distance() > K_DOUBLE_TAP_TOUCH_SLOP
+            if past_slop {
+                events = r.check_cancel(move events)
+                r.reset()
+            }
+        },
+        .Cancel => {
+            events = r.check_cancel(move events)
+            r.reset()
+        },
+        .Down => {},
+    }
+    events
+}
+
+/// `_checkCancel`: emit DoubleTapCancel (only when a second tap was in progress).
+priv fn DoubleTapGestureRecognizer.check_cancel(r: DoubleTapGestureRecognizer, move events: Vec<DoubleTapEvent>) -> Vec<DoubleTapEvent> {
+    if r.is_second {
+        events.push(DoubleTapEvent.DoubleTapCancel { target: r.target })
+    }
+    events
+}
+
+/// `_startDoubleTapTimer` expiry: reset the recorded first tap when the
+/// kDoubleTapTimeout window has elapsed.
+pub fn DoubleTapGestureRecognizer.check_timeout(mut r: DoubleTapGestureRecognizer, now: pulse_foundation.Duration) {
+    match r.first_tap {
+        .Some(first) => {
+            if now.in_microseconds - first.up_time.in_microseconds > K_DOUBLE_TAP_TIMEOUT.in_microseconds {
+                r.first_tap = .None
+            }
+        },
+        .None => {},
+    }
+}

@@ -1,0 +1,283 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/long_press.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse's LongPressGestureRecognizer fires the deadline synchronously from
+// `check_deadline(now)` instead of a `Timer` (Pulse uses deterministic clocks).
+// It accepts the arena and emits LongPressStart / LongPress when the pointer
+// has stayed within kTouchSlop of its down position for kLongPressTimeout
+// (500ms); lifting early or exceeding the slop cancels. LongPressEnd carries a
+// zero velocity (velocity tracking for long press is deferred).
+
+/// Long-press callback sequence emitted by LongPressGestureRecognizer.
+@derive(Copy, Eq, Show)
+pub enum LongPressEvent {
+    LongPressDown { target: pulse_foundation.NodeId, global_position: pulse_geometry.Offset },
+    LongPressStart { target: pulse_foundation.NodeId, global_position: pulse_geometry.Offset },
+    LongPress { target: pulse_foundation.NodeId },
+    LongPressMoveUpdate { target: pulse_foundation.NodeId, global_position: pulse_geometry.Offset, offset_from_origin: pulse_geometry.Offset },
+    LongPressEnd { target: pulse_foundation.NodeId, global_position: pulse_geometry.Offset, velocity: Velocity },
+    LongPressUp { target: pulse_foundation.NodeId },
+    LongPressCancel { target: pulse_foundation.NodeId },
+}
+
+@derive(Copy, Eq, Show)
+enum LongPressState {
+    Ready,
+    Possible,
+    Defunct,
+}
+
+/// Recognizes a primary-button long press for one target node.
+pub struct LongPressGestureRecognizer {
+    pub target: pulse_foundation.NodeId
+    pub bounds: Option<pulse_geometry.Rect>
+    pub local_transform: Option<pulse_geometry.Offset>
+    priv state: LongPressState
+    priv primary_pointer: Option<u64>
+    priv tracked: Vec<u64>
+    priv entries: Vec<u64>
+    priv down: Option<PointerEvent>
+    priv down_time: pulse_foundation.Duration
+    priv initial_global: pulse_geometry.Offset
+    priv long_press_accepted: bool
+    priv sent_start: bool
+}
+
+pub fn LongPressGestureRecognizer.new(target: pulse_foundation.NodeId) -> LongPressGestureRecognizer {
+    LongPressGestureRecognizer {
+        target,
+        bounds: .None,
+        local_transform: .None,
+        state: .Ready,
+        primary_pointer: .None,
+        tracked: Vec.new<u64>(),
+        entries: Vec.new<u64>(),
+        down: .None,
+        down_time: pulse_foundation.DURATION_ZERO,
+        initial_global: pulse_geometry.OFFSET_ZERO,
+        long_press_accepted: false,
+        sent_start: false,
+    }
+}
+
+pub fn LongPressGestureRecognizer.hits(r: LongPressGestureRecognizer, position: pulse_geometry.Offset) -> bool {
+    match r.bounds {
+        .None => true,
+        .Some(rect) => rect.contains(position),
+    }
+}
+
+pub fn LongPressGestureRecognizer.is_tracking(r: LongPressGestureRecognizer, pointer: u64) -> bool {
+    for p in r.tracked {
+        if p == pointer {
+            return true
+        }
+    }
+    false
+}
+
+priv fn LongPressGestureRecognizer.is_primary(r: LongPressGestureRecognizer, pointer: u64) -> bool {
+    match r.primary_pointer {
+        .Some(p) => p == pointer,
+        .None => false,
+    }
+}
+
+priv fn LongPressGestureRecognizer.start_tracking(mut r: LongPressGestureRecognizer, pointer: u64, mut arena: GestureArenaManager) {
+    r.tracked.push(pointer)
+    arena.add(pointer, r.target)
+    r.entries.retain { p => p != pointer }
+    r.entries.push(pointer)
+}
+
+priv fn LongPressGestureRecognizer.stop_tracking(mut r: LongPressGestureRecognizer, pointer: u64) {
+    if !r.is_tracking(pointer) {
+        return
+    }
+    r.tracked.retain { p => p != pointer }
+    if r.tracked.is_empty() {
+        r.state = .Ready
+    }
+}
+
+priv fn LongPressGestureRecognizer.reset(mut r: LongPressGestureRecognizer) {
+    r.long_press_accepted = false
+    r.sent_start = false
+    r.down = .None
+    r.down_time = pulse_foundation.DURATION_ZERO
+    r.initial_global = pulse_geometry.OFFSET_ZERO
+    r.entries.clear()
+    r.tracked.clear()
+}
+
+/// `_checkLongPressStart`: emit LongPressStart then LongPress (once).
+priv fn LongPressGestureRecognizer.check_long_press_start(mut r: LongPressGestureRecognizer, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    if r.sent_start {
+        return events
+    }
+    events.push(LongPressEvent.LongPressStart { target: r.target, global_position: r.initial_global })
+    events.push(LongPressEvent.LongPress { target: r.target })
+    r.sent_start = true
+    events
+}
+
+/// `_checkLongPressEnd`: emit LongPressEnd then LongPressUp.
+priv fn LongPressGestureRecognizer.check_long_press_end(r: LongPressGestureRecognizer, event: PointerEvent, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    events.push(LongPressEvent.LongPressEnd { target: r.target, global_position: event.position, velocity: Velocity.zero() })
+    events.push(LongPressEvent.LongPressUp { target: r.target })
+    events
+}
+
+/// `_checkLongPressCancel`: emit LongPressCancel.
+priv fn LongPressGestureRecognizer.check_long_press_cancel(r: LongPressGestureRecognizer, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    events.push(LongPressEvent.LongPressCancel { target: r.target })
+    events
+}
+
+/// Deliver arena actions: those targeting this recognizer run now, the rest
+/// are queued for the caller.
+priv fn LongPressGestureRecognizer.apply_own(mut r: LongPressGestureRecognizer, actions: Vec<ArenaAction>, mut pending: Vec<ArenaAction>, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    for action in actions {
+        match action {
+            .Accept { pointer, member } => {
+                if member == r.target {
+                    events = r.accept(pointer, move events)
+                } else {
+                    pending.push(action)
+                }
+            },
+            .Reject { pointer, member } => {
+                if member == r.target {
+                    events = r.reject(pointer, move events)
+                } else {
+                    pending.push(action)
+                }
+            },
+        }
+    }
+    events
+}
+
+/// `resolve(GestureDisposition.rejected)`.
+priv fn LongPressGestureRecognizer.resolve_rejected(mut r: LongPressGestureRecognizer, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    if r.long_press_accepted {
+        r.reset()
+        return events
+    }
+    let open = Vec.new<u64>()
+    for p in r.entries {
+        open.push(p)
+    }
+    r.entries.clear()
+    for p in open {
+        let actions = arena.resolve(p, r.target, GestureDisposition.Rejected)
+        events = r.apply_own(actions, mut pending, move events)
+    }
+    events
+}
+
+/// `addPointer`: primary-button down begins a possible long press.
+pub fn LongPressGestureRecognizer.add_pointer(mut r: LongPressGestureRecognizer, event: PointerEvent, local: pulse_geometry.Offset, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    if event.buttons != K_PRIMARY_BUTTON {
+        if !r.long_press_accepted {
+            events = r.resolve_rejected(mut arena, mut pending, move events)
+        }
+        return events
+    }
+    if r.state == LongPressState.Ready {
+        r.state = .Possible
+        r.primary_pointer = .Some(event.pointer)
+        r.down = .Some(event)
+        r.down_time = event.timestamp
+        r.initial_global = event.position
+        r.long_press_accepted = false
+        r.sent_start = false
+        r.start_tracking(event.pointer, mut arena)
+        events.push(LongPressEvent.LongPressDown { target: r.target, global_position: event.position })
+    }
+    events
+}
+
+/// `didExceedDeadline`: accept the arena and emit LongPressStart / LongPress
+/// when `now - down_time >= kLongPressTimeout`.
+pub fn LongPressGestureRecognizer.check_deadline(mut r: LongPressGestureRecognizer, now: pulse_foundation.Duration, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    if r.long_press_accepted {
+        return events
+    }
+    if r.state != LongPressState.Possible {
+        return events
+    }
+    let elapsed = now.in_microseconds - r.down_time.in_microseconds
+    if elapsed < K_LONG_PRESS_TIMEOUT.in_microseconds {
+        return events
+    }
+    r.long_press_accepted = true
+    let pointer = r.primary_pointer.unwrap_or(0)
+    let actions = arena.resolve(pointer, r.target, GestureDisposition.Accepted)
+    events = r.apply_own(actions, mut pending, move events)
+    events = r.check_long_press_start(move events)
+    events
+}
+
+/// `handleEvent`: move / up / cancel for the tracked primary pointer.
+pub fn LongPressGestureRecognizer.handle_event(mut r: LongPressGestureRecognizer, event: PointerEvent, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    if !r.is_tracking(event.pointer) {
+        return events
+    }
+    if r.is_primary(event.pointer) && r.state == LongPressState.Possible {
+        match event.kind {
+            .Move => {
+                if !r.long_press_accepted {
+                    let past_slop = event.position.sub(r.initial_global).distance() > K_TOUCH_SLOP
+                    if past_slop {
+                        events = r.resolve_rejected(mut arena, mut pending, move events)
+                        events = r.check_long_press_cancel(move events)
+                        r.stop_tracking(event.pointer)
+                        r.reset()
+                    }
+                } else {
+                    events.push(LongPressEvent.LongPressMoveUpdate {
+                        target: r.target,
+                        global_position: event.position,
+                        offset_from_origin: event.position.sub(r.initial_global),
+                    })
+                }
+            },
+            .Up => {
+                if r.long_press_accepted {
+                    events = r.check_long_press_end(event, move events)
+                } else {
+                    events = r.resolve_rejected(mut arena, mut pending, move events)
+                    events = r.check_long_press_cancel(move events)
+                }
+                r.stop_tracking(event.pointer)
+                r.reset()
+            },
+            .Cancel => {
+                events = r.check_long_press_cancel(move events)
+                r.stop_tracking(event.pointer)
+                r.reset()
+            },
+            .Down => {},
+        }
+    }
+    events
+}
+
+/// `acceptGesture`: winning the arena is a no-op (the deadline decides).
+pub fn LongPressGestureRecognizer.accept(mut r: LongPressGestureRecognizer, pointer: u64, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    events
+}
+
+/// `rejectGesture`: cancel if not yet accepted, else just reset.
+pub fn LongPressGestureRecognizer.reject(mut r: LongPressGestureRecognizer, pointer: u64, move events: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    if r.is_primary(pointer) {
+        if !r.long_press_accepted && r.state == LongPressState.Possible {
+            events = r.check_long_press_cancel(move events)
+        }
+        r.reset()
+    }
+    events
+}

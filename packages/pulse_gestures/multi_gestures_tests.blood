@@ -1,0 +1,553 @@
+namespace pulse_gestures
+
+// Behavioral tests for the T-026 recognizers: VelocityTracker, drag, long
+// press, double tap, and scale.
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/gestures/{velocity_tracker,monodrag,long_press,
+//     multitap,scale}.dart and their tests.
+
+priv fn nd(raw: u64) -> pulse_foundation.NodeId {
+    pulse_foundation.NodeId.new(raw)
+}
+
+priv fn pt(dx: f64, dy: f64) -> pulse_geometry.Offset {
+    pulse_geometry.Offset.new(dx, dy)
+}
+
+priv fn drag_names(events: Vec<DragEvent>) -> Vec<str> {
+    let names = Vec.new<str>()
+    for e in events {
+        match e {
+            .DragStart { .. } => names.push("dragStart"),
+            .DragUpdate { .. } => names.push("dragUpdate"),
+            .DragEnd { .. } => names.push("dragEnd"),
+            .DragCancel { .. } => names.push("dragCancel"),
+        }
+    }
+    names
+}
+
+priv fn long_press_names(events: Vec<LongPressEvent>) -> Vec<str> {
+    let names = Vec.new<str>()
+    for e in events {
+        match e {
+            .LongPressDown { .. } => names.push("longPressDown"),
+            .LongPressStart { .. } => names.push("longPressStart"),
+            .LongPress { .. } => names.push("longPress"),
+            .LongPressMoveUpdate { .. } => names.push("longPressMoveUpdate"),
+            .LongPressEnd { .. } => names.push("longPressEnd"),
+            .LongPressUp { .. } => names.push("longPressUp"),
+            .LongPressCancel { .. } => names.push("longPressCancel"),
+        }
+    }
+    names
+}
+
+priv fn double_tap_names(events: Vec<DoubleTapEvent>) -> Vec<str> {
+    let names = Vec.new<str>()
+    for e in events {
+        match e {
+            .DoubleTapDown { .. } => names.push("doubleTapDown"),
+            .DoubleTap { .. } => names.push("doubleTap"),
+            .DoubleTapCancel { .. } => names.push("doubleTapCancel"),
+        }
+    }
+    names
+}
+
+priv fn has_name(names: Vec<str>, want: str) -> bool {
+    for n in names {
+        if n == want {
+            return true
+        }
+    }
+    false
+}
+
+// Deliver arena actions to one recognizer (actions for other members are
+// ignored — the caller delivers the same list to each competitor).
+priv fn drag_apply(mut r: DragGestureRecognizer, actions: Vec<ArenaAction>, move evs: Vec<DragEvent>) -> Vec<DragEvent> {
+    for action in actions {
+        match action {
+            .Accept { pointer, member } => if member == r.target { evs = r.accept(pointer, move evs) },
+            .Reject { pointer, member } => if member == r.target { evs = r.reject(pointer, move evs) },
+        }
+    }
+    evs
+}
+
+priv fn tap_apply(mut r: TapGestureRecognizer, actions: Vec<ArenaAction>, move evs: Vec<TapEvent>) -> Vec<TapEvent> {
+    for action in actions {
+        match action {
+            .Accept { pointer, member } => if member == r.target { evs = r.accept(pointer, move evs) },
+            .Reject { pointer, member } => if member == r.target { evs = r.reject(pointer, move evs) },
+        }
+    }
+    evs
+}
+
+priv fn long_press_apply(mut r: LongPressGestureRecognizer, actions: Vec<ArenaAction>, move evs: Vec<LongPressEvent>) -> Vec<LongPressEvent> {
+    for action in actions {
+        match action {
+            .Accept { pointer, member } => if member == r.target { evs = r.accept(pointer, move evs) },
+            .Reject { pointer, member } => if member == r.target { evs = r.reject(pointer, move evs) },
+        }
+    }
+    evs
+}
+
+// ---------------------------------------------------------------------------
+// VelocityTracker (velocity_tracker.dart + lsq_solver.dart)
+// ---------------------------------------------------------------------------
+
+test "velocity: least-squares fit of constant velocity" {
+    let v = VelocityTracker.new()
+    v.add_position(pulse_foundation.Duration.from_milliseconds(0), pt(0.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(10), pt(5.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(20), pt(10.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(30), pt(15.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(40), pt(20.0, 0.0))
+    let velocity = v.get_velocity()
+    assert pulse_foundation.near_equal(velocity.pixels_per_second.dx, 500.0, 0.5)
+    assert pulse_foundation.near_equal(velocity.pixels_per_second.dy, 0.0, 0.001)
+}
+
+test "velocity: discards samples older than 100ms" {
+    let v = VelocityTracker.new()
+    // Old cluster, stationary far to the right (off the recent line).
+    v.add_position(pulse_foundation.Duration.from_milliseconds(0), pt(1000.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(10), pt(1000.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(20), pt(1000.0, 0.0))
+    // Recent cluster moving at 500 px/s.
+    v.add_position(pulse_foundation.Duration.from_milliseconds(980), pt(490.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(990), pt(495.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(1000), pt(500.0, 0.0))
+    let velocity = v.get_velocity()
+    assert pulse_foundation.near_equal(velocity.pixels_per_second.dx, 500.0, 0.5)
+}
+
+test "velocity: clamps to kMaxFlingVelocity and zeroes below kMinFlingVelocity" {
+    let fast = VelocityTracker.new()
+    fast.add_position(pulse_foundation.Duration.from_milliseconds(0), pt(0.0, 0.0))
+    fast.add_position(pulse_foundation.Duration.from_milliseconds(10), pt(200.0, 0.0))
+    fast.add_position(pulse_foundation.Duration.from_milliseconds(20), pt(400.0, 0.0))
+    fast.add_position(pulse_foundation.Duration.from_milliseconds(30), pt(600.0, 0.0))
+    fast.add_position(pulse_foundation.Duration.from_milliseconds(40), pt(800.0, 0.0))
+    let fast_velocity = fast.get_velocity()
+    assert pulse_foundation.near_equal(fast_velocity.pixels_per_second.dx, K_MAX_FLING_VELOCITY, 1.0)
+
+    let slow = VelocityTracker.new()
+    slow.add_position(pulse_foundation.Duration.from_milliseconds(0), pt(0.0, 0.0))
+    slow.add_position(pulse_foundation.Duration.from_milliseconds(10), pt(0.1, 0.0))
+    slow.add_position(pulse_foundation.Duration.from_milliseconds(20), pt(0.2, 0.0))
+    slow.add_position(pulse_foundation.Duration.from_milliseconds(30), pt(0.3, 0.0))
+    slow.add_position(pulse_foundation.Duration.from_milliseconds(40), pt(0.4, 0.0))
+    assert slow.get_velocity().pixels_per_second == pulse_geometry.OFFSET_ZERO
+}
+
+test "velocity: fewer than three samples yields zero velocity" {
+    let v = VelocityTracker.new()
+    v.add_position(pulse_foundation.Duration.from_milliseconds(0), pt(0.0, 0.0))
+    v.add_position(pulse_foundation.Duration.from_milliseconds(10), pt(5.0, 0.0))
+    assert v.get_velocity().pixels_per_second == pulse_geometry.OFFSET_ZERO
+}
+
+// ---------------------------------------------------------------------------
+// DragGestureRecognizer (monodrag.dart)
+// ---------------------------------------------------------------------------
+
+test "drag: vertical beats horizontal in the arena when moving vertically" {
+    let arena = GestureArenaManager.new()
+    let vertical = DragGestureRecognizer.new(nd(1), .Vertical)
+    let horizontal = DragGestureRecognizer.new(nd(2), .Horizontal)
+    let v_evs = Vec.new<DragEvent>()
+    let h_evs = Vec.new<DragEvent>()
+
+    let down = PointerEvent.down(1, pt(0.0, 0.0))
+    let pending = Vec.new<ArenaAction>()
+    v_evs = vertical.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move v_evs)
+    h_evs = horizontal.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move h_evs)
+    let _closed = arena.close(1)
+
+    let move_ev = PointerEvent.move_ev(1, pt(0.0, 30.0), pt(0.0, 30.0))
+    let pending2 = Vec.new<ArenaAction>()
+    v_evs = vertical.handle_event(move_ev, mut arena, mut pending2, move v_evs)
+    h_evs = horizontal.handle_event(move_ev, mut arena, mut pending2, move h_evs)
+    v_evs = drag_apply(mut vertical, pending2, move v_evs)
+    h_evs = drag_apply(mut horizontal, pending2, move h_evs)
+
+    let up = PointerEvent.up(1, pt(0.0, 30.0))
+    let pending3 = Vec.new<ArenaAction>()
+    v_evs = vertical.handle_event(up, mut arena, mut pending3, move v_evs)
+    h_evs = horizontal.handle_event(up, mut arena, mut pending3, move h_evs)
+    v_evs = drag_apply(mut vertical, pending3, move v_evs)
+    h_evs = drag_apply(mut horizontal, pending3, move h_evs)
+
+    let v_names = drag_names(v_evs)
+    let h_names = drag_names(h_evs)
+    assert has_name(v_names, "dragStart")
+    assert has_name(v_names, "dragEnd")
+    assert !has_name(v_names, "dragCancel")
+    assert has_name(h_names, "dragCancel")
+    assert !has_name(h_names, "dragStart")
+    assert !has_name(h_names, "dragEnd")
+}
+
+test "drag: horizontal beats vertical in the arena when moving horizontally" {
+    let arena = GestureArenaManager.new()
+    let vertical = DragGestureRecognizer.new(nd(1), .Vertical)
+    let horizontal = DragGestureRecognizer.new(nd(2), .Horizontal)
+    let v_evs = Vec.new<DragEvent>()
+    let h_evs = Vec.new<DragEvent>()
+
+    let down = PointerEvent.down(1, pt(0.0, 0.0))
+    let pending = Vec.new<ArenaAction>()
+    v_evs = vertical.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move v_evs)
+    h_evs = horizontal.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move h_evs)
+    let _closed = arena.close(1)
+
+    let move_ev = PointerEvent.move_ev(1, pt(30.0, 0.0), pt(30.0, 0.0))
+    let pending2 = Vec.new<ArenaAction>()
+    v_evs = vertical.handle_event(move_ev, mut arena, mut pending2, move v_evs)
+    h_evs = horizontal.handle_event(move_ev, mut arena, mut pending2, move h_evs)
+    v_evs = drag_apply(mut vertical, pending2, move v_evs)
+    h_evs = drag_apply(mut horizontal, pending2, move h_evs)
+
+    let v_names = drag_names(v_evs)
+    let h_names = drag_names(h_evs)
+    assert has_name(h_names, "dragStart")
+    assert has_name(v_names, "dragCancel")
+}
+
+test "drag: vertical drag reports axis-only delta and a non-zero fling velocity" {
+    let arena = GestureArenaManager.new()
+    let drag = DragGestureRecognizer.new(nd(1), .Vertical)
+    let evs = Vec.new<DragEvent>()
+
+    let down = PointerEvent.down(1, pt(10.0, 10.0))
+    down.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    let pending = Vec.new<ArenaAction>()
+    evs = drag.add_pointer(down, pt(10.0, 10.0), mut arena, mut pending, move evs)
+    let closed = arena.close(1)
+    evs = drag_apply(mut drag, closed, move evs)
+
+    // Move vertically in 10ms steps at ~1000 px/s.
+    let m1 = PointerEvent.move_ev(1, pt(10.0, 30.0), pt(0.0, 20.0))
+    m1.timestamp = pulse_foundation.Duration.from_milliseconds(10)
+    evs = drag.handle_event(m1, mut arena, mut pending, move evs)
+    evs = drag_apply(mut drag, pending, move evs)
+
+    let m2 = PointerEvent.move_ev(1, pt(10.0, 40.0), pt(0.0, 10.0))
+    m2.timestamp = pulse_foundation.Duration.from_milliseconds(20)
+    let pending2 = Vec.new<ArenaAction>()
+    evs = drag.handle_event(m2, mut arena, mut pending2, move evs)
+    evs = drag_apply(mut drag, pending2, move evs)
+
+    let m3 = PointerEvent.move_ev(1, pt(10.0, 50.0), pt(0.0, 10.0))
+    m3.timestamp = pulse_foundation.Duration.from_milliseconds(30)
+    let pending3 = Vec.new<ArenaAction>()
+    evs = drag.handle_event(m3, mut arena, mut pending3, move evs)
+    evs = drag_apply(mut drag, pending3, move evs)
+
+    let up = PointerEvent.up(1, pt(10.0, 50.0))
+    up.timestamp = pulse_foundation.Duration.from_milliseconds(40)
+    let pending4 = Vec.new<ArenaAction>()
+    evs = drag.handle_event(up, mut arena, mut pending4, move evs)
+    evs = drag_apply(mut drag, pending4, move evs)
+
+    // The DragUpdate delta is axis-only (dx == 0).
+    let found_update = false
+    for e in evs {
+        match e {
+            .DragUpdate { delta, .. } => {
+                found_update = true
+                assert delta.dx == 0.0
+            },
+            _ => {},
+        }
+    }
+    assert found_update
+
+    // The DragEnd velocity is vertical and non-zero.
+    let found_end = false
+    for e in evs {
+        match e {
+            .DragEnd { velocity, .. } => {
+                found_end = true
+                assert velocity.pixels_per_second.dx == 0.0
+                assert velocity.pixels_per_second.dy > 0.0
+            },
+            _ => {},
+        }
+    }
+    assert found_end
+}
+
+// ---------------------------------------------------------------------------
+// Tap vs drag competition
+// ---------------------------------------------------------------------------
+
+test "tap vs drag: tap wins within slop, drag wins past slop" {
+    // Part 1: within slop -> the tap wins.
+    let arena1 = GestureArenaManager.new()
+    let tap1 = TapGestureRecognizer.new(nd(1))
+    let drag1 = DragGestureRecognizer.new(nd(2), .Vertical)
+    let t_evs = Vec.new<TapEvent>()
+    let d_evs = Vec.new<DragEvent>()
+
+    let down = PointerEvent.down(1, pt(0.0, 0.0))
+    let pending = Vec.new<ArenaAction>()
+    t_evs = tap1.add_pointer(down, pt(0.0, 0.0), mut arena1, mut pending, move t_evs)
+    d_evs = drag1.add_pointer(down, pt(0.0, 0.0), mut arena1, mut pending, move d_evs)
+    let _closed = arena1.close(1)
+
+    let small = PointerEvent.move_ev(1, pt(0.0, 10.0), pt(0.0, 10.0))
+    let pending2 = Vec.new<ArenaAction>()
+    t_evs = tap1.handle_event(small, mut arena1, mut pending2, move t_evs)
+    d_evs = drag1.handle_event(small, mut arena1, mut pending2, move d_evs)
+    t_evs = tap_apply(mut tap1, pending2, move t_evs)
+    d_evs = drag_apply(mut drag1, pending2, move d_evs)
+
+    let up = PointerEvent.up(1, pt(0.0, 10.0))
+    let pending3 = Vec.new<ArenaAction>()
+    t_evs = tap1.handle_event(up, mut arena1, mut pending3, move t_evs)
+    d_evs = drag1.handle_event(up, mut arena1, mut pending3, move d_evs)
+    t_evs = tap_apply(mut tap1, pending3, move t_evs)
+    d_evs = drag_apply(mut drag1, pending3, move d_evs)
+    let _swept = arena1.sweep(1)
+
+    let t_names = tap_names(t_evs)
+    assert has_name(t_names, "onTap")
+    assert !has_name(t_names, "onTapCancel")
+    assert has_name(drag_names(d_evs), "dragCancel")
+
+    // Part 2: past slop -> the drag wins and the tap cancels.
+    let arena2 = GestureArenaManager.new()
+    let tap2 = TapGestureRecognizer.new(nd(1))
+    let drag2 = DragGestureRecognizer.new(nd(2), .Vertical)
+    let t_evs2 = Vec.new<TapEvent>()
+    let d_evs2 = Vec.new<DragEvent>()
+
+    let down2 = PointerEvent.down(1, pt(0.0, 0.0))
+    let pendingA = Vec.new<ArenaAction>()
+    t_evs2 = tap2.add_pointer(down2, pt(0.0, 0.0), mut arena2, mut pendingA, move t_evs2)
+    d_evs2 = drag2.add_pointer(down2, pt(0.0, 0.0), mut arena2, mut pendingA, move d_evs2)
+    let _closed2 = arena2.close(1)
+
+    let big = PointerEvent.move_ev(1, pt(0.0, 30.0), pt(0.0, 30.0))
+    let pendingB = Vec.new<ArenaAction>()
+    t_evs2 = tap2.handle_event(big, mut arena2, mut pendingB, move t_evs2)
+    d_evs2 = drag2.handle_event(big, mut arena2, mut pendingB, move d_evs2)
+    t_evs2 = tap_apply(mut tap2, pendingB, move t_evs2)
+    d_evs2 = drag_apply(mut drag2, pendingB, move d_evs2)
+
+    let t_names2 = tap_names(t_evs2)
+    // The tap never sent onTapDown (it was still competing), so it loses
+    // silently without onTapCancel (mirrors the tap_test "losing tap" case).
+    assert !has_name(t_names2, "onTapCancel")
+    assert !has_name(t_names2, "onTap")
+    assert has_name(drag_names(d_evs2), "dragStart")
+}
+
+// ---------------------------------------------------------------------------
+// LongPressGestureRecognizer (long_press.dart)
+// ---------------------------------------------------------------------------
+
+test "long press: deadline fires LongPressStart and LongPress" {
+    let arena = GestureArenaManager.new()
+    let lp = LongPressGestureRecognizer.new(nd(1))
+    let evs = Vec.new<LongPressEvent>()
+    let pending = Vec.new<ArenaAction>()
+
+    let down = PointerEvent.down(1, pt(0.0, 0.0))
+    down.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    evs = lp.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move evs)
+    let _closed = arena.close(1)
+
+    evs = lp.check_deadline(pulse_foundation.Duration.from_milliseconds(499), mut arena, mut pending, move evs)
+    assert !has_name(long_press_names(evs), "longPressStart")
+
+    evs = lp.check_deadline(pulse_foundation.Duration.from_milliseconds(500), mut arena, mut pending, move evs)
+    let names = long_press_names(evs)
+    assert has_name(names, "longPressDown")
+    assert has_name(names, "longPressStart")
+    assert has_name(names, "longPress")
+
+    let up = PointerEvent.up(1, pt(0.0, 0.0))
+    up.timestamp = pulse_foundation.Duration.from_milliseconds(600)
+    evs = lp.handle_event(up, mut arena, mut pending, move evs)
+    let names2 = long_press_names(evs)
+    assert has_name(names2, "longPressEnd")
+    assert has_name(names2, "longPressUp")
+    assert !has_name(names2, "longPressCancel")
+}
+
+test "long press: lifting before the deadline cancels" {
+    let arena = GestureArenaManager.new()
+    let lp = LongPressGestureRecognizer.new(nd(1))
+    let evs = Vec.new<LongPressEvent>()
+    let pending = Vec.new<ArenaAction>()
+
+    let down = PointerEvent.down(1, pt(0.0, 0.0))
+    down.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    evs = lp.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move evs)
+    let _closed = arena.close(1)
+
+    let up = PointerEvent.up(1, pt(0.0, 0.0))
+    up.timestamp = pulse_foundation.Duration.from_milliseconds(200)
+    evs = lp.handle_event(up, mut arena, mut pending, move evs)
+
+    let names = long_press_names(evs)
+    assert has_name(names, "longPressCancel")
+    assert !has_name(names, "longPressStart")
+    assert !has_name(names, "longPress")
+    assert !has_name(names, "longPressEnd")
+}
+
+test "long press: moving past kTouchSlop before the deadline cancels" {
+    let arena = GestureArenaManager.new()
+    let lp = LongPressGestureRecognizer.new(nd(1))
+    let evs = Vec.new<LongPressEvent>()
+    let pending = Vec.new<ArenaAction>()
+
+    let down = PointerEvent.down(1, pt(0.0, 0.0))
+    down.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    evs = lp.add_pointer(down, pt(0.0, 0.0), mut arena, mut pending, move evs)
+    let _closed = arena.close(1)
+
+    let move_ev = PointerEvent.move_ev(1, pt(30.0, 0.0), pt(30.0, 0.0))
+    move_ev.timestamp = pulse_foundation.Duration.from_milliseconds(200)
+    evs = lp.handle_event(move_ev, mut arena, mut pending, move evs)
+
+    let names = long_press_names(evs)
+    assert has_name(names, "longPressCancel")
+    assert !has_name(names, "longPressStart")
+
+    // The deadline must not fire after the slop cancel.
+    evs = lp.check_deadline(pulse_foundation.Duration.from_milliseconds(500), mut arena, mut pending, move evs)
+    assert !has_name(long_press_names(evs), "longPressStart")
+}
+
+// ---------------------------------------------------------------------------
+// DoubleTapGestureRecognizer (multitap.dart)
+// ---------------------------------------------------------------------------
+
+test "double tap: two taps within slop and timeout fire DoubleTap" {
+    let dt = DoubleTapGestureRecognizer.new(nd(1))
+    let evs = Vec.new<DoubleTapEvent>()
+
+    let down1 = PointerEvent.down(1, pt(0.0, 0.0))
+    down1.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    evs = dt.add_pointer(down1, move evs)
+    let up1 = PointerEvent.up(1, pt(0.0, 0.0))
+    up1.timestamp = pulse_foundation.Duration.from_milliseconds(50)
+    evs = dt.handle_event(up1, move evs)
+
+    let down2 = PointerEvent.down(1, pt(0.0, 0.0))
+    down2.timestamp = pulse_foundation.Duration.from_milliseconds(100)
+    evs = dt.add_pointer(down2, move evs)
+    let up2 = PointerEvent.up(1, pt(0.0, 0.0))
+    up2.timestamp = pulse_foundation.Duration.from_milliseconds(150)
+    evs = dt.handle_event(up2, move evs)
+
+    let names = double_tap_names(evs)
+    assert has_name(names, "doubleTapDown")
+    assert has_name(names, "doubleTap")
+    assert !has_name(names, "doubleTapCancel")
+}
+
+test "double tap: second tap after the timeout does not fire" {
+    let dt = DoubleTapGestureRecognizer.new(nd(1))
+    let evs = Vec.new<DoubleTapEvent>()
+
+    let down1 = PointerEvent.down(1, pt(0.0, 0.0))
+    down1.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    evs = dt.add_pointer(down1, move evs)
+    let up1 = PointerEvent.up(1, pt(0.0, 0.0))
+    up1.timestamp = pulse_foundation.Duration.from_milliseconds(50)
+    evs = dt.handle_event(up1, move evs)
+
+    // The timeout window expires.
+    dt.check_timeout(pulse_foundation.Duration.from_milliseconds(400))
+
+    let down2 = PointerEvent.down(1, pt(0.0, 0.0))
+    down2.timestamp = pulse_foundation.Duration.from_milliseconds(410)
+    evs = dt.add_pointer(down2, move evs)
+    let up2 = PointerEvent.up(1, pt(0.0, 0.0))
+    up2.timestamp = pulse_foundation.Duration.from_milliseconds(460)
+    evs = dt.handle_event(up2, move evs)
+
+    let names = double_tap_names(evs)
+    assert !has_name(names, "doubleTap")
+}
+
+test "double tap: second tap beyond kDoubleTapSlop does not fire" {
+    let dt = DoubleTapGestureRecognizer.new(nd(1))
+    let evs = Vec.new<DoubleTapEvent>()
+
+    let down1 = PointerEvent.down(1, pt(0.0, 0.0))
+    down1.timestamp = pulse_foundation.Duration.from_milliseconds(0)
+    evs = dt.add_pointer(down1, move evs)
+    let up1 = PointerEvent.up(1, pt(0.0, 0.0))
+    up1.timestamp = pulse_foundation.Duration.from_milliseconds(50)
+    evs = dt.handle_event(up1, move evs)
+
+    let down2 = PointerEvent.down(1, pt(200.0, 0.0))
+    down2.timestamp = pulse_foundation.Duration.from_milliseconds(100)
+    evs = dt.add_pointer(down2, move evs)
+    let up2 = PointerEvent.up(1, pt(200.0, 0.0))
+    up2.timestamp = pulse_foundation.Duration.from_milliseconds(150)
+    evs = dt.handle_event(up2, move evs)
+
+    let names = double_tap_names(evs)
+    assert !has_name(names, "doubleTap")
+    assert !has_name(names, "doubleTapDown")
+}
+
+// ---------------------------------------------------------------------------
+// ScaleGestureRecognizer (scale.dart)
+// ---------------------------------------------------------------------------
+
+test "scale: two-finger pinch reports the span ratio" {
+    let sc = ScaleGestureRecognizer.new(nd(1))
+    let evs = Vec.new<ScaleEvent>()
+
+    evs = sc.add_pointer(PointerEvent.down(1, pt(0.0, 50.0)), move evs)
+    evs = sc.add_pointer(PointerEvent.down(2, pt(0.0, -50.0)), move evs)
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(0.0, 100.0), pt(0.0, 50.0)), move evs)
+    evs = sc.handle_event(PointerEvent.move_ev(2, pt(0.0, -100.0), pt(0.0, -50.0)), move evs)
+
+    // The last update reflects the doubled span: scale == 2.0.
+    let last = evs[evs.len() - 1]
+    match last {
+        .ScaleUpdate { scale, focal_point, pointer_count, .. } => {
+            assert pulse_foundation.near_equal(scale, 2.0, 0.000001)
+            assert pulse_foundation.near_equal(focal_point.dx, 0.0, 0.000001)
+            assert pulse_foundation.near_equal(focal_point.dy, 0.0, 0.000001)
+            assert pointer_count == 2
+        },
+        _ => assert false,
+    }
+}
+
+test "scale: two-finger rotation reports the atan2 angle delta" {
+    let sc = ScaleGestureRecognizer.new(nd(1))
+    let evs = Vec.new<ScaleEvent>()
+
+    evs = sc.add_pointer(PointerEvent.down(1, pt(0.0, -50.0)), move evs)
+    evs = sc.add_pointer(PointerEvent.down(2, pt(0.0, 50.0)), move evs)
+    evs = sc.handle_event(PointerEvent.move_ev(1, pt(50.0, 0.0), pt(50.0, 50.0)), move evs)
+    evs = sc.handle_event(PointerEvent.move_ev(2, pt(-50.0, 0.0), pt(-50.0, -50.0)), move evs)
+
+    let last = evs[evs.len() - 1]
+    match last {
+        .ScaleUpdate { scale, rotation, .. } => {
+            // Pure rotation: span is unchanged, angle goes from -pi/2 to 0.
+            assert pulse_foundation.near_equal(scale, 1.0, 0.000001)
+            assert pulse_foundation.near_equal(rotation, std.f64.PI / 2.0, 0.000001)
+        },
+        _ => assert false,
+    }
+}
