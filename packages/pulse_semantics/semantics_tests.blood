@@ -681,3 +681,318 @@ test "SemanticsOwner: set_children replacement emits NodeRemoved for the detache
     assert saw_removed
     assert saw_added
 }
+
+// ---------------------------------------------------------------------------
+// set_children validation (semantics.dart:2972-2977 `_replaceChildren` asserts)
+// ---------------------------------------------------------------------------
+
+test "SemanticsOwner: set_children rejects duplicate children and leaves the tree unchanged" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let a = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "a" })
+    let b = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "b" })
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    kids.push(a)
+    o.set_children(root, kids)?
+
+    let dup = Vec.new<pulse_foundation.NodeId>()
+    dup.push(b)
+    dup.push(b)
+    let rejected = try {
+        o.set_children(root, dup)?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        _ => ?,
+    }
+    assert rejected
+
+    // The failed call must not have half-applied: root still has exactly [a].
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 2
+    assert u.nodes[0].children_ids.len() == 1
+    assert u.nodes[0].children_ids[0] == a
+    assert u.nodes[1].id == a
+}
+
+test "SemanticsOwner: set_children rejects self-parenting, cycles and re-parenting the root" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "child" })
+    let grandchild = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "grandchild" })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(child)
+    o.set_children(root, rk)?
+    let ck = Vec.new<pulse_foundation.NodeId>()
+    ck.push(grandchild)
+    o.set_children(child, ck)?
+
+    // A node cannot be its own child.
+    let self_kids = Vec.new<pulse_foundation.NodeId>()
+    self_kids.push(grandchild)
+    let r_self = try {
+        o.set_children(grandchild, self_kids)?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        _ => ?,
+    }
+    assert r_self
+
+    // grandchild -> child would close the cycle child -> grandchild -> child.
+    let cyc = Vec.new<pulse_foundation.NodeId>()
+    cyc.push(child)
+    let r_cycle = try {
+        o.set_children(grandchild, cyc)?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        _ => ?,
+    }
+    assert r_cycle
+
+    // The root cannot become anyone's child (also a cycle here).
+    let rootk = Vec.new<pulse_foundation.NodeId>()
+    rootk.push(root)
+    let r_root = try {
+        o.set_children(child, rootk)?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        _ => ?,
+    }
+    assert r_root
+
+    // A detached node also cannot adopt the root.
+    let loose = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let r_loose = try {
+        o.set_children(loose, rootk)?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        _ => ?,
+    }
+    assert r_loose
+
+    // Tree is intact and update terminates: root -> child -> grandchild.
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 3
+    assert u.nodes[0].id == root
+    assert u.nodes[1].id == child
+    assert u.nodes[2].id == grandchild
+    assert u.nodes[2].children_ids.len() == 0
+}
+
+// ---------------------------------------------------------------------------
+// perform_action resolves only nodes in the tree (semantics.dart:5082-5110)
+// ---------------------------------------------------------------------------
+
+test "SemanticsOwner: perform_action rejects ids absorbed into a parent and records accepted requests" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "Go" })
+    let tap = Vec.new<SemanticsAction>()
+    tap.push(SemanticsAction.Tap)
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { actions: tap })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(parent)
+    o.set_children(root, rk)?
+    let pk = Vec.new<pulse_foundation.NodeId>()
+    pk.push(child)
+    o.set_children(parent, pk)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 2
+    // The child was absorbed: it has no SemanticsData, so it cannot be targeted.
+    assert !o.perform_action(child, SemanticsAction.Tap)
+    // Its parent exposes the merged Tap.
+    assert o.perform_action(parent, SemanticsAction.Tap)
+    assert !o.perform_action(parent, SemanticsAction.LongPress)
+    assert !o.perform_action(root, SemanticsAction.Tap)
+
+    // A detached node with the action is not in the tree either.
+    let lone_tap = Vec.new<SemanticsAction>()
+    lone_tap.push(SemanticsAction.Tap)
+    let detached = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, actions: lone_tap })
+    assert !o.perform_action(detached, SemanticsAction.Tap)
+
+    // Only the accepted request was recorded.
+    let log = o.performed_actions()
+    assert log.len() == 1
+    assert log[0] == SemanticsActionRequest { id: parent, action: SemanticsAction.Tap }
+}
+
+// ---------------------------------------------------------------------------
+// Root removal
+// ---------------------------------------------------------------------------
+
+test "SemanticsOwner: removing the root empties the owner, including detached nodes" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { is_semantic_boundary: true, label: "child" })
+    let orphan = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "orphan" })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(child)
+    o.set_children(root, rk)?
+    let u1 = o.send_semantics_update()
+    assert u1.nodes.len() == 2
+
+    o.remove_node(root)
+    assert o.root_id().is_none()
+
+    // The detached orphan is gone too, so it cannot be updated or re-attached.
+    let r = try {
+        o.update_node(orphan, pulse_geometry.RECT_ZERO, SemanticsConfiguration {})?
+        false
+    } catch {
+        pulse_foundation.FoundationError.NotFound => true,
+        _ => ?,
+    }
+    assert r
+
+    let u2 = o.send_semantics_update()
+    assert u2.nodes.len() == 0
+    assert u2.notifications.len() == 2
+    assert u2.notifications[0] == SemanticsNotification.NodeRemoved { id: root }
+    assert u2.notifications[1] == SemanticsNotification.NodeRemoved { id: child }
+
+    // A new tree starts from an empty owner; ids are never reused.
+    let fresh = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "fresh" })
+    assert o.root_id() == .Some(fresh)
+    assert fresh != root && fresh != child && fresh != orphan
+    let u3 = o.send_semantics_update()
+    assert u3.nodes.len() == 1
+    assert u3.notifications.len() == 1
+    assert u3.notifications[0] == SemanticsNotification.NodeAdded { id: fresh }
+}
+
+// ---------------------------------------------------------------------------
+// Ports of packages/flutter/test/semantics/semantics_test.dart
+// (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause)
+// ---------------------------------------------------------------------------
+
+// Port of `SemanticsNode` group, 'provides the correct isMergedIntoParent value'
+// (semantics_test.dart:175). Pulse has no `isMergedIntoParent` getter: a node
+// merged into its parent is observable as missing from the SemanticsData list,
+// with its label absorbed into the merging ancestor. node11/node12 are
+// boundaries with labels so that, like upstream's explicit SemanticsNodes,
+// they form nodes whenever nothing above them merges.
+test "port semantics_test.dart: provides the correct isMergedIntoParent value" {
+    let o = SemanticsOwner.new()
+    let no_merge = SemanticsConfiguration { is_semantic_boundary: true, is_merging_semantics_of_descendants: false }
+    let merge = SemanticsConfiguration { is_semantic_boundary: true, is_merging_semantics_of_descendants: true }
+    let root = o.create_node(pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0), no_merge.clone())
+    let node1 = o.create_node(pulse_geometry.Rect.from_ltrb(1.0, 0.0, 10.0, 10.0), no_merge.clone())
+    let node11 = o.create_node(pulse_geometry.Rect.from_ltrb(2.0, 0.0, 10.0, 10.0), SemanticsConfiguration { is_semantic_boundary: true, label: "a" })
+    let node12 = o.create_node(pulse_geometry.Rect.from_ltrb(3.0, 0.0, 10.0, 10.0), SemanticsConfiguration { is_semantic_boundary: true, label: "b" })
+    let n1k = Vec.new<pulse_foundation.NodeId>()
+    n1k.push(node11)
+    n1k.push(node12)
+    o.set_children(node1, n1k)?
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(node1)
+    o.set_children(root, rk)?
+
+    // node1 does not merge: node11 and node12 are not merged into their parent.
+    let u0 = o.send_semantics_update()
+    assert u0.nodes.len() == 4
+    assert u0.nodes[1].id == node1
+    assert u0.nodes[2].id == node11
+    assert u0.nodes[3].id == node12
+
+    // root merges: node1, node11 and node12 are all merged into root.
+    o.update_node(root, pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0), merge.clone())?
+    let u1 = o.send_semantics_update()
+    assert u1.nodes.len() == 1
+    assert u1.nodes[0].id == root
+    assert u1.nodes[0].label == "a\nb"
+    assert u1.nodes[0].children_ids.len() == 0
+
+    // node1 also merges: still everything is merged into root.
+    o.update_node(node1, pulse_geometry.Rect.from_ltrb(1.0, 0.0, 10.0, 10.0), merge.clone())?
+    let u2 = o.send_semantics_update()
+    assert u2.nodes.len() == 1
+    assert u2.nodes[0].label == "a\nb"
+
+    // root stops merging: node1 is no longer merged, node11/node12 still are.
+    o.update_node(root, pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0), no_merge.clone())?
+    let u3 = o.send_semantics_update()
+    assert u3.nodes.len() == 2
+    assert u3.nodes[0].id == root
+    assert u3.nodes[0].label == ""
+    assert u3.nodes[1].id == node1
+    assert u3.nodes[1].label == "a\nb"
+    assert u3.nodes[1].children_ids.len() == 0
+}
+
+// Port of 'SemanticsConfiguration getter/setter' (semantics_test.dart:973),
+// restricted to the fields Pulse models. Upstream's tri-state isEnabled /
+// isChecked / isFocused default to null; Pulse's bools default to false.
+// Upstream's onTap/onLongPress/... handlers map to entries in `actions`.
+test "port semantics_test.dart: SemanticsConfiguration getter/setter" {
+    let config = SemanticsConfiguration.new()
+    assert !config.is_semantic_boundary
+    assert !config.flags.is_button
+    assert !config.is_merging_semantics_of_descendants
+    assert !config.flags.is_enabled
+    assert !config.flags.is_checked
+    assert !config.flags.is_focused
+    assert !config.flags.is_text_field
+    assert config.actions.is_empty()
+
+    config.is_semantic_boundary = true
+    config.is_merging_semantics_of_descendants = true
+    config.flags = SemanticsFlags { is_button: true, is_enabled: true, is_checked: true, is_focused: true, is_text_field: true }
+    let acts = Vec.new<SemanticsAction>()
+    acts.push(SemanticsAction.ScrollDown)
+    acts.push(SemanticsAction.ScrollUp)
+    acts.push(SemanticsAction.ScrollLeft)
+    acts.push(SemanticsAction.ScrollRight)
+    acts.push(SemanticsAction.LongPress)
+    acts.push(SemanticsAction.Decrease)
+    acts.push(SemanticsAction.Increase)
+    acts.push(SemanticsAction.Tap)
+    config.actions = acts
+
+    assert config.is_semantic_boundary
+    assert config.flags.is_button
+    assert config.is_merging_semantics_of_descendants
+    assert config.flags.is_enabled
+    assert config.flags.is_checked
+    assert config.flags.is_focused
+    assert config.flags.is_text_field
+    assert config.actions.len() == 8
+    assert config.actions.contains(SemanticsAction.ScrollDown)
+    assert config.actions.contains(SemanticsAction.ScrollUp)
+    assert config.actions.contains(SemanticsAction.ScrollLeft)
+    assert config.actions.contains(SemanticsAction.ScrollRight)
+    assert config.actions.contains(SemanticsAction.LongPress)
+    assert config.actions.contains(SemanticsAction.Decrease)
+    assert config.actions.contains(SemanticsAction.Increase)
+    assert config.actions.contains(SemanticsAction.Tap)
+    assert config.has_been_annotated()
+}
+
+// Adapted port of 'performActionAt can hit test on merged semantics node'
+// (semantics_test.dart:949). Pulse has no position-based `performActionAt`
+// yet, so the merged node is addressed by id; the assertion is the same: the
+// merging boundary under a boundary root accepts Tap.
+test "port semantics_test.dart: performActionAt can hit test on merged semantics node (by id)" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0), SemanticsConfiguration { is_semantic_boundary: true })
+    let tap = Vec.new<SemanticsAction>()
+    tap.push(SemanticsAction.Tap)
+    let merged = o.create_node(pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0), SemanticsConfiguration {
+        is_semantic_boundary: true,
+        is_merging_semantics_of_descendants: true,
+        actions: tap,
+    })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(merged)
+    o.set_children(root, rk)?
+
+    assert o.perform_action(merged, SemanticsAction.Tap)
+    let log = o.performed_actions()
+    assert log.len() == 1
+    assert log[0] == SemanticsActionRequest { id: merged, action: SemanticsAction.Tap }
+}

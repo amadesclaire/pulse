@@ -18,8 +18,8 @@ namespace pulse_semantics
 //     produce ValueChanged / LabelChanged / RectChanged / NodeAdded / NodeRemoved.
 //   - Node formation uses `is_compatible_with` (including dual non-empty `value`) so
 //     conflicting siblings stay separate nodes, matching `_hasSiblingConflict`.
-//   - `perform_action` consults the merged/absorbed action set so it agrees with
-//     `SemanticsData.actions`.
+//   - `perform_action` resolves only ids that form a node in the current tree and
+//     consults that node's merged action set, so it agrees with `SemanticsData`.
 //
 // Deviations (documented in docs/evidence/T-007.md):
 //   - Flags are all `bool` (Flutter models a few as tri-state/`Tristate`); a "conflict"
@@ -313,6 +313,14 @@ pub struct SemanticsOwner {
     priv root: Option<pulse_foundation.NodeId> = .None
     priv next_id: u64 = 1
     priv last_snapshot: Map<pulse_foundation.NodeId, SemanticsData> = Map.new<pulse_foundation.NodeId, SemanticsData>()
+    priv action_log: Vec<SemanticsActionRequest> = Vec.new<SemanticsActionRequest>()
+}
+
+/// One action request accepted by `SemanticsOwner.perform_action`.
+@derive(Copy, Eq, Show)
+pub struct SemanticsActionRequest {
+    pub id: pulse_foundation.NodeId
+    pub action: SemanticsAction
 }
 
 pub fn SemanticsOwner.new() -> SemanticsOwner {
@@ -358,15 +366,37 @@ pub fn SemanticsOwner.update_node(mut o: SemanticsOwner, id: pulse_foundation.No
     })
 }
 
-/// Replaces the children of `parent_id` (fails if `parent_id` or any child is missing).
+/// Replaces the children of `parent_id`. Fails with `NotFound` if `parent_id` or
+/// any child is missing, and with `InvalidArgument` if a child is listed twice,
+/// is `parent_id` itself, is an ancestor of `parent_id` (cycle), or is the root.
 pub fn SemanticsOwner.set_children(mut o: SemanticsOwner, parent_id: pulse_foundation.NodeId, children: Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
     let parent = o.nodes.lookup(parent_id)
     let .Some(existing_parent) = parent else {
         fail pulse_foundation.FoundationError.NotFound
     }
+    // Validate everything before mutating so a rejected call leaves the tree
+    // untouched. Upstream `SemanticsNode._replaceChildren` (semantics.dart:2972-2977)
+    // asserts that a node is not its own child and that no child is listed twice;
+    // Pulse turns those debug asserts into `InvalidArgument` failures and also
+    // rejects cycles (a child that is an ancestor of `parent_id`) and re-parenting
+    // the root, which would otherwise make `emit_subtree` recurse forever or
+    // orphan the tree.
+    let seen = Vec.new<pulse_foundation.NodeId>()
     for child in children {
         if o.nodes.lookup(child).is_none() {
             fail pulse_foundation.FoundationError.NotFound
+        }
+        if seen.contains(child) {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+        seen.push(child)
+    }
+    for child in children {
+        if is_ancestor_or_self(o, child, parent_id) {
+            fail pulse_foundation.FoundationError.InvalidArgument
+        }
+        if o.root is .Some(r) && r == child {
+            fail pulse_foundation.FoundationError.InvalidArgument
         }
     }
     // Detach children that are no longer listed so their parent pointer
@@ -424,6 +454,7 @@ pub fn SemanticsOwner.set_children(mut o: SemanticsOwner, parent_id: pulse_found
 }
 
 /// Removes `id` and its entire subtree from the slab, detaching it from its parent.
+/// Removing the root empties the owner (see below).
 pub fn SemanticsOwner.remove_node(mut o: SemanticsOwner, id: pulse_foundation.NodeId) {
     let node = o.nodes.lookup(id)
     let .Some(existing) = node else {
@@ -447,6 +478,13 @@ pub fn SemanticsOwner.remove_node(mut o: SemanticsOwner, id: pulse_foundation.No
         o.nodes.remove(rid)
     }
     if o.root is .Some(r) && r == id {
+        // Removing the root tears down the whole owner, like detaching
+        // `SemanticsNode.root`: nodes that were created but never attached (or
+        // were detached by `set_children`) are dropped too, so nothing stale is
+        // left in the slab. The previous snapshot is kept, so the next update
+        // reports every formerly visible node as `NodeRemoved`. A later
+        // `create_node` starts a new tree in an empty owner and becomes its root.
+        o.nodes = Map.new<pulse_foundation.NodeId, SemanticsNode>()
         o.root = .None
     }
 }
@@ -516,16 +554,35 @@ pub fn SemanticsOwner.send_semantics_update(mut o: SemanticsOwner) -> SemanticsU
     SemanticsUpdate { nodes, notifications }
 }
 
-/// Whether `id` exists and exposes `action` after merge/absorb (agrees with
-/// the `SemanticsData.actions` that `send_semantics_update` would emit).
-pub fn SemanticsOwner.perform_action(o: SemanticsOwner, id: pulse_foundation.NodeId, action: SemanticsAction) -> bool {
-    let node = o.nodes.lookup(id)
-    let .Some(_) = node else {
+/// Whether the semantics node `id` can perform `action`; successful requests are
+/// appended to `performed_actions()`.
+///
+/// Mirrors `SemanticsOwner._getSemanticsActionHandlerForId` (semantics.dart:5082-5110):
+/// only ids that form a node in the current tree resolve. A configuration that
+/// was absorbed into an ancestor never becomes a node, so asking it returns
+/// `false`, while the ancestor that absorbed it exposes the merged action (the
+/// same set reported in `SemanticsData.actions`). Detached nodes and unknown ids
+/// return `false`.
+pub fn SemanticsOwner.perform_action(mut o: SemanticsOwner, id: pulse_foundation.NodeId, action: SemanticsAction) -> bool {
+    let .Some(rid) = o.root else {
         return false
     }
-    let is_root = o.root is .Some(r) && r == id
-    let merged = subtree_merge(o, id, is_root)
-    merged.0.actions.contains(action)
+    let tree = emit_subtree(o, rid, true)
+    for d in tree {
+        if d.id == id {
+            if d.actions.contains(action) {
+                o.action_log.push(SemanticsActionRequest { id, action })
+                return true
+            }
+            return false
+        }
+    }
+    false
+}
+
+/// Every action request that `perform_action` accepted, in call order.
+pub fn SemanticsOwner.performed_actions(o: SemanticsOwner) -> Vec<SemanticsActionRequest> {
+    o.action_log.clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -546,6 +603,20 @@ priv fn subtree_ids(o: SemanticsOwner, id: pulse_foundation.NodeId) -> Vec<pulse
         }
     }
     out
+}
+
+/// True when `candidate` is `id` or one of its ancestors (follows parent links).
+priv fn is_ancestor_or_self(o: SemanticsOwner, candidate: pulse_foundation.NodeId, id: pulse_foundation.NodeId) -> bool {
+    if candidate == id {
+        return true
+    }
+    let node = o.nodes.lookup(id)
+    if node is .Some(n) {
+        if n.parent is .Some(p) {
+            return is_ancestor_or_self(o, candidate, p)
+        }
+    }
+    false
 }
 
 /// Merged configuration of the subtree rooted at `id` together with the list of
