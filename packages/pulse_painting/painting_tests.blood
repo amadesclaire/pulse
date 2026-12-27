@@ -252,21 +252,115 @@ test "BoxBorder.paint uniform solid records one draw" {
     assert dl.op_count() == 1
 }
 
-test "BoxBorder.paint none and non-uniform draw nothing" {
+test "BoxBorder.paint none draws nothing" {
     let c1 = pulse_display_list.Canvas.new()
     let none = BoxBorder.all(pulse_display_list.COLOR_BLACK, 0.0, BorderStyle.None, STROKE_ALIGN_INSIDE)
     BoxBorder.paint(mut c1, none, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), .None)
     let dl1 = pulse_display_list.Canvas.build(move c1)
     assert dl1.op_count() == 0
+}
 
-    let c2 = pulse_display_list.Canvas.new()
-    let mixed = BoxBorder.symmetric(
-        BorderSide.new(pulse_display_list.COLOR_RED, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
-        BorderSide.new(pulse_display_list.COLOR_BLUE, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
-    )
-    BoxBorder.paint(mut c2, mixed, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 10.0, 10.0), .None)
-    let dl2 = pulse_display_list.Canvas.build(move c2)
-    assert dl2.op_count() == 0
+test "BoxBorder.paint non-uniform top-only draws a filled band" {
+    // Upstream `paintBorder`: a 20x10 box with only a solid red 2px top border
+    // fills the band rect (0,0)-(20,2) with red. Non-uniform borders must not
+    // silently disappear.
+    let c = pulse_display_list.Canvas.new()
+    let top_only = BoxBorder {
+        top: BorderSide.new(pulse_display_list.COLOR_RED, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        right: BORDER_SIDE_NONE,
+        bottom: BORDER_SIDE_NONE,
+        left: BORDER_SIDE_NONE,
+    }
+    BoxBorder.paint(mut c, top_only, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), .None)
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 1
+    assert dl.ops[0] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 20.0, 2.0),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED),
+    }
+}
+
+test "BoxBorder.paint non-uniform multi-color paints per-side bands in order" {
+    // Upstream paintBorder draws sides top, right, bottom, left, each with its own
+    // color and thickness.
+    let c = pulse_display_list.Canvas.new()
+    let b = BoxBorder {
+        top: BorderSide.new(pulse_display_list.COLOR_RED, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        right: BORDER_SIDE_NONE,
+        bottom: BorderSide.new(pulse_display_list.COLOR_BLUE, 3.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        left: BORDER_SIDE_NONE,
+    }
+    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), .None)
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 2
+    assert dl.ops[0] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 20.0, 2.0),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED),
+    }
+    assert dl.ops[1] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 7.0, 20.0, 10.0),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_BLUE),
+    }
+}
+
+test "BoxBorder.paint non-uniform left-only draws the left band" {
+    // Adversarial case: only the left side is visible.
+    let c = pulse_display_list.Canvas.new()
+    let b = BoxBorder {
+        top: BORDER_SIDE_NONE,
+        right: BORDER_SIDE_NONE,
+        bottom: BORDER_SIDE_NONE,
+        left: BorderSide.new(pulse_display_list.COLOR_GREEN, 1.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+    }
+    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), .None)
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 1
+    assert dl.ops[0] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 1.0, 10.0),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_GREEN),
+    }
+}
+
+test "BoxBorder.paint single-color non-uniform with radius uses stroke bands" {
+    // Single visible color + non-zero radius routes through paintNonUniformBorder;
+    // Pulse approximates the drawDRRect ring with per-side stroke-inset/outset bands.
+    let c = pulse_display_list.Canvas.new()
+    let b = BoxBorder {
+        top: BorderSide.new(pulse_display_list.COLOR_RED, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        right: BorderSide.new(pulse_display_list.COLOR_RED, 4.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        bottom: BORDER_SIDE_NONE,
+        left: BORDER_SIDE_NONE,
+    }
+    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), Option.Some(BorderRadius.circular(5.0)))
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 2
+    assert dl.ops[0] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 20.0, 2.0),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED),
+    }
+    assert dl.ops[1] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(16.0, 0.0, 20.0, 10.0),
+        paint: pulse_display_list.Paint.fill(pulse_display_list.COLOR_RED),
+    }
+}
+
+test "BoxBorder.paint non-uniform hairline side draws a zero-width stroke" {
+    // A solid side with width 0.0 is a hairline: upstream stroked path, Pulse a
+    // zero-width stroke rect (recorded, not silently dropped).
+    let c = pulse_display_list.Canvas.new()
+    let b = BoxBorder {
+        top: BorderSide.new(pulse_display_list.COLOR_RED, 0.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE),
+        right: BORDER_SIDE_NONE,
+        bottom: BORDER_SIDE_NONE,
+        left: BORDER_SIDE_NONE,
+    }
+    BoxBorder.paint(mut c, b, pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0), .None)
+    let dl = pulse_display_list.Canvas.build(move c)
+    assert dl.op_count() == 1
+    assert dl.ops[0] == pulse_display_list.DisplayOp.DrawRect {
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 20.0, 0.0),
+        paint: pulse_display_list.Paint.stroke(pulse_display_list.COLOR_RED, 0.0),
+    }
 }
 
 // ---------------------------------------------------------------------------

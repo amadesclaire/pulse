@@ -7,11 +7,23 @@ namespace pulse_painting
 // `BorderDirectional` and the `BoxShape.circle` paint path are out of scope
 // (no TextDirection / no `Canvas.drawCircle` in the display list yet). `paint`
 // covers the rectangular `BoxShape.rectangle` case with an optional
-// `BorderRadius`, drawing a uniform solid border. The display list has no
-// `drawDRRect`/`drawPath`, so the upstream `drawDRRect(outer, inner)` ring fill
-// for a bordered radius is approximated as a stroked `drawRRect` (same geometry,
-// documented deviation) and non-uniform borders (upstream `paintBorder`, a
-// beveled filled path) are not painted.
+// `BorderRadius`:
+//   * Uniform borders draw a solid side as a stroked rect/rrect (upstream
+//     `_paintUniformBorderWithRectangle` / `_paintUniformBorderWithRadius`).
+//   * Non-uniform borders now draw every visible side (upstream `paintBorder`,
+//     L883-969 of borders.dart) as a filled side band, and the single-visible-
+//     color + radius case (upstream `paintNonUniformBorder`, L309-352) as
+//     per-side stroke-inset/outset bands.
+//
+// Documented deviation: the display list has no `Path`/`drawDRRect`/`drawCircle`,
+// so the filled mitered trapezoids of upstream `paintBorder` become square
+// overlapping side bands (corners are not beveled), the `drawDRRect` ring fill of
+// a uniform/non-uniform bordered radius is approximated as a stroked `drawRRect`
+// (uniform) or square side bands (non-uniform, radius ignored), and hairline
+// (`width == 0.0` solid) sides draw as a zero-width stroke. The geometry of the
+// bands (edge, thickness, color, draw order top→right→bottom→left) matches
+// upstream. Exact ring/bevel rendering is tracked as the missing
+// `drawPath`/`drawDRRect` display-list primitive (see docs/evidence/T-034.md).
 
 /// A border of a box, comprised of four sides: top, right, bottom, left.
 @derive(Eq, Show)
@@ -66,27 +78,130 @@ pub fn BoxBorder.is_uniform(b: BoxBorder) -> bool {
     b.color_uniform() && b.width_uniform() && b.style_uniform() && b.stroke_align_uniform()
 }
 
-/// `Border.paint(canvas, rect, {shape: rectangle, borderRadius})`. Only uniform
-/// borders paint (a solid side drawn as a stroked rect/rrect). A `none`-style
-/// uniform border and any non-uniform border draw nothing (see the header for
-/// the documented deviation).
+/// `Border._distinctVisibleColors`: the set of colors of sides whose style is not
+/// `none`, deduplicated, in top→right→bottom→left order.
+priv fn BoxBorder.distinct_visible_colors(b: BoxBorder) -> Vec<pulse_display_list.Color> {
+    let out = Vec.new<pulse_display_list.Color>()
+    if b.top.style != BorderStyle.None {
+        if !out.contains(b.top.color) { out.push(b.top.color) }
+    }
+    if b.right.style != BorderStyle.None {
+        if !out.contains(b.right.color) { out.push(b.right.color) }
+    }
+    if b.bottom.style != BorderStyle.None {
+        if !out.contains(b.bottom.color) { out.push(b.bottom.color) }
+    }
+    if b.left.style != BorderStyle.None {
+        if !out.contains(b.left.color) { out.push(b.left.color) }
+    }
+    out
+}
+
+/// `Border._hasHairlineBorder`: any solid side has zero width.
+priv fn BoxBorder.has_hairline(b: BoxBorder) -> bool {
+    (b.top.style == BorderStyle.Solid && b.top.width == 0.0)
+        || (b.right.style == BorderStyle.Solid && b.right.width == 0.0)
+        || (b.bottom.style == BorderStyle.Solid && b.bottom.width == 0.0)
+        || (b.left.style == BorderStyle.Solid && b.left.width == 0.0)
+}
+
+/// `paintBorder(canvas, rect, top:, right:, bottom:, left:)` (borders.dart L883-969):
+/// draws each visible side in order top, right, bottom, left. Upstream fills a
+/// mitered `Path` trapezoid per side; Pulse has no `drawPath`, so each side is its
+/// full edge band (raw width, strokeAlign-inside as upstream asserts) with square
+/// corners. A `width == 0.0` solid side draws as a zero-width stroke (hairline).
+priv fn paint_border(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect: pulse_geometry.Rect) {
+    if b.top.style == BorderStyle.Solid {
+        if b.top.width == 0.0 {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.top, rect.right, rect.top), pulse_display_list.Paint.stroke(b.top.color, 0.0))
+        } else {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.top, rect.right, rect.top + b.top.width), pulse_display_list.Paint.fill(b.top.color))
+        }
+    }
+    if b.right.style == BorderStyle.Solid {
+        if b.right.width == 0.0 {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.right, rect.top, rect.right, rect.bottom), pulse_display_list.Paint.stroke(b.right.color, 0.0))
+        } else {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.right - b.right.width, rect.top, rect.right, rect.bottom), pulse_display_list.Paint.fill(b.right.color))
+        }
+    }
+    if b.bottom.style == BorderStyle.Solid {
+        if b.bottom.width == 0.0 {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.bottom, rect.right, rect.bottom), pulse_display_list.Paint.stroke(b.bottom.color, 0.0))
+        } else {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.bottom - b.bottom.width, rect.right, rect.bottom), pulse_display_list.Paint.fill(b.bottom.color))
+        }
+    }
+    if b.left.style == BorderStyle.Solid {
+        if b.left.width == 0.0 {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.top, rect.left, rect.bottom), pulse_display_list.Paint.stroke(b.left.color, 0.0))
+        } else {
+            canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.top, rect.left + b.left.width, rect.bottom), pulse_display_list.Paint.fill(b.left.color))
+        }
+    }
+}
+
+/// `BoxBorder.paintNonUniformBorder` (box_border.dart L309-352): a single-color
+/// border ring whose per-side thickness is the stroke inset/outset (strokeAlign
+/// honored). Upstream fills the `drawDRRect(outer, inner)` ring; Pulse has no
+/// `drawDRRect`, so it draws four filled side bands (square corners, radius
+/// ignored) — see the header deviation.
+priv fn paint_non_uniform_border(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect: pulse_geometry.Rect, color: pulse_display_list.Color) {
+    let paint = pulse_display_list.Paint.fill(color)
+    if b.top.style == BorderStyle.Solid {
+        canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.top - b.top.stroke_outset(), rect.right, rect.top + b.top.stroke_inset()), paint)
+    }
+    if b.right.style == BorderStyle.Solid {
+        canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.right - b.right.stroke_inset(), rect.top, rect.right + b.right.stroke_outset(), rect.bottom), paint)
+    }
+    if b.bottom.style == BorderStyle.Solid {
+        canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left, rect.bottom - b.bottom.stroke_inset(), rect.right, rect.bottom + b.bottom.stroke_outset()), paint)
+    }
+    if b.left.style == BorderStyle.Solid {
+        canvas.draw_rect(pulse_geometry.Rect.from_ltrb(rect.left - b.left.stroke_outset(), rect.top, rect.left + b.left.stroke_inset(), rect.bottom), paint)
+    }
+}
+
+/// `Border.paint(canvas, rect, {shape: rectangle, borderRadius})`. Uniform borders
+/// draw a stroked rect/rrect; non-uniform borders draw every visible side (see the
+/// header for the band-vs-path deviation). A `none`-style uniform border and an
+/// all-`none` border draw nothing.
 pub fn BoxBorder.paint(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect: pulse_geometry.Rect, border_radius: Option<BorderRadius>) {
-    if !b.is_uniform() {
+    if b.is_uniform() {
+        match b.top.style {
+            BorderStyle.None => return,
+            BorderStyle.Solid => {
+                match border_radius {
+                    .Some(br) => {
+                        if br != BORDER_RADIUS_ZERO {
+                            canvas.draw_rrect(br.to_rrect(rect).inflate(b.top.stroke_offset() / 2.0), b.top.to_paint())
+                        } else {
+                            canvas.draw_rect(rect.inflate(b.top.stroke_offset() / 2.0), b.top.to_paint())
+                        }
+                    },
+                    .None => canvas.draw_rect(rect.inflate(b.top.stroke_offset() / 2.0), b.top.to_paint()),
+                }
+            },
+        }
         return
     }
-    match b.top.style {
-        BorderStyle.None => return,
-        BorderStyle.Solid => {
-            match border_radius {
-                .Some(br) => {
-                    if br != BORDER_RADIUS_ZERO {
-                        canvas.draw_rrect(br.to_rrect(rect).inflate(b.top.stroke_offset() / 2.0), b.top.to_paint())
-                    } else {
-                        canvas.draw_rect(rect.inflate(b.top.stroke_offset() / 2.0), b.top.to_paint())
-                    }
-                },
-                .None => canvas.draw_rect(rect.inflate(b.top.stroke_offset() / 2.0), b.top.to_paint()),
-            }
-        },
+
+    if b.style_uniform() && b.top.style == BorderStyle.None {
+        return
     }
+
+    let visible = b.distinct_visible_colors()
+    let has_radius = match border_radius {
+        .Some(br) => br != BORDER_RADIUS_ZERO,
+        .None => false,
+    }
+
+    // Upstream: a single visible color without hairline sides, on a circle or a
+    // non-zero borderRadius, uses paintNonUniformBorder (single-color ring).
+    if visible.len() == 1 && !b.has_hairline() && has_radius {
+        paint_non_uniform_border(mut canvas, b, rect, visible[0])
+        return
+    }
+
+    paint_border(mut canvas, b, rect)
 }
