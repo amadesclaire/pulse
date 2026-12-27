@@ -21,6 +21,12 @@ priv const VELOCITY_STOP_MS: f64 = 40.0
 priv const VELOCITY_HISTORY_SIZE: u64 = 20
 priv const VELOCITY_MIN_SAMPLE_SIZE: u64 = 3
 priv const PRECISION_ERROR_TOLERANCE: f64 = 0.0000000001
+// Absolute tolerance used when comparing a velocity magnitude against
+// `kMinFlingVelocity`. A constant 50 px/s track whose degree-2 least-squares
+// fit lands a few ulps below 50.0 (e.g. 49.999999999999844) is still "at" the
+// threshold, so only magnitudes clearly below it are zeroed. 1e-9 px/s is far
+// above the ~1e-13 fit error and negligible against the 50 px/s threshold.
+priv const VELOCITY_MIN_EPSILON: f64 = 0.000000001
 
 /// A velocity in two dimensions (`Velocity`).
 @derive(Copy, Eq, Show)
@@ -215,14 +221,16 @@ priv fn least_squares(x: Vec<f64>, y: Vec<f64>, w: Vec<f64>, degree: u64) -> Opt
 }
 
 /// Clamp a velocity estimate to `[kMinFlingVelocity, kMaxFlingVelocity]`
-/// magnitude (zero below the minimum).
+/// magnitude (zero below the minimum). The minimum comparison uses
+/// `VELOCITY_MIN_EPSILON` so floating-point fit error cannot turn an
+/// exactly-at-threshold velocity into zero.
 priv fn clamp_velocity(v: Velocity) -> Velocity {
     let speed_sq = v.pixels_per_second.distance_squared()
+    let speed = v.pixels_per_second.distance()
     if speed_sq > K_MAX_FLING_VELOCITY * K_MAX_FLING_VELOCITY {
-        let speed = v.pixels_per_second.distance()
         return Velocity { pixels_per_second: v.pixels_per_second.mul(K_MAX_FLING_VELOCITY / speed) }
     }
-    if speed_sq < K_MIN_FLING_VELOCITY * K_MIN_FLING_VELOCITY {
+    if speed < K_MIN_FLING_VELOCITY - VELOCITY_MIN_EPSILON {
         return Velocity.zero()
     }
     v
