@@ -1,0 +1,55 @@
+namespace pulse_benchmarks
+
+priv fn verify_pair(a: Measurement, b: Measurement) {
+    assert a.valid() && b.valid()
+    assert a.checksum != 0 && a.checksum == b.checksum
+    assert a.elapsed_ns > 0 && b.elapsed_ns > 0
+}
+
+test "geometry_constraints repeats with positive time" {
+    verify_pair(bench_geometry_constraints(true), bench_geometry_constraints(true))
+}
+
+test "render_layout_paint repeats with positive time" {
+    verify_pair(bench_render_layout_paint(true)?, bench_render_layout_paint(true)?)
+}
+
+test "virtualized_listview_scroll repeats with positive time" {
+    verify_pair(bench_virtualized_listview_scroll(true), bench_virtualized_listview_scroll(true))
+}
+
+test "software_rasterizer repeats with positive time" {
+    verify_pair(bench_software_rasterizer(true), bench_software_rasterizer(true))
+}
+
+test "standard_codec repeats with positive time" {
+    verify_pair(bench_standard_codec(true), bench_standard_codec(true))
+}
+
+test "semantics_diff repeats with positive time" {
+    verify_pair(bench_semantics_diff(true)?, bench_semantics_diff(true)?)
+}
+
+priv fn verify_full(m: Measurement, iterations: u64) {
+    assert m.iterations == iterations && m.valid()
+}
+
+test "full workloads cover the last scroll window and repeated node changes" {
+    verify_full(bench_geometry_constraints(false), 10000)
+    verify_full(bench_render_layout_paint(false)?, 100)
+    verify_full(bench_virtualized_listview_scroll(false), 500)
+    verify_full(bench_software_rasterizer(false), 20)
+    verify_full(bench_standard_codec(false), 1000)
+    verify_full(bench_semantics_diff(false)?, 200)
+}
+
+test "reject corrupt checksums and empty measurements" {
+    let m = Measurement { name: "invalid", iterations: 1, elapsed_ns: 1, checksum: 1, expected: 2 }
+    assert !m.valid()
+    m.checksum = 2
+    m.elapsed_ns = 0
+    assert !m.valid()
+    m.elapsed_ns = 1
+    m.iterations = 0
+    assert !m.valid()
+}
