@@ -1,0 +1,123 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_web_plugins
+
+// Port of packages/flutter_web_plugins/lib/src/navigation/utils.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// Failures raised by URL-strategy and plugin-registry operations.
+@derive(Copy, Eq, Show)
+pub enum WebPluginError {
+    /// `checkBaseHref` received null: the document has no `<base>` element.
+    MissingBaseHref,
+    /// `checkBaseHref` received a value that does not end with `/`.
+    BaseHrefMustEndWithSlash,
+    /// PathUrlStrategy route names must start with `/`.
+    RouteMustStartWithSlash,
+    /// Custom URL strategy can be set only once.
+    UrlStrategyAlreadySet,
+    /// Removing a pop-state listener that is not registered.
+    ListenerNotRegistered,
+}
+
+priv fn bytes_to_str(bytes: Vec<u8>) -> str {
+    std.text.from_utf8(bytes) ?? ""
+}
+
+priv fn find_ascii(s: str, needle: str) -> Option<u64> {
+    let n = needle.len()
+    if n == 0 {
+        return .Some(0)
+    }
+    if s.len() < n {
+        return .None
+    }
+    let last = s.len() - n
+    for i in 0..=last {
+        let matched = true
+        for j in 0..n {
+            if s.byte(i + j) != needle.byte(j) {
+                matched = false
+            }
+        }
+        if matched {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn slice_str(s: str, start: u64, end: u64) -> str {
+    if start >= end || start >= s.len() {
+        return ""
+    }
+    let stop = if end > s.len() { s.len() } else { end }
+    s[start..stop].clone()
+}
+
+/// Extracts the pathname part of a full [url].
+///
+/// Example: for the url `http://example.com/foo`, the extracted pathname will
+/// be `/foo`. Spaces in the path become `%20`, matching Dart `Uri.parse`.
+pub fn extract_pathname(url: str) -> str {
+    let path_start: u64 = 0
+    if find_ascii(url, "://") is .Some(scheme) {
+        let after = scheme + 3
+        let slash = find_ascii(slice_str(url, after, url.len()), "/")
+        if slash is .Some(rel) {
+            path_start = after + rel
+        } else {
+            return "/"
+        }
+    }
+    let rest = slice_str(url, path_start, url.len())
+    let hash_at = find_ascii(rest, "#") ?? rest.len()
+    let before_hash = slice_str(rest, 0, hash_at)
+    let query_at = find_ascii(before_hash, "?") ?? before_hash.len()
+    let raw_path = slice_str(before_hash, 0, query_at)
+    let encoded = std.bytes.Bytes.new()
+    for i in 0..raw_path.len() {
+        let b = raw_path.byte(i)
+        if b == 32 {
+            encoded.push_str("%20")
+        } else {
+            encoded.push_byte(b)
+        }
+    }
+    ensure_leading_slash(bytes_to_str(encoded.into_vec()))
+}
+
+/// Checks that [baseHref] is set.
+///
+/// Throws an exception otherwise.
+pub fn check_base_href(base_href: Option<str>) -> str fails { WebPluginError } {
+    let .Some(href) = base_href else {
+        fail .MissingBaseHref
+    }
+    if !href.ends_with("/") {
+        fail .BaseHrefMustEndWithSlash
+    }
+    href.clone()
+}
+
+/// Prepends a forward slash to [path] if it doesn't start with one already.
+///
+/// Returns [path] unchanged if it already starts with a forward slash.
+pub fn ensure_leading_slash(path: str) -> str {
+    if path.starts_with("/") {
+        path.clone()
+    } else {
+        let out = "/"
+        out.push(path)
+        out
+    }
+}
+
+/// Removes the trailing forward slash from [path] if any.
+pub fn strip_trailing_slash(path: str) -> str {
+    if path.ends_with("/") && path.len() > 0 {
+        slice_str(path, 0, path.len() - 1)
+    } else {
+        path.clone()
+    }
+}

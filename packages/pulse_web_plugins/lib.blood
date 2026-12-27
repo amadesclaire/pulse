@@ -1,4 +1,44 @@
-// Pulse web plugins package scaffold (T-045).
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_web_plugins
+
+// pulse_web_plugins: Blood port of Flutter's web plugin registry and URL
+// strategy surface.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   packages/flutter_web_plugins/lib/src/navigation/url_strategy.dart
+//   packages/flutter_web_plugins/lib/src/navigation/utils.dart
+//   packages/flutter_web_plugins/lib/src/plugin_registry.dart
+//   packages/flutter_web_plugins/test/navigation/common.dart
+//     (ticket listed lib/src/navigation/common.dart; that path is absent at
+//     the pinned revision, so the TestPlatformLocation mock is taken from
+//     the test helper)
+//   engine/src/flutter/lib/web_ui/lib/ui_web/src/ui_web/navigation/url_strategy.dart
+//   engine/src/flutter/lib/web_ui/lib/ui_web/src/ui_web/navigation/platform_location.dart
+//
+// API mapping notes:
+//   - Blood has no `dyn` interfaces, so PlatformLocation is a concrete
+//     in-memory history object. Tests mutate pathname/search/hash/base_href
+//     the way Flutter's TestPlatformLocation does.
+//   - Blood has no mutable module globals, so `urlStrategy` lives on an
+//     explicit UrlStrategyStore instead of a process-wide setter.
+//   - Pop-state listeners are integer ids. Delivered history states are
+//     drained from the location; stored `fn` pointers cannot capture a list.
+//   - Plugin message handlers are non-capturing `fn` pointers. Framework
+//     replies are synchronous Option values.
+//   - History `state` is Option<str>. Flutter uses Object?.
+
+/// Package smoke used by the T-045 scaffold check.
 pub fn pulse_web_plugins_scaffold_ready() -> bool {
     true
+}
+
+/// True when the URL-strategy helpers and plugin registrar are linked.
+pub fn package_ready() -> bool {
+    pulse_web_plugins_scaffold_ready() && ensure_leading_slash("foo") == "/foo"
+}
+
+test "pulse_web_plugins baseline smoke" {
+    assert package_ready()
 }

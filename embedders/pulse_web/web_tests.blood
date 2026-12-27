@@ -402,3 +402,27 @@ test "web ABI: non-finite pointer coordinates do not crash" {
         assert json1.contains("\"value\":\"1\"")
     }
 }
+
+fn exit_zero(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code: 0 } => true,
+        .Code { .. } => false,
+        .Signal { .. } => false,
+        .Unknown => false,
+    }
+}
+
+test "pulse_host.js Node verification" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("node")
+        std.sys.arg(mut cmd, "embedders/pulse_web/web/host_verify.js")
+        let out = std.sys.Process.run_status(cmd)?
+        if !exit_zero(out.status) {
+            let _ = dbg(out.stdout.clone())
+            let _ = dbg(out.stderr.clone())
+        }
+        assert exit_zero(out.status)
+        assert out.stdout.contains("host_verify:")
+        assert out.stdout.contains("0 failed")
+    }
+}

@@ -1,0 +1,260 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_web_plugins
+
+// Port of dart:ui_web PlatformLocation / BrowserPlatformLocation and the
+// flutter_web_plugins TestPlatformLocation mock
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Blood has no `dyn` interfaces, so this struct is the PlatformLocation used
+// by HashUrlStrategy and PathUrlStrategy. Browser hosts fill the same fields
+// from window.location / history.
+
+/// One history entry recorded by the in-memory PlatformLocation.
+pub struct HistoryEntry {
+    pub state: Option<str>
+    pub title: str
+    pub url: str
+    pub pathname: str
+    pub search: str
+    pub hash: str
+}
+
+/// Encapsulates browser location, history, and pop-state listeners.
+pub struct PlatformLocation {
+    pub pathname: str
+    pub search: str
+    pub hash: str
+    pub state: Option<str>
+    pub base_href: Option<str>
+    history: Vec<HistoryEntry>
+    history_index: u64
+    listeners: Vec<u64>
+    next_listener: u64
+    pop_deliveries: Vec<Option<str>>
+    last_url: str
+}
+
+priv fn current_url(location: PlatformLocation) -> str {
+    let out = location.pathname.clone()
+    out.push(location.search)
+    out.push(location.hash)
+    out
+}
+
+priv fn snapshot(location: PlatformLocation) -> HistoryEntry {
+    HistoryEntry {
+        state: location.state.clone(),
+        title: "",
+        url: current_url(location),
+        pathname: location.pathname.clone(),
+        search: location.search.clone(),
+        hash: location.hash.clone(),
+    }
+}
+
+/// Applies a history URL onto pathname / search / hash.
+pub fn PlatformLocation.apply_url(mut location: PlatformLocation, url: str) {
+    location.last_url = url.clone()
+    let hash_at = find_ascii(url, "#") ?? url.len()
+    if hash_at < url.len() {
+        location.hash = slice_str(url, hash_at, url.len())
+    } else {
+        location.hash = ""
+    }
+    let before_hash = slice_str(url, 0, hash_at)
+    let query_at = find_ascii(before_hash, "?") ?? before_hash.len()
+    if query_at < before_hash.len() {
+        location.search = slice_str(before_hash, query_at, before_hash.len())
+    } else {
+        location.search = ""
+    }
+    let path = slice_str(before_hash, 0, query_at)
+    if path.is_empty() {
+        if location.pathname.is_empty() {
+            location.pathname = "/"
+        }
+    } else {
+        location.pathname = path
+    }
+}
+
+/// Test mock matching Flutter `TestPlatformLocation`.
+pub fn PlatformLocation.test() -> PlatformLocation {
+    let location = PlatformLocation {
+        pathname: "",
+        search: "",
+        hash: "",
+        state: .None,
+        base_href: .Some(""),
+        history: Vec.new<HistoryEntry>(),
+        history_index: 0,
+        listeners: Vec.new<u64>(),
+        next_listener: 1,
+        pop_deliveries: Vec.new<Option<str>>(),
+        last_url: "",
+    }
+    location.reset_history()
+    location
+}
+
+/// Browser snapshot filled by the JS host from `window.location`.
+pub fn PlatformLocation.from_browser(pathname: str, search: str, hash: str, base_href: Option<str>) -> PlatformLocation {
+    let location = PlatformLocation.test()
+    location.pathname = pathname.clone()
+    location.search = search.clone()
+    location.hash = hash.clone()
+    location.base_href = base_href.clone()
+    location.reset_history()
+    location
+}
+
+/// The base href where the Flutter app is being served.
+pub fn PlatformLocation.get_base_href(location: PlatformLocation) -> Option<str> {
+    location.base_href.clone()
+}
+
+/// Rebuilds the history stack from the current location fields.
+pub fn PlatformLocation.reset_history(mut location: PlatformLocation) {
+    location.history = Vec.new<HistoryEntry>()
+    location.history.push(snapshot(location))
+    location.history_index = 0
+    location.last_url = current_url(location)
+}
+
+/// Registers a pop-state listener and returns its id.
+pub fn PlatformLocation.add_pop_state_listener(mut location: PlatformLocation) -> u64 {
+    let id = location.next_listener
+    location.next_listener = id + 1
+    location.listeners.push(id)
+    id
+}
+
+/// Unregisters a previously added listener.
+pub fn PlatformLocation.remove_pop_state_listener(mut location: PlatformLocation, id: u64) fails { WebPluginError } {
+    let kept = Vec.new<u64>()
+    let found = false
+    for listener in location.listeners {
+        if listener == id {
+            found = true
+        } else {
+            kept.push(listener)
+        }
+    }
+    if !found {
+        fail .ListenerNotRegistered
+    }
+    location.listeners = kept
+}
+
+priv fn deliver_pop_state(mut location: PlatformLocation, state: Option<str>) {
+    location.state = state.clone()
+    for _listener in location.listeners {
+        location.pop_deliveries.push(state.clone())
+    }
+}
+
+/// Test helper matching Flutter `debugTriggerPopState`.
+pub fn PlatformLocation.debug_trigger_pop_state(mut location: PlatformLocation, state: Option<str>) {
+    deliver_pop_state(mut location, state)
+}
+
+/// Takes every pop-state payload delivered since the last drain.
+pub fn PlatformLocation.drain_pop_states(mut location: PlatformLocation) -> Vec<Option<str>> {
+    let out = location.pop_deliveries.clone()
+    location.pop_deliveries = Vec.new<Option<str>>()
+    out
+}
+
+/// Last URL written by pushState / replaceState.
+pub fn PlatformLocation.last_written_url(location: PlatformLocation) -> str {
+    location.last_url.clone()
+}
+
+/// Number of entries currently on the history stack.
+pub fn PlatformLocation.history_len(location: PlatformLocation) -> u64 {
+    location.history.len()
+}
+
+/// Adds a new entry to the browser history stack.
+pub fn PlatformLocation.push_state(mut location: PlatformLocation, state: Option<str>, title: str, url: str) {
+    if location.history.len() == 0 {
+        location.reset_history()
+    }
+    let keep = location.history_index + 1
+    if keep < location.history.len() {
+        location.history = location.history.slice(0, keep)
+    }
+    location.apply_url(url)
+    location.state = state.clone()
+    location.history.push(HistoryEntry {
+        state: state.clone(),
+        title: title.clone(),
+        url: url.clone(),
+        pathname: location.pathname.clone(),
+        search: location.search.clone(),
+        hash: location.hash.clone(),
+    })
+    location.history_index = location.history.len() - 1
+    location.last_url = url.clone()
+}
+
+/// Replaces the currently active history entry.
+pub fn PlatformLocation.replace_state(mut location: PlatformLocation, state: Option<str>, title: str, url: str) {
+    if location.history.len() == 0 {
+        location.reset_history()
+    }
+    location.apply_url(url)
+    location.state = state.clone()
+    let entry = HistoryEntry {
+        state: state.clone(),
+        title: title.clone(),
+        url: url.clone(),
+        pathname: location.pathname.clone(),
+        search: location.search.clone(),
+        hash: location.hash.clone(),
+    }
+    let replaced = try {
+        std.Vec.replace(mut location.history, location.history_index, entry)?
+        true
+    } catch {
+        std.NotFound => false,
+    }
+    if !replaced {
+        location.history.push(HistoryEntry {
+            state: state.clone(),
+            title: title.clone(),
+            url: url.clone(),
+            pathname: location.pathname.clone(),
+            search: location.search.clone(),
+            hash: location.hash.clone(),
+        })
+        location.history_index = location.history.len() - 1
+    }
+    location.last_url = url.clone()
+}
+
+/// Moves forwards or backwards through the history stack.
+///
+/// Out-of-range moves are ignored, matching `history.go`.
+pub fn PlatformLocation.go(mut location: PlatformLocation, count: i64) {
+    if location.history.len() == 0 {
+        return
+    }
+    let current = location.history_index.to_i64()
+    let next = current + count
+    if next < 0 {
+        return
+    }
+    let next_u = next.to_u64()
+    if next_u >= location.history.len() {
+        return
+    }
+    location.history_index = next_u
+    let entry = location.history[next_u]
+    location.pathname = entry.pathname.clone()
+    location.search = entry.search.clone()
+    location.hash = entry.hash.clone()
+    location.last_url = entry.url.clone()
+    deliver_pop_state(mut location, entry.state.clone())
+}
