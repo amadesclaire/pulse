@@ -10,28 +10,44 @@ struct Exit {
 /// Names stand in for Page keys. Before the first update the imperative
 /// stack seeds the pages. Later pushes belong to the page below them.
 pub fn NavigatorState.update_pages(mut n: NavigatorState, pages: Vec<RouteSettings>) {
-    let keys = Map.new<str, u64>()
-    let anonymous = Vec.new<u64>()
+    // Compare page positions independently of attached pageless routes.
+    let old = Vec.new<u64>()
     for i in 0..n.history.len() {
-        if n.history[i].pageless { continue }
-        match n.history[i].entry.settings.name {
-            .Some(name) => keys.insert(name.clone(), i),
-            .None => anonymous.push(i)
-        }
+        if !n.history[i].pageless { old.push(i) }
+    }
+    let bottom = 0u64
+    while bottom < old.len() && bottom < pages.len() {
+        if n.history[old[bottom]].entry.settings.name != pages[bottom].name { break }
+        bottom = bottom + 1
+    }
+    let old_end = old.len()
+    let new_end = pages.len()
+    while old_end > bottom && new_end > bottom {
+        if n.history[old[old_end - 1]].entry.settings.name != pages[new_end - 1].name { break }
+        old_end = old_end - 1
+        new_end = new_end - 1
     }
 
+    // Only keyed routes can move within the unmatched middle.
+    let keys = Map.new<str, u64>()
+    for j in bottom..old_end {
+        let i = old[j]
+        match n.history[i].entry.settings.name {
+            .Some(name) => keys.insert(name.clone(), i),
+            .None => {}
+        }
+    }
     let matches = Vec.new<Option<u64>>()
     let retained = Set.new<u64>()
-    let next_anonymous = 0u64
-    for settings in pages {
-        let index: Option<u64> = match settings.name {
-            .Some(name) => keys.remove(name),
-            .None => {
-                if next_anonymous < anonymous.len() {
-                    let i = anonymous[next_anonymous]
-                    next_anonymous = next_anonymous + 1
-                    Option.Some(i)
-                } else { .None }
+    for j in 0..pages.len() {
+        let index: Option<u64> = if j < bottom {
+            .Some(old[j])
+        } else if j >= new_end {
+            .Some(old[old_end + (j - new_end)])
+        } else {
+            match pages[j].name {
+                .Some(name) => keys.remove(name),
+                .None => .None
             }
         }
         match index { .Some(i) => { let _added = retained.insert(i) }, .None => {} }

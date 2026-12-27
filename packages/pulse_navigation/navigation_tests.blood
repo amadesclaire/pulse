@@ -250,3 +250,55 @@ test "reference.dart observer trace for combined page updates" {
     assert events[5] == .DidPop { route_id: c, previous_route_id: .Some(root) }
     assert events[6] == .DidRemove { route_id: b, previous_route_id: .Some(root) }
 }
+
+test "anonymous middle page gets fresh identity and loses its guard" {
+    let n = NavigatorState.new("/")
+    let root = top_id(n)
+    let blank = RouteSettings.new(.None, .None)
+    n.update_pages([page("/"), page("A")])
+    let a = top_id(n)
+    n.update_pages([page("/"), page("A"), blank.clone()])
+    let old = top_id(n)
+    n.set_pop_guard(old, .DoNotPop)
+    let _prior = n.take_observer_events()
+    n.update_pages([page("/"), blank.clone(), page("B")])
+    let b = top_id(n)
+    let events = n.take_observer_events()
+    assert n.pop(.None) == .Some(b)
+    let fresh = top_id(n)
+    assert fresh != old
+    assert n.maybe_pop(.None)
+    assert n.history_len() == 1
+    assert events.len() == 4
+    assert events[0] == .DidPush { route_id: fresh, previous_route_id: .Some(old) }
+    assert events[1] == .DidPush { route_id: b, previous_route_id: .Some(fresh) }
+    assert events[2] == .DidRemove { route_id: old, previous_route_id: .Some(root) }
+    assert events[3] == .DidRemove { route_id: a, previous_route_id: .Some(root) }
+}
+
+test "anonymous suffix retains the last matching route and guard" {
+    let n = NavigatorState.new("/")
+    let blank = RouteSettings.new(.None, .None)
+    n.update_pages([page("/"), page("A"), blank.clone(), page("C"), blank.clone()])
+    let last = top_id(n)
+    n.set_pop_guard(last, .DoNotPop)
+    n.update_pages([page("/"), page("B"), blank.clone()])
+    assert top_id(n) == last
+    assert n.maybe_pop(.None)
+    assert top_id(n) == last
+}
+
+test "anonymous prefix wins when prefix and suffix could match the same page" {
+    let n = NavigatorState.new("/")
+    let blank = RouteSettings.new(.None, .None)
+    n.update_pages([page("/"), blank.clone()])
+    let first = top_id(n)
+    n.update_pages([page("/"), blank.clone(), page("A"), blank.clone()])
+    assert top_id(n) != first
+    n.update_pages([page("/"), RouteSettings.new(.None, .Some("updated"))])
+    assert top_id(n) == first
+    match n.current_route() {
+        .Some(r) => assert r.settings.argument == .Some("updated"),
+        .None => assert false
+    }
+}
