@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_text_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d"
+  },
+  "case_count": 5,
+  "cases": [
+    {
+      "name": "sel_collapsed_start",
+      "text": "hello world",
+      "max_width": 50.0,
+      "base": 0,
+      "extent": 0,
+      "boxes": []
+    },
+    {
+      "name": "sel_one_line",
+      "text": "hello world",
+      "max_width": 50.0,
+      "base": 2,
+      "extent": 7,
+      "boxes": [
+        {
+          "left": 20.0,
+          "top": 0.0,
+          "right": 60.0,
+          "bottom": 10.0
+        },
+        {
+          "left": 0.0,
+          "top": 10.0,
+          "right": 10.0,
+          "bottom": 20.0
+        }
+      ]
+    },
+    {
+      "name": "sel_wrapped_multi_line",
+      "text": "hello world",
+      "max_width": 50.0,
+      "base": 2,
+      "extent": 9,
+      "boxes": [
+        {
+          "left": 20.0,
+          "top": 0.0,
+          "right": 60.0,
+          "bottom": 10.0
+        },
+        {
+          "left": 0.0,
+          "top": 10.0,
+          "right": 30.0,
+          "bottom": 20.0
+        }
+      ]
+    },
+    {
+      "name": "sel_whole_wrapped",
+      "text": "hello world",
+      "max_width": 50.0,
+      "base": 0,
+      "extent": 11,
+      "boxes": [
+        {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 60.0,
+          "bottom": 10.0
+        },
+        {
+          "left": 0.0,
+          "top": 10.0,
+          "right": 50.0,
+          "bottom": 20.0
+        }
+      ]
+    },
+    {
+      "name": "sel_hard_newline_multi",
+      "text": "abc\ndef\nghi",
+      "max_width": 50.0,
+      "base": 1,
+      "extent": 8,
+      "boxes": [
+        {
+          "left": 10.0,
+          "top": 0.0,
+          "right": 30.0,
+          "bottom": 10.0
+        },
+        {
+          "left": 0.0,
+          "top": 10.0,
+          "right": 30.0,
+          "bottom": 20.0
+        }
+      ]
+    }
+  ]
+}

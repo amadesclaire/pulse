@@ -1,0 +1,339 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_text_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d"
+  },
+  "cases": {
+    "hard_newline": {
+      "text": "abc\ndef\nghi",
+      "max_width": 50.0,
+      "carets": [
+        {
+          "offset": 0,
+          "affinity": "downstream",
+          "dx": 0.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 0,
+          "affinity": "upstream",
+          "dx": 0.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 1,
+          "affinity": "downstream",
+          "dx": 10.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 1,
+          "affinity": "upstream",
+          "dx": 10.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 2,
+          "affinity": "downstream",
+          "dx": 20.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 2,
+          "affinity": "upstream",
+          "dx": 20.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 3,
+          "affinity": "downstream",
+          "dx": 30.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 3,
+          "affinity": "upstream",
+          "dx": 30.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 4,
+          "affinity": "downstream",
+          "dx": 0.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 4,
+          "affinity": "upstream",
+          "dx": 0.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 5,
+          "affinity": "downstream",
+          "dx": 10.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 5,
+          "affinity": "upstream",
+          "dx": 10.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 6,
+          "affinity": "downstream",
+          "dx": 20.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 6,
+          "affinity": "upstream",
+          "dx": 20.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 7,
+          "affinity": "downstream",
+          "dx": 30.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 7,
+          "affinity": "upstream",
+          "dx": 30.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 8,
+          "affinity": "downstream",
+          "dx": 0.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 8,
+          "affinity": "upstream",
+          "dx": 0.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 9,
+          "affinity": "downstream",
+          "dx": 10.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 9,
+          "affinity": "upstream",
+          "dx": 10.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 10,
+          "affinity": "downstream",
+          "dx": 20.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 10,
+          "affinity": "upstream",
+          "dx": 20.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 11,
+          "affinity": "downstream",
+          "dx": 30.0,
+          "dy": 20.0
+        },
+        {
+          "offset": 11,
+          "affinity": "upstream",
+          "dx": 30.0,
+          "dy": 20.0
+        }
+      ]
+    },
+    "wrapped": {
+      "text": "hello world",
+      "max_width": 50.0,
+      "carets": [
+        {
+          "offset": 0,
+          "dx": 0.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 1,
+          "dx": 10.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 2,
+          "dx": 20.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 3,
+          "dx": 30.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 4,
+          "dx": 40.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 5,
+          "dx": 50.0,
+          "dy": 0.0
+        },
+        {
+          "offset": 6,
+          "dx": 0.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 7,
+          "dx": 10.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 8,
+          "dx": 20.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 9,
+          "dx": 30.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 10,
+          "dx": 40.0,
+          "dy": 10.0
+        },
+        {
+          "offset": 11,
+          "dx": 50.0,
+          "dy": 10.0
+        }
+      ]
+    },
+    "positions": {
+      "text": "hello world",
+      "max_width": 50.0,
+      "probes": [
+        {
+          "dx": 0.0,
+          "dy": 2.0,
+          "offset": 0,
+          "affinity": "downstream"
+        },
+        {
+          "dx": 0.0,
+          "dy": 8.0,
+          "offset": 0,
+          "affinity": "downstream"
+        },
+        {
+          "dx": 0.0,
+          "dy": 15.0,
+          "offset": 6,
+          "affinity": "downstream"
+        },
+        {
+          "dx": 5.0,
+          "dy": 2.0,
+          "offset": 1,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 5.0,
+          "dy": 8.0,
+          "offset": 1,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 5.0,
+          "dy": 15.0,
+          "offset": 7,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 12.0,
+          "dy": 2.0,
+          "offset": 1,
+          "affinity": "downstream"
+        },
+        {
+          "dx": 12.0,
+          "dy": 8.0,
+          "offset": 1,
+          "affinity": "downstream"
+        },
+        {
+          "dx": 12.0,
+          "dy": 15.0,
+          "offset": 7,
+          "affinity": "downstream"
+        },
+        {
+          "dx": 25.0,
+          "dy": 2.0,
+          "offset": 3,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 25.0,
+          "dy": 8.0,
+          "offset": 3,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 25.0,
+          "dy": 15.0,
+          "offset": 9,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 45.0,
+          "dy": 2.0,
+          "offset": 5,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 45.0,
+          "dy": 8.0,
+          "offset": 5,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 45.0,
+          "dy": 15.0,
+          "offset": 11,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 55.0,
+          "dy": 2.0,
+          "offset": 6,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 55.0,
+          "dy": 8.0,
+          "offset": 6,
+          "affinity": "upstream"
+        },
+        {
+          "dx": 55.0,
+          "dy": 15.0,
+          "offset": 11,
+          "affinity": "upstream"
+        }
+      ]
+    }
+  }
+}

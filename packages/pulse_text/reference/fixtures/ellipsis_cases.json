@@ -1,0 +1,482 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_text_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d"
+  },
+  "case_count": 14,
+  "cases": [
+    {
+      "name": "no_limit",
+      "text": "ab cd ef gh",
+      "max_width": 50.0,
+      "max_lines": null,
+      "ellipsis": null,
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": false,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 6,
+            "end": 11
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_limit_ellipsis",
+      "text": "hello world foo",
+      "max_width": 50.0,
+      "max_lines": null,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 10.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": true,
+            "start": 0,
+            "end": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_limit_ellipsis_hard_fit",
+      "text": "a\nb\nc",
+      "max_width": 50.0,
+      "max_lines": null,
+      "ellipsis": "...",
+      "expected": {
+        "width": 10.0,
+        "height": 30.0,
+        "did_exceed_max_lines": false,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": true,
+            "start": 0,
+            "end": 1
+          },
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 2,
+            "end": 3
+          },
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 27.5,
+            "left": 0.0,
+            "line_number": 2,
+            "hard_break": true,
+            "start": 4,
+            "end": 5
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_limit_ellipsis_after_hard",
+      "text": "ab\nhello world foo",
+      "max_width": 50.0,
+      "max_lines": null,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": true,
+            "start": 0,
+            "end": 2
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 3,
+            "end": 5
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_limit_ellipsis_overlong",
+      "text": "Hello",
+      "max_width": 35.0,
+      "max_lines": null,
+      "ellipsis": "...",
+      "expected": {
+        "width": 35.0,
+        "height": 10.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 0.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_limit_ellipsis_wrap_words",
+      "text": "ab cd",
+      "max_width": 35.0,
+      "max_lines": null,
+      "ellipsis": "...",
+      "expected": {
+        "width": 35.0,
+        "height": 10.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 0.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "no_limit_ellipsis_marker_only",
+      "text": "hello world foo",
+      "max_width": 30.0,
+      "max_lines": null,
+      "ellipsis": "...",
+      "expected": {
+        "width": 30.0,
+        "height": 10.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 0.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit_2",
+      "text": "ab cd ef gh",
+      "max_width": 50.0,
+      "max_lines": 2,
+      "ellipsis": null,
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": false,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 6,
+            "end": 11
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit_2_ellipsis_overflow",
+      "text": "ab cd ef gh ij",
+      "max_width": 50.0,
+      "max_lines": 2,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 6,
+            "end": 8
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit_2_ellipsis",
+      "text": "ab cd ef gh",
+      "max_width": 50.0,
+      "max_lines": 2,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": false,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 6,
+            "end": 11
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit_3_ellipsis",
+      "text": "ab cd ef gh",
+      "max_width": 50.0,
+      "max_lines": 3,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": false,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 6,
+            "end": 11
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit_1_ellipsis",
+      "text": "ab cd ef gh",
+      "max_width": 50.0,
+      "max_lines": 1,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 10.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 20.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": true,
+            "start": 0,
+            "end": 2
+          }
+        ]
+      }
+    },
+    {
+      "name": "limit_4_no_exceed",
+      "text": "ab cd ef gh",
+      "max_width": 50.0,
+      "max_lines": 4,
+      "ellipsis": "...",
+      "expected": {
+        "width": 50.0,
+        "height": 20.0,
+        "did_exceed_max_lines": false,
+        "lines": [
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": false,
+            "start": 0,
+            "end": 6
+          },
+          {
+            "width": 50.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 17.5,
+            "left": 0.0,
+            "line_number": 1,
+            "hard_break": true,
+            "start": 6,
+            "end": 11
+          }
+        ]
+      }
+    },
+    {
+      "name": "hard_newline_limit_1",
+      "text": "a\nb\nc",
+      "max_width": 50.0,
+      "max_lines": 1,
+      "ellipsis": "...",
+      "expected": {
+        "width": 10.0,
+        "height": 10.0,
+        "did_exceed_max_lines": true,
+        "lines": [
+          {
+            "width": 10.0,
+            "ascent": 7.5,
+            "descent": 2.5,
+            "height": 10.0,
+            "baseline": 7.5,
+            "left": 0.0,
+            "line_number": 0,
+            "hard_break": true,
+            "start": 0,
+            "end": 1
+          }
+        ]
+      }
+    }
+  ]
+}

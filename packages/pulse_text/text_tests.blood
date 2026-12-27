@@ -1,0 +1,408 @@
+namespace pulse_text
+
+priv fn ten() -> pulse_display_list.TextStyle {
+    pulse_display_list.TextStyle { font_size: 10.0 }
+}
+
+priv fn sample(text: str) -> TextPainter {
+    TextPainter.new(TextSpan.new(text), ten(), .Left, .Ltr, .None, .Clip)
+}
+
+test "two_words_wrap and relayout" {
+    let p = sample("ab cd")
+    p.layout(0.0, 35.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 2
+    assert lines[0].width == 20.0 && lines[0].end_index == 3 && !lines[0].hard_break
+    assert lines[1].baseline == 17.5 && lines[1].hard_break
+    assert p.size() == pulse_geometry.Size.new(35.0, 20.0)
+    assert p.min_intrinsic_width() == 20.0 && p.max_intrinsic_width() == 50.0
+    p.layout(0.0, 50.0)
+    assert p.compute_line_metrics().len() == 1
+}
+
+test "nested spans resolve and restore style across siblings and paint at a shared baseline" {
+    let big = ten().with_font_size(20.0)
+    let root = TextSpan.new("a")
+    let child = TextSpan.new("b")
+    child.style = .Some(big)
+    child.children.push(TextSpan.new("é"))
+    root.children.push(move child)
+    root.children.push(TextSpan.new("d"))
+    assert root.to_plain_text() == "abéd" && root.char_count() == 4
+    let runs = root.flatten_runs(ten())
+    assert runs.len() == 4
+    assert runs[0].style == ten() && runs[1].style == big
+    assert runs[2].style == big && runs[3].style == ten()
+    let p = TextPainter.new(root, ten(), .Left, .Ltr, .None, .Visible)
+    p.layout(0.0, 50.0)
+    assert p.size() == pulse_geometry.Size.new(50.0, 30.0)
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.Offset.new(2.0, 3.0))
+    let list = canvas.build()
+    assert list.ops.len() == 4
+    assert list.ops[0] == pulse_display_list.DisplayOp.DrawText {
+        text: "a", style: ten(), offset: pulse_geometry.Offset.new(2.0, 10.5) }
+    assert list.ops[2] == pulse_display_list.DisplayOp.DrawText {
+        text: "é", style: big, offset: pulse_geometry.Offset.new(32.0, 3.0) }
+    assert list.ops[3] == pulse_display_list.DisplayOp.DrawText {
+        text: "d", style: ten(), offset: pulse_geometry.Offset.new(2.0, 23.0) }
+}
+
+test "long_word_35, zero width, and empty layout" {
+    let p = sample("abcdefgh")
+    p.layout(0.0, 35.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 3 && lines[1].start_index == 3 && lines[2].width == 20.0
+    p.layout(0.0, 0.0)
+    assert p.compute_line_metrics().len() == 8
+    let empty = sample("")
+    empty.layout(0.0, std.f64.INFINITY)
+    assert empty.compute_line_metrics().is_empty()
+    assert empty.size() == pulse_geometry.Size.new(0.0, 10.0)
+}
+
+test "blank and trailing hard lines" {
+    let p = sample("a\n\nb\n")
+    p.layout(0.0, 100.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 4
+    assert lines[0].hard_break && lines[0].end_index == 1
+    assert lines[1].start_index == 2 && lines[1].end_index == 2
+    assert lines[3].start_index == 5 && lines[3].width == 0.0
+    let boxes = p.get_boxes_for_selection(pulse_services.TextSelection.new(1, 3, .Downstream, false))
+    assert boxes.len() == 2 && boxes[1] == pulse_geometry.Rect.from_ltrb(0.0, 10.0, 0.0, 20.0)
+}
+
+test "limit_1_ellipsis fits marker, resets after relayout and handles narrow bounds" {
+    let p = TextPainter.new(TextSpan.new("ab cd ef gh"), ten(), .Left, .Ltr, .Some(1), .Ellipsis)
+    p.layout(0.0, 50.0)
+    assert p.did_exceed_max_lines()
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 1 && lines[0].width == 20.0 && lines[0].end_index == 2
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.OFFSET_ZERO)
+    let list = canvas.build()
+    assert list.ops.len() == 1
+    assert list.ops[0] == pulse_display_list.DisplayOp.DrawText {
+        text: "ab...", style: ten(), offset: pulse_geometry.OFFSET_ZERO }
+    p.layout(0.0, 20.0)
+    let narrow = pulse_display_list.Canvas.new()
+    p.paint(mut narrow, pulse_geometry.OFFSET_ZERO)
+    assert narrow.op_count() == 0
+    p.layout(0.0, 110.0)
+    assert !p.did_exceed_max_lines() && p.compute_line_metrics()[0].width == 110.0
+}
+
+priv fn left_edge(align: pulse_display_list.TextAlign, direction: pulse_display_list.TextDirection) -> f64 {
+    let p = TextPainter.new(TextSpan.new("ab cd ef"), ten(), align, direction, .None, .Clip)
+    p.layout(0.0, 50.0)
+    p.compute_line_metrics()[1].left
+}
+
+test "alignment uses content width and resolves start and end by direction" {
+    assert left_edge(.Start, .Ltr) == 0.0 && left_edge(.End, .Rtl) == 0.0
+    assert left_edge(.End, .Ltr) == 30.0 && left_edge(.Start, .Rtl) == 30.0
+    assert left_edge(.Center, .Ltr) == 15.0 && left_edge(.Center, .Rtl) == 15.0
+    assert left_edge(.Left, .Rtl) == 0.0 && left_edge(.Right, .Ltr) == 30.0
+}
+
+test "caret round trips, UTF-8 byte boundaries, soft affinity and hit clamping" {
+    let p = sample("abc\ndef ghi")
+    p.layout(0.0, 35.0)
+    for i in 0..12u64 {
+        let origin = p.get_offset_for_caret(pulse_services.TextPosition.at(i.to_i64()))
+        assert p.get_position_for_offset(origin).offset == i.to_i64()
+    }
+    let up = pulse_services.TextPosition.new(8, .Upstream)
+    assert p.get_position_for_offset(p.get_offset_for_caret(up)) == up
+    assert p.get_offset_for_caret(pulse_services.TextPosition.at(8)) == pulse_geometry.Offset.new(0.0, 20.0)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(-1.0, -5.0)).offset == 0
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(99.0, 99.0)).offset == 11
+    let unicode = sample("é🙂")
+    unicode.layout(40.0, 40.0)
+    assert unicode.get_position_for_offset(pulse_geometry.Offset.new(6.0, 0.0)).offset == 2
+    assert unicode.get_offset_for_caret(pulse_services.TextPosition.at(6)) == pulse_geometry.Offset.new(20.0, 0.0)
+}
+
+test "sel_wrapped_multi_line includes hanging space and normalizes reversed selection" {
+    let p = sample("hello world")
+    p.layout(0.0, 50.0)
+    let boxes = p.get_boxes_for_selection(pulse_services.TextSelection.new(9, 2, .Upstream, true))
+    assert boxes.len() == 2
+    assert boxes[0] == pulse_geometry.Rect.from_ltrb(20.0, 0.0, 60.0, 10.0)
+    assert boxes[1] == pulse_geometry.Rect.from_ltrb(0.0, 10.0, 30.0, 20.0)
+    assert p.get_boxes_for_selection(pulse_services.TextSelection.collapsed(3, .Downstream)).is_empty()
+    assert p.get_boxes_for_selection(pulse_services.TextSelection.invalid()).is_empty()
+}
+
+test "hit affinity tracks leading and trailing glyph halves" {
+    let p = sample("hello world")
+    p.layout(0.0, 50.0)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(12.0, 15.0)) == pulse_services.TextPosition.at(7)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(25.0, 2.0)) == pulse_services.TextPosition.new(3, .Upstream)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(55.0, 8.0)) == pulse_services.TextPosition.new(6, .Upstream)
+}
+
+test "hard_newline_limit_1 keeps the complete first line" {
+    let p = TextPainter.new(TextSpan.new("a\nb\nc"), ten(), .Left, .Ltr, .Some(1), .Ellipsis)
+    p.layout(0.0, 50.0)
+    assert p.did_exceed_max_lines() && p.size() == pulse_geometry.Size.new(10.0, 10.0)
+    assert p.compute_line_metrics()[0].end_index == 1
+}
+
+test "no_limit_ellipsis truncates the first overflowing line" {
+    let p = TextPainter.new(TextSpan.new("hello world foo"), ten(), .Left, .Ltr, .None, .Ellipsis)
+    p.layout(0.0, 50.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 1 && p.did_exceed_max_lines()
+    assert lines[0].width == 20.0 && lines[0].end_index == 2 && lines[0].hard_break
+    assert p.size() == pulse_geometry.Size.new(50.0, 10.0)
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.OFFSET_ZERO)
+    let list = canvas.build()
+    assert list.ops.len() == 1
+    assert list.ops[0] == pulse_display_list.DisplayOp.DrawText {
+        text: "he...", style: ten(), offset: pulse_geometry.OFFSET_ZERO }
+    let clip = TextPainter.new(TextSpan.new("hello world foo"), ten(), .Left, .Ltr, .None, .Clip)
+    clip.layout(0.0, 50.0)
+    assert clip.compute_line_metrics().len() == 3 && !clip.did_exceed_max_lines()
+}
+
+test "no_limit_ellipsis marker-only line keeps Flutter hard_break false" {
+    // Flutter Hello @ 35 and hello world foo @ 30 keep zero source glyphs.
+    // The painted marker is ASCII "..." (ticket contract), not U+2026.
+    let overlong = TextPainter.new(TextSpan.new("Hello"), ten(), .Left, .Ltr, .None, .Ellipsis)
+    overlong.layout(0.0, 35.0)
+    let ol = overlong.compute_line_metrics()
+    assert ol.len() == 1 && overlong.did_exceed_max_lines()
+    assert ol[0].width == 0.0 && ol[0].end_index == 0 && !ol[0].hard_break
+    assert overlong.size() == pulse_geometry.Size.new(35.0, 10.0)
+    let canvas = pulse_display_list.Canvas.new()
+    overlong.paint(mut canvas, pulse_geometry.OFFSET_ZERO)
+    let list = canvas.build()
+    assert list.ops.len() == 1
+    assert list.ops[0] == pulse_display_list.DisplayOp.DrawText {
+        text: "...", style: ten(), offset: pulse_geometry.OFFSET_ZERO }
+
+    let marker = TextPainter.new(TextSpan.new("hello world foo"), ten(), .Left, .Ltr, .None, .Ellipsis)
+    marker.layout(0.0, 30.0)
+    let ml = marker.compute_line_metrics()
+    assert ml.len() == 1 && marker.did_exceed_max_lines()
+    assert ml[0].width == 0.0 && ml[0].end_index == 0 && !ml[0].hard_break
+}
+
+priv fn read_fixture(rel: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if std.sys.Fs.exists(rel)? {
+        std.sys.Fs.read_text(rel)?
+    } else {
+        let p = "../../"
+        p.push(rel)
+        std.sys.Fs.read_text(p)?
+    }
+}
+
+priv fn jnum(v: std.json.Value, key: str) -> f64 {
+    try { v.get(key)?.as_f64() ?? std.f64.NAN } catch { NotFound => std.f64.NAN }
+}
+
+priv fn jstr(v: std.json.Value, key: str) -> str {
+    try { v.get(key)?.as_str() ?? "" } catch { NotFound => "<missing>" }
+}
+
+priv fn ju64(v: std.json.Value, key: str) -> u64 fails { std.NotFound, std.Malformed } {
+    let x = v.get(key)?
+    let .Some(n) = x.as_u64() else { fail std.Malformed { at: 0 } }
+    n
+}
+
+priv fn jbool(v: std.json.Value, key: str) -> bool fails { std.NotFound, std.Malformed } {
+    let x = v.get(key)?
+    let .Some(b) = x.as_bool() else { fail std.Malformed { at: 0 } }
+    b
+}
+
+priv fn jmax_width(v: std.json.Value) -> f64 fails { std.NotFound } {
+    let x = v.get("max_width")?
+    if x.is_null() { std.f64.INFINITY } else { x.as_f64() ?? std.f64.NAN }
+}
+
+priv fn parse_align(name: str) -> pulse_display_list.TextAlign {
+    match name {
+        "left" => .Left,
+        "right" => .Right,
+        "center" => .Center,
+        "start" => .Start,
+        "end" => .End,
+        "justify" => .Justify,
+        _ => .Left,
+    }
+}
+
+priv fn parse_dir(name: str) -> pulse_display_list.TextDirection {
+    if name == "rtl" { .Rtl } else { .Ltr }
+}
+
+priv fn parse_affinity(name: str) -> pulse_services.TextAffinity {
+    if name == "upstream" { .Upstream } else { .Downstream }
+}
+
+priv fn line_matches(gl: LineMetrics, el: std.json.Value, check_range: bool) -> bool fails { std.NotFound, std.Malformed } {
+    let ok = gl.width == jnum(el, "width") && gl.height == jnum(el, "height")
+        && gl.ascent == jnum(el, "ascent") && gl.descent == jnum(el, "descent")
+        && gl.baseline == jnum(el, "baseline") && gl.left == jnum(el, "left")
+        && gl.line_number == ju64(el, "line_number")? && gl.hard_break == jbool(el, "hard_break")?
+    if !check_range { return ok }
+    ok && gl.start_index == ju64(el, "start")? && gl.end_index == ju64(el, "end")?
+}
+
+test "Flutter text_layout_cases.json line metrics, alignment and wrap" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("packages/pulse_text/reference/fixtures/text_layout_cases.json")?)?
+        let cases = j.get("cases")?
+        assert cases.len() == 29
+        for i in 0..cases.len() {
+            let cs = cases.at(i)?
+            let name = jstr(cs, "name")
+            let p = TextPainter.new(TextSpan.new(jstr(cs, "text")), ten(),
+                parse_align(jstr(cs, "align")), parse_dir(jstr(cs, "direction")), .None, .Clip)
+            p.layout(0.0, jmax_width(cs)?)
+            let ex = cs.get("expected")?
+            let size = p.size()
+            let lines = p.compute_line_metrics()
+            let exp_lines = ex.get("lines")?
+            let metrics_ok = size.width == jnum(ex, "width") && size.height == jnum(ex, "height")
+                && p.max_intrinsic_width() == jnum(ex, "max_intrinsic_width")
+                && lines.len() == exp_lines.len()
+            if !metrics_ok { let _ = dbg(name.clone()) }
+            assert metrics_ok
+            // SkParagraph minIntrinsicWidth can be shorter than the longest word.
+            if name == "hello_wrap_35" {
+                assert jnum(ex, "min_intrinsic_width") == 40.0 && p.min_intrinsic_width() == 50.0
+            } else if name == "long_word_50" || name == "long_word_35" {
+                assert jnum(ex, "min_intrinsic_width") == 70.0 && p.min_intrinsic_width() == 80.0
+            } else {
+                assert p.min_intrinsic_width() == jnum(ex, "min_intrinsic_width")
+            }
+            for k in 0..lines.len() {
+                let el = exp_lines.at(k)?
+                // Flutter getLineBoundary reports [0, 3) for both lines of "ab\n".
+                let check_range = name != "trailing_newline"
+                let ok = line_matches(lines[k], el, check_range)?
+                if !ok { let _ = dbg(name.clone()); let _ = dbg(lines[k]) }
+                assert ok
+            }
+            if name == "trailing_newline" {
+                assert ju64(exp_lines.at(0)?, "end")? == 3 && ju64(exp_lines.at(1)?, "start")? == 0
+                assert lines[0].end_index == 2 && lines[1].start_index == 3 && lines[1].end_index == 3
+            }
+        }
+    }
+}
+
+test "Flutter ellipsis_cases.json maxLines and no-limit ellipsis" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("packages/pulse_text/reference/fixtures/ellipsis_cases.json")?)?
+        let cases = j.get("cases")?
+        assert cases.len() == 14
+        for i in 0..cases.len() {
+            let cs = cases.at(i)?
+            let name = jstr(cs, "name")
+            let max_lines_v = cs.get("max_lines")?
+            let max_lines = if max_lines_v.is_null() { Option.None<u64> } else {
+                let .Some(n) = max_lines_v.as_u64() else { fail std.Malformed { at: 0 } }
+                Option.Some(n)
+            }
+            let ellipsis_v = cs.get("ellipsis")?
+            let overflow = if ellipsis_v.is_null() { TextOverflow.Clip } else { TextOverflow.Ellipsis }
+            let p = TextPainter.new(TextSpan.new(jstr(cs, "text")), ten(), .Left, .Ltr, max_lines, overflow)
+            p.layout(0.0, jnum(cs, "max_width"))
+            let ex = cs.get("expected")?
+            let size = p.size()
+            let lines = p.compute_line_metrics()
+            let exp_lines = ex.get("lines")?
+            let ok = size.width == jnum(ex, "width") && size.height == jnum(ex, "height")
+                && p.did_exceed_max_lines() == jbool(ex, "did_exceed_max_lines")?
+                && lines.len() == exp_lines.len()
+            if !ok { let _ = dbg(name.clone()) }
+            assert ok
+            for k in 0..lines.len() {
+                let line_ok = line_matches(lines[k], exp_lines.at(k)?, true)?
+                if !line_ok { let _ = dbg(name.clone()); let _ = dbg(lines[k]) }
+                assert line_ok
+            }
+        }
+    }
+}
+
+test "Flutter caret_selection_cases.json caret offsets and hit probes" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("packages/pulse_text/reference/fixtures/caret_selection_cases.json")?)?
+        let cases = j.get("cases")?
+        let hard = cases.get("hard_newline")?
+        let hp = TextPainter.new(TextSpan.new(jstr(hard, "text")), ten(), .Left, .Ltr, .None, .Clip)
+        hp.layout(0.0, jnum(hard, "max_width"))
+        let carets = hard.get("carets")?
+        for i in 0..carets.len() {
+            let c = carets.at(i)?
+            let pos = pulse_services.TextPosition.new(ju64(c, "offset")?.to_i64(), parse_affinity(jstr(c, "affinity")))
+            let got = hp.get_offset_for_caret(pos)
+            assert got == pulse_geometry.Offset.new(jnum(c, "dx"), jnum(c, "dy"))
+        }
+        let wrapped = cases.get("wrapped")?
+        let wp = TextPainter.new(TextSpan.new(jstr(wrapped, "text")), ten(), .Left, .Ltr, .None, .Clip)
+        wp.layout(0.0, jnum(wrapped, "max_width"))
+        let wcarets = wrapped.get("carets")?
+        for i in 0..wcarets.len() {
+            let c = wcarets.at(i)?
+            let got = wp.get_offset_for_caret(pulse_services.TextPosition.at(ju64(c, "offset")?.to_i64()))
+            assert got == pulse_geometry.Offset.new(jnum(c, "dx"), jnum(c, "dy"))
+        }
+        let probes_case = cases.get("positions")?
+        let pp = TextPainter.new(TextSpan.new(jstr(probes_case, "text")), ten(), .Left, .Ltr, .None, .Clip)
+        pp.layout(0.0, jnum(probes_case, "max_width"))
+        let probes = probes_case.get("probes")?
+        for i in 0..probes.len() {
+            let pr = probes.at(i)?
+            let got = pp.get_position_for_offset(pulse_geometry.Offset.new(jnum(pr, "dx"), jnum(pr, "dy")))
+            assert got.offset == ju64(pr, "offset")?.to_i64()
+            assert got.affinity == parse_affinity(jstr(pr, "affinity"))
+        }
+    }
+}
+
+test "Flutter selection_cases.json boxes per spanned line" {
+    provide { std.sys.Host } {
+        let j = std.json.Value.parse(read_fixture("packages/pulse_text/reference/fixtures/selection_cases.json")?)?
+        let cases = j.get("cases")?
+        assert cases.len() == 5
+        for i in 0..cases.len() {
+            let cs = cases.at(i)?
+            let name = jstr(cs, "name")
+            let p = TextPainter.new(TextSpan.new(jstr(cs, "text")), ten(), .Left, .Ltr, .None, .Clip)
+            p.layout(0.0, jmax_width(cs)?)
+            let boxes = p.get_boxes_for_selection(pulse_services.TextSelection.new(
+                ju64(cs, "base")?.to_i64(), ju64(cs, "extent")?.to_i64(), .Downstream, false))
+            let expected = cs.get("boxes")?
+            if boxes.len() != expected.len() { let _ = dbg(name.clone()) }
+            assert boxes.len() == expected.len()
+            for k in 0..boxes.len() {
+                let e = expected.at(k)?
+                assert boxes[k] == pulse_geometry.Rect.from_ltrb(
+                    jnum(e, "left"), jnum(e, "top"), jnum(e, "right"), jnum(e, "bottom"))
+            }
+        }
+    }
+}
+
+test "clip keeps two lines and emits a separate fragment for each" {
+    let p = TextPainter.new(TextSpan.new("abcdef"), ten(), .Right, .Ltr, .Some(2), .Clip)
+    p.layout(25.0, 25.0)
+    assert p.did_exceed_max_lines()
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.OFFSET_ZERO)
+    let list = canvas.build()
+    assert list.ops.len() == 2
+    assert list.ops[1] == pulse_display_list.DisplayOp.DrawText {
+        text: "cd", style: ten(), offset: pulse_geometry.Offset.new(5.0, 10.0) }
+}

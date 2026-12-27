@@ -1,0 +1,303 @@
+namespace pulse_text
+
+// Flutter TextPainter and dart:ui LineMetrics. See docs/evidence/T-033.md.
+// Indices are half-open UTF-8 byte ranges, matching pulse_services.
+@derive(Copy, Eq, Show)
+pub struct LineMetrics {
+    pub line_number: u64
+    pub start_index: u64
+    pub end_index: u64
+    pub hard_break: bool
+    pub width: f64
+    pub height: f64
+    pub ascent: f64
+    pub descent: f64
+    pub left: f64
+    pub baseline: f64
+}
+
+@derive(Copy)
+priv struct Glyph {
+    start: u64
+    run: u64
+    advance: f64
+    space: bool
+    newline: bool
+}
+
+priv struct Line {
+    metrics: LineMetrics
+    top: f64
+    first: u64
+    limit: u64
+    dots: bool
+    dot_style: pulse_display_list.TextStyle
+}
+
+pub struct TextPainter {
+    text: str
+    runs: Vec<StyledRun>
+    glyphs: Vec<Glyph>
+    default_style: pulse_display_list.TextStyle
+    align: pulse_display_list.TextAlign
+    direction: pulse_display_list.TextDirection
+    max_lines: Option<u64>
+    overflow: TextOverflow
+    minimum: f64
+    maximum: f64
+    extent: pulse_geometry.Size
+    lines: Vec<Line>
+    exceeded: bool
+}
+
+priv fn advance(style: pulse_display_list.TextStyle) -> f64 {
+    std.f64.max(0.0, style.font_size + style.letter_spacing)
+}
+
+priv fn line_height(style: pulse_display_list.TextStyle) -> f64 {
+    style.font_size * style.height
+}
+
+pub fn TextPainter.new(span: TextSpan, default_style: pulse_display_list.TextStyle,
+    text_align: pulse_display_list.TextAlign, text_direction: pulse_display_list.TextDirection,
+    max_lines: Option<u64>, overflow: TextOverflow) -> TextPainter {
+    let runs = span.flatten_runs(default_style)
+    let text = ""
+    let glyphs = Vec.new<Glyph>()
+    let minimum = 0.0
+    let maximum = 0.0
+    let word = 0.0
+    let row = 0.0
+    for i in 0..runs.len() {
+        let pos = text.len()
+        text.push(runs[i].text)
+        let step = advance(runs[i].style)
+        for code in runs[i].text.chars() {
+            let space = code == 32 || code == 9
+            let newline = code == 10
+            glyphs.push(Glyph { start: pos, run: i, advance: step, space, newline })
+            pos = pos + std.text.decode_char(text, pos).len
+            row = if newline { 0.0 } else { row + step }
+            word = if newline || space { 0.0 } else { word + step }
+            maximum = std.f64.max(maximum, row)
+            minimum = std.f64.max(minimum, word)
+        }
+    }
+    TextPainter {
+        text, runs, glyphs, default_style, align: text_align, direction: text_direction,
+        max_lines, overflow, minimum, maximum, extent: pulse_geometry.Size.new(0.0, 0.0),
+        lines: Vec.new<Line>(), exceeded: false,
+    }
+}
+
+pub fn TextPainter.size(p: TextPainter) -> pulse_geometry.Size { p.extent }
+pub fn TextPainter.did_exceed_max_lines(p: TextPainter) -> bool { p.exceeded }
+pub fn TextPainter.min_intrinsic_width(p: TextPainter) -> f64 { p.minimum }
+pub fn TextPainter.max_intrinsic_width(p: TextPainter) -> f64 { p.maximum }
+
+pub fn TextPainter.compute_line_metrics(p: TextPainter) -> Vec<LineMetrics> {
+    let result = Vec.new<LineMetrics>()
+    for line in p.lines { result.push(line.metrics) }
+    result
+}
+
+priv fn index_at(p: TextPainter, i: u64) -> u64 {
+    if i == p.glyphs.len() { p.text.len() } else { p.glyphs[i].start }
+}
+
+priv fn aligned_left(p: TextPainter, spare: f64) -> f64 {
+    let rtl = p.direction == .Rtl
+    match p.align {
+        .Left => 0.0,
+        .Right => spare,
+        .Center => spare * 0.5,
+        .Start => if rtl { spare } else { 0.0 },
+        .End => if rtl { 0.0 } else { spare },
+        .Justify => if rtl { spare } else { 0.0 },
+    }
+}
+
+// Spaces hang at line end. Remember the last word boundary even across spans.
+priv fn line_limit(p: TextPainter, first: u64, width: f64) -> u64 {
+    let x = 0.0
+    let boundary = first
+    for i in first..p.glyphs.len() {
+        let g = p.glyphs[i]
+        if g.newline { return i }
+        x = x + g.advance
+        if g.space {
+            boundary = i + 1
+        } else if x > width && i > first {
+            return if boundary > first { boundary } else { i }
+        }
+    }
+    p.glyphs.len()
+}
+
+priv fn make_line(p: TextPainter, first: u64, stop: u64, hard: bool, truncate: bool,
+    width: f64, top: f64) -> Line {
+    let visible = stop
+    while visible > first && p.glyphs[visible - 1].space { visible = visible - 1 }
+    let x = 0.0
+    for i in first..visible { x = x + p.glyphs[i].advance }
+    let first_style = if first < p.glyphs.len() { p.runs[p.glyphs[first].run].style } else { p.default_style }
+    let dot_style = if visible > first { p.runs[p.glyphs[visible - 1].run].style } else { first_style }
+    let limit = stop
+    let dots = false
+    if truncate && !hard && p.overflow == .Ellipsis {
+        limit = visible
+        let marker = 3.0 * advance(dot_style)
+        while limit > first && x + marker > width {
+            limit = limit - 1
+            x = x - p.glyphs[limit].advance
+        }
+        dots = marker <= width
+    }
+    let height = if dots { line_height(dot_style) } else { 0.0 }
+    for i in first..limit {
+        height = std.f64.max(height, line_height(p.runs[p.glyphs[i].run].style))
+    }
+    if limit == first && !dots { height = line_height(first_style) }
+    let ascent = height * pulse_display_list.FLUTTER_TEST_ASCENT_RATIO
+    // Flutter excludes the synthetic marker from the source range and line width.
+    let marker_width = if dots { 3.0 * advance(dot_style) } else { 0.0 }
+    let metrics = LineMetrics {
+        line_number: p.lines.len(), start_index: index_at(p, first), end_index: index_at(p, limit),
+        // Flutter marks an ellipsized line as a hard break only when source
+        // glyphs remain. A marker-only line (range empty) stays hard_break false.
+        hard_break: hard || (dots && limit > first), width: x, height, ascent, descent: height - ascent,
+        left: aligned_left(p, width - x - marker_width), baseline: top + ascent,
+    }
+    Line { metrics, top, first, limit, dots, dot_style }
+}
+
+pub fn TextPainter.layout(mut p: TextPainter, min_width: f64, max_width: f64)
+    requires min_width >= 0.0 && max_width >= min_width {
+    p.lines.clear()
+    p.exceeded = false
+    let width = std.f64.clamp(p.maximum, min_width, max_width)
+    let cap = match p.max_lines { .Some(n) => n, .None => std.u64.MAX }
+    let top = 0.0
+    let first: u64 = 0
+    let count = p.glyphs.len()
+    if count == 0 { top = line_height(p.default_style) }
+    while count > 0 {
+        if p.lines.len() >= cap {
+            p.exceeded = true
+            break
+        }
+        let stop = line_limit(p, first, max_width)
+        let hard = stop == count || p.glyphs[stop].newline
+        // Flutter ParagraphStyle: with no maxLines, ellipsis applies to the first
+        // line that overflows maxWidth and later lines are dropped. A hard break
+        // that still fits is not overflow.
+        let overflowed = stop < count && !hard
+        let at_cap = p.lines.len() + 1 == cap
+        let truncate = if p.max_lines.is_none() && p.overflow == .Ellipsis {
+            overflowed
+        } else {
+            stop < count && at_cap
+        }
+        let line = make_line(p, first, stop, hard, truncate, width, top)
+        top = top + line.metrics.height
+        p.lines.push(move line)
+        p.exceeded = truncate
+        if truncate || stop == count { break }
+        first = if hard { stop + 1 } else { stop }
+    }
+    p.extent = pulse_geometry.Size.new(width, top)
+}
+
+// A soft wrap shares one byte offset between two possible caret locations.
+priv fn caret_x(p: TextPainter, line: Line, index: u64) -> f64 {
+    let x = line.metrics.left
+    for i in line.first..line.limit {
+        if index < index_at(p, i + 1) { break }
+        x = x + p.glyphs[i].advance
+    }
+    x
+}
+
+pub fn TextPainter.get_offset_for_caret(p: TextPainter, position: pulse_services.TextPosition) -> pulse_geometry.Offset {
+    let index = if position.offset < 0 { 0u64 } else { position.offset.to_u64() }
+    for line in p.lines {
+        let m = line.metrics
+        if index < m.end_index || m.line_number + 1 == p.lines.len() ||
+            (index == m.end_index && (m.hard_break || position.affinity == .Upstream)) {
+            return pulse_geometry.Offset.new(caret_x(p, line, index), line.top)
+        }
+    }
+    pulse_geometry.Offset.new(aligned_left(p, p.extent.width), 0.0)
+}
+
+pub fn TextPainter.get_position_for_offset(p: TextPainter, offset: pulse_geometry.Offset) -> pulse_services.TextPosition {
+    for line in p.lines {
+        let m = line.metrics
+        if offset.dy < line.top + m.height || m.line_number + 1 == p.lines.len() {
+            let x = m.left
+            for i in line.first..line.limit {
+                let g = p.glyphs[i]
+                if offset.dx < x + g.advance * 0.5 {
+                    return pulse_services.TextPosition.at(g.start.to_i64())
+                }
+                x = x + g.advance
+                if offset.dx < x {
+                    return pulse_services.TextPosition.new(index_at(p, i + 1).to_i64(), .Upstream)
+                }
+            }
+            return pulse_services.TextPosition.new(m.end_index.to_i64(), .Upstream)
+        }
+    }
+    pulse_services.TextPosition.at(0)
+}
+
+pub fn TextPainter.get_boxes_for_selection(p: TextPainter, selection: pulse_services.TextSelection) -> Vec<pulse_geometry.Rect> {
+    let boxes = Vec.new<pulse_geometry.Rect>()
+    if !selection.is_valid() || selection.is_collapsed() { return boxes }
+    let start = selection.start().to_u64()
+    let end = selection.end().to_u64()
+    for line in p.lines {
+        let m = line.metrics
+        let newline = line.limit < p.glyphs.len() && p.glyphs[line.limit].newline
+        if end > m.start_index && (start < m.end_index || (newline && start == m.end_index)) {
+            boxes.push(pulse_geometry.Rect.from_ltrb(
+                caret_x(p, line, start), line.top, caret_x(p, line, end), line.top + m.height))
+        }
+    }
+    boxes
+}
+
+priv fn paint_run(mut canvas: pulse_display_list.Canvas, text: str, style: pulse_display_list.TextStyle,
+    x: f64, baseline: f64) {
+    let y = baseline - line_height(style) * pulse_display_list.FLUTTER_TEST_ASCENT_RATIO
+    canvas.draw_text(text, pulse_geometry.Offset.new(x, y), style)
+}
+
+pub fn TextPainter.paint(p: TextPainter, mut canvas: pulse_display_list.Canvas, offset: pulse_geometry.Offset) {
+    for line in p.lines {
+        let x = offset.dx + line.metrics.left
+        let baseline = offset.dy + line.metrics.baseline
+        let i = line.first
+        let pending = line.dots
+        while i < line.limit {
+            let run = p.glyphs[i].run
+            let style = p.runs[run].style
+            let start = p.glyphs[i].start
+            let origin = x
+            while i < line.limit && p.glyphs[i].run == run {
+                x = x + p.glyphs[i].advance
+                i = i + 1
+            }
+            let stop = index_at(p, i)
+            let fragment = p.text[start..stop].clone()
+            if pending && i == line.limit && style == line.dot_style {
+                // Ticket contract and fixtures use ASCII "...". Flutter
+                // RenderParagraph maps TextOverflow.ellipsis to U+2026.
+                fragment.push("...")
+                pending = false
+            }
+            paint_run(mut canvas, fragment, style, origin, baseline)
+        }
+        if pending { paint_run(mut canvas, "...", line.dot_style, x, baseline) }
+    }
+}
