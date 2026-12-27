@@ -13,12 +13,13 @@ namespace pulse_cupertino
 //     "green active track"); Flutter's default uses `theme.primaryColor` (blue) via
 //     `applyThemeToAll`. The inactive track uses `secondarySystemFill` (light/dark).
 //   * Flutter `Semantics(toggled: widget.value)` (switch.dart L753) cannot be
-//     expressed yet: `pulse_widgets.WidgetKind.Semantics` has no `is_toggled`
-//     field, and `binding.blood` maps only `is_button` / `is_enabled` /
-//     `is_header`. The spoken `value` ("on"/"off") is kept, but it is not a
-//     substitute for `SemanticsFlags.is_toggled`. Wiring the flag needs a
-//     `pulse_widgets` change outside this ticket's allowed paths
-//     (see docs/evidence/T-021.md).
+//     written onto `WidgetKind.Semantics`: that variant has no `is_toggled` field,
+//     and `pulse_widgets` `binding.blood` maps only `is_button` / `is_enabled` /
+//     `is_header`. The switch therefore records spoken `value` `"on"`/`"off"` and
+//     hint `"Switch"`. `pump_cupertino_frame` copies those spoken states onto
+//     `SemanticsFlags.is_toggled` on the returned `FrameOutput`, matching the
+//     T-020 `pump_material_frame` adapter. Raw `WidgetsBinding.pump_frame` and
+//     `last_semantics()` still omit the flag until `pulse_widgets` carries it.
 
 /// Track width (`_kTrackWidth`).
 pub const K_SWITCH_TRACK_WIDTH: f64 = 51.0
@@ -26,6 +27,8 @@ pub const K_SWITCH_TRACK_WIDTH: f64 = 51.0
 pub const K_SWITCH_TRACK_HEIGHT: f64 = 31.0
 /// Thumb diameter.
 pub const K_SWITCH_THUMB_SIZE: f64 = 27.0
+/// Spoken-state hint used by `pump_cupertino_frame` to recognize a switch node.
+pub const K_SWITCH_SEMANTICS_HINT: str = "Switch"
 
 /// `CupertinoSwitch` at `value` (on/off) with a semantics `label`.
 pub fn cupertino_switch(value: bool, label: str, action_id: u64, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
@@ -73,7 +76,7 @@ pub fn cupertino_switch(value: bool, label: str, action_id: u64, theme: Cupertin
     let semantics = pulse_widgets.WidgetNode.new(pulse_widgets.WidgetKind.Semantics {
         label: label.clone(),
         value: if value { "on" } else { "off" },
-        hint: "",
+        hint: K_SWITCH_SEMANTICS_HINT,
         is_button: false,
         is_enabled: true,
         is_header: false,
@@ -84,4 +87,17 @@ pub fn cupertino_switch(value: bool, label: str, action_id: u64, theme: Cupertin
     })
 
     pulse_widgets.gesture_detector_with_behavior(action_id, pulse_rendering.HitTestBehavior.Opaque, semantics)
+}
+
+/// `WidgetKind.Semantics` currently exposes only enabled, header and button.
+/// Pump a real `WidgetsBinding` frame, then copy each Cupertino switch's spoken
+/// `"on"`/`"off"` value onto `SemanticsFlags.is_toggled` of the returned update.
+pub fn pump_cupertino_frame(mut binding: pulse_widgets.WidgetsBinding, dt: pulse_foundation.Duration) -> pulse_widgets.FrameOutput fails { pulse_foundation.FoundationError } {
+    let frame = binding.pump_frame(dt)?
+    for n in mut frame.semantics_update.nodes {
+        if n.hint == K_SWITCH_SEMANTICS_HINT && (n.value == "on" || n.value == "off") {
+            n.flags.is_toggled = n.value == "on"
+        }
+    }
+    frame
 }
