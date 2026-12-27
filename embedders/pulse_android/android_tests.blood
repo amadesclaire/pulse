@@ -30,11 +30,15 @@ test "WindowInsets split system bars from the keyboard inset" {
     assert ANDROID_WINDOW_INSETS_NONE.safe_area_padding() == pulse_geometry.EDGE_INSETS_ZERO
 }
 
-test "MotionEvent actions map to pointer events and unknown actions are dropped" {
+test "MotionEvent actions map to pointer events like AndroidTouchProcessor" {
     let pos = pulse_geometry.Offset.new(5.0, 6.0)
     let delta = pulse_geometry.Offset.new(1.0, 1.0)
     match pointer_event_for_action(ACTION_DOWN, 1, pos, delta) {
         .Some(ev) => assert ev.kind == .Down && ev.down,
+        .None => assert false,
+    }
+    match pointer_event_for_action(ACTION_POINTER_DOWN, 2, pos, delta) {
+        .Some(ev) => assert ev.kind == .Down && ev.pointer == 2,
         .None => assert false,
     }
     match pointer_event_for_action(ACTION_MOVE, 1, pos, delta) {
@@ -45,19 +49,62 @@ test "MotionEvent actions map to pointer events and unknown actions are dropped"
         .Some(ev) => assert ev.kind == .Up && !ev.down,
         .None => assert false,
     }
+    match pointer_event_for_action(ACTION_POINTER_UP, 2, pos, delta) {
+        .Some(ev) => assert ev.kind == .Up && ev.pointer == 2,
+        .None => assert false,
+    }
     match pointer_event_for_action(ACTION_CANCEL, 1, pos, delta) {
         .Some(ev) => assert ev.kind == .Cancel,
         .None => assert false,
     }
-    assert pointer_event_for_action(5, 1, pos, delta).is_none()
+    // ACTION_OUTSIDE (4), ACTION_HOVER_MOVE (7) and unknown actions are dropped.
+    assert pointer_event_for_action(4, 1, pos, delta).is_none()
+    assert pointer_event_for_action(7, 1, pos, delta).is_none()
     assert pointer_event_for_action(99, 1, pos, delta).is_none()
 }
 
-test "accessibility class names and text-changed event type follow Android" {
-    assert class_name_for(pulse_semantics.SemanticsFlags { is_button: true }) == .Some(CLASS_BUTTON)
-    assert class_name_for(pulse_semantics.SemanticsFlags { is_text_field: true }) == .Some(CLASS_EDIT_TEXT)
-    assert class_name_for(pulse_semantics.SemanticsFlags { is_header: true }) == .Some(CLASS_TEXT_VIEW)
-    assert class_name_for(pulse_semantics.SemanticsFlags {}).is_none()
+test "MotionTracker allocates a pointer per Android pointer id and rejects inconsistent samples" {
+    let t = MotionTracker.new()
+    match t.translate(ACTION_DOWN, 0, 1.0, 1.0) {
+        .Some(ev) => assert ev.pointer == 1,
+        .None => assert false,
+    }
+    match t.translate(ACTION_POINTER_DOWN, 1, 5.0, 5.0) {
+        .Some(ev) => assert ev.pointer == 2 && ev.kind == .Down,
+        .None => assert false,
+    }
+    assert t.active_count() == 2
+    assert t.translate(ACTION_POINTER_DOWN, 1, 6.0, 6.0).is_none()
+    match t.translate(ACTION_MOVE, 1, 8.0, 9.0) {
+        .Some(ev) => assert ev.pointer == 2 && ev.delta == pulse_geometry.Offset.new(3.0, 4.0),
+        .None => assert false,
+    }
+    assert t.translate(ACTION_MOVE, 7, 1.0, 1.0).is_none()
+    assert t.translate(ACTION_UP, 7, 1.0, 1.0).is_none()
+    assert t.translate(99, 0, 1.0, 1.0).is_none()
+    assert t.translate(ACTION_MOVE, 0, std.f64.NAN, 1.0).is_none()
+    match t.translate(ACTION_POINTER_UP, 1, 8.0, 9.0) {
+        .Some(ev) => assert ev.kind == .Up && ev.pointer == 2,
+        .None => assert false,
+    }
+    // Android reuses pointer id 1; Pulse allocates a fresh pointer.
+    match t.translate(ACTION_POINTER_DOWN, 1, 2.0, 2.0) {
+        .Some(ev) => assert ev.pointer == 3,
+        .None => assert false,
+    }
+}
+
+test "accessibility class names follow BaseRoleConfigurator" {
+    assert class_name_for(pulse_semantics.SemanticsFlags {}) == CLASS_VIEW
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_button: true }) == CLASS_BUTTON
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_text_field: true }) == CLASS_EDIT_TEXT
+    // Plain text and headers stay android.view.View (no TextView in Flutter's bridge).
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_header: true }) == CLASS_VIEW
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_header: true }) != CLASS_TEXT_VIEW
+    // configureButton runs after configureTextField; configureCheckable runs last.
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_text_field: true, is_button: true }) == CLASS_BUTTON
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_button: true, has_checked_state: true }) == CLASS_CHECK_BOX
+    assert class_name_for(pulse_semantics.SemanticsFlags { is_toggled: true }) == CLASS_SWITCH
     assert TYPE_VIEW_TEXT_CHANGED == 16
 
     let rect = pulse_geometry.Rect.from_ltrb(1.0, 2.0, 3.0, 4.0)
@@ -72,7 +119,7 @@ test "accessibility class names and text-changed event type follow Android" {
         children_ids: Vec.new<pulse_foundation.NodeId>(),
     }
     let an = node_for(move node)
-    assert an.class_name == .Some(CLASS_BUTTON)
+    assert an.class_name == CLASS_BUTTON
     assert an.value == "0"
     assert an.frame == rect
 }
@@ -84,8 +131,9 @@ test "KeyEvent keycodes map to logical keys like Flutter's KeyboardMap" {
     assert logical_key_for_keycode(KEYCODE_DPAD_DOWN) == .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN)
     assert logical_key_for_keycode(KEYCODE_DPAD_LEFT) == .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT)
     assert logical_key_for_keycode(KEYCODE_DPAD_RIGHT) == .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT)
-    // KEYCODE_BACK is a system navigation key, not a logical key.
-    assert logical_key_for_keycode(KEYCODE_BACK).is_none()
+    // KeyboardMap.java L485: put(0x04L, 0x0100001005L); // goBack
+    assert LOGICAL_KEY_GO_BACK == 4294971397
+    assert logical_key_for_keycode(KEYCODE_BACK) == .Some(LOGICAL_KEY_GO_BACK)
     assert is_system_back(KEYCODE_BACK)
     assert !is_system_back(KEYCODE_ENTER)
     assert logical_key_for_keycode(999).is_none()
@@ -103,7 +151,31 @@ test "AndroidKeyEvent builds KeyEvent down/up and drops unmapped keycodes" {
         .Some(ev) => assert ev.kind == pulse_services.KeyEventKind.Up,
         .None => assert false,
     }
-    assert (AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK }).to_engine_event().is_none()
+    match (AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK }).to_engine_event() {
+        .Some(ev) => assert ev.logical_key == LOGICAL_KEY_GO_BACK,
+        .None => assert false,
+    }
+    assert (AndroidKeyEvent { action: .Down, keycode: 999 }).to_engine_event().is_none()
+}
+
+test "host stores the engine's clamped density" {
+    assert AndroidEmbedderHost.new(800.0, 600.0, 2.75).density == 2.75
+    assert AndroidEmbedderHost.new(800.0, 600.0, std.f64.NAN).density == 1.0
+    assert AndroidEmbedderHost.new(800.0, 600.0, -2.0).density == 1.0
+}
+
+test "host two pointers: first pointer's tap on the button still increments" {
+    let h = AndroidEmbedderHost.new(800.0, 600.0, 2.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _a = h.motion_pointer(ACTION_DOWN, 0, BUTTON_X, BUTTON_Y)
+    let _b = h.motion_pointer(ACTION_POINTER_DOWN, 1, 10.0, 10.0)
+    assert h.active_pointers() == 2
+    let _c = h.motion_pointer(ACTION_POINTER_UP, 1, 10.0, 10.0)
+    assert h.count() == 0
+    let _d = h.motion_pointer(ACTION_UP, 0, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    assert h.active_pointers() == 0
 }
 
 test "host first frame paints the counter at 0 with a button node" {
@@ -116,7 +188,7 @@ test "host first frame paints the counter at 0 with a button node" {
     assert h.button_value() == .Some("0")
     let has_button = false
     for n in h.accessibility_nodes() {
-        if n.class_name == .Some(CLASS_BUTTON) {
+        if n.class_name == CLASS_BUTTON {
             has_button = true
         }
     }
@@ -191,20 +263,31 @@ test "host insets reach the engine as view padding; keyboard stays separate" {
     assert h.engine.dispatcher.configuration().padding == pulse_geometry.EdgeInsets.from_ltrb(0.0, 24.0, 0.0, 48.0)
 }
 
-test "host back key pops the route; other keys dispatch to the engine" {
+test "host back key goes to the framework as goBack and pops on unhandled key up" {
     let h = AndroidEmbedderHost.new(400.0, 300.0, 2.0)
     h.attach_counter()?
     let _first = h.pump(0)?
     let _id = h.engine.push_route(pulse_navigation.RouteSettings.new(.Some("/details"), .None))
     let _pump = h.pump(0)?
     assert h.engine.navigator.history_len() == 2
-    let result = h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK })
-    assert result == pulse_engine.KeyEventResult.Handled
+    // Key down: dispatched as goBack, ignored by the framework, no pop yet.
+    let down = h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK })
+    assert down == KeyDisposition.Unhandled
+    assert h.engine.keyboard.is_logical_key_pressed(LOGICAL_KEY_GO_BACK)
+    assert h.engine.navigator.history_len() == 2
+    // Key up: still unhandled by the framework -> onBackPressed -> popRoute.
+    let up = h.key(AndroidKeyEvent { action: .Up, keycode: KEYCODE_BACK })
+    assert up == KeyDisposition.PoppedRoute(true)
+    assert !h.engine.keyboard.is_logical_key_pressed(LOGICAL_KEY_GO_BACK)
     assert h.engine.navigator.history_len() == 1
-    // KEYCODE_ENTER has no focus traversal effect (Ignored by the default
-    // shortcuts) but is recognized as a real logical key.
-    let enter = h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_ENTER })
-    assert enter == pulse_engine.KeyEventResult.Ignored
+    // At the root the navigator cannot pop: the platform would finish the Activity.
+    let _d2 = h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK })
+    assert h.key(AndroidKeyEvent { action: .Up, keycode: KEYCODE_BACK }) == KeyDisposition.PoppedRoute(false)
+    assert h.engine.navigator.history_len() == 1
+    // KEYCODE_ENTER reaches the engine (no default shortcut) and is not back.
+    assert h.key(AndroidKeyEvent { action: .Down, keycode: KEYCODE_ENTER }) == KeyDisposition.Unhandled
+    assert h.engine.keyboard.is_logical_key_pressed(pulse_services.LOGICAL_KEY_ENTER)
+    assert h.key(AndroidKeyEvent { action: .Up, keycode: KEYCODE_ENTER }) == KeyDisposition.Unhandled
     // An unmapped keycode is ignored entirely.
-    assert h.key(AndroidKeyEvent { action: .Down, keycode: 999 }) == pulse_engine.KeyEventResult.Ignored
+    assert h.key(AndroidKeyEvent { action: .Down, keycode: 999 }) == KeyDisposition.Unhandled
 }

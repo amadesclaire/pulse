@@ -17,8 +17,14 @@ namespace pulse_android
 //     onDestroy -> detached (the "hidden" state is synthesized by the framework).
 //   engine/src/flutter/shell/platform/android/io/flutter/embedding/android/KeyboardMap.java
 //     keyCodeToLogical: KEYCODE_ENTER -> enter, KEYCODE_DEL -> backspace,
-//     KEYCODE_DPAD_* -> arrow keys. KEYCODE_BACK is not a logical key: it is
-//     routed through onBackPressed -> popRoute.
+//     KEYCODE_DPAD_* -> arrow keys, KEYCODE_BACK -> goBack (L485). An unhandled
+//     back key is redispatched to the Activity, whose onBackPressed (on key up)
+//     calls FlutterActivityAndFragmentDelegate.onBackPressed -> popRoute.
+//   engine/src/flutter/shell/platform/android/io/flutter/embedding/android/AndroidTouchProcessor.java
+//     getPointerChangeForAction (L525): DOWN/POINTER_DOWN -> down,
+//     UP/POINTER_UP -> up, MOVE -> move, CANCEL -> cancel; per-pointer ids.
+//   engine/src/flutter/shell/platform/android/io/flutter/view/BaseRoleConfigurator.java
+//     class names (default android.view.View, AccessibilityBridge.java L861).
 //   android.view.{MotionEvent, KeyEvent, WindowInsets, DisplayMetrics},
 //   android.view.accessibility.{AccessibilityNodeInfo, AccessibilityEvent}.
 
@@ -89,59 +95,140 @@ pub fn ActivityEvent.to_lifecycle_state(e: ActivityEvent) -> pulse_engine.AppLif
 // MotionEvent actions
 // ---------------------------------------------------------------------------
 
-/// `MotionEvent` action codes (android.view.MotionEvent).
+/// `MotionEvent` action codes (`getActionMasked()`, android.view.MotionEvent).
 pub const ACTION_DOWN: i32 = 0
 pub const ACTION_UP: i32 = 1
 pub const ACTION_MOVE: i32 = 2
 pub const ACTION_CANCEL: i32 = 3
+pub const ACTION_POINTER_DOWN: i32 = 5
+pub const ACTION_POINTER_UP: i32 = 6
 
-/// `MotionEvent.getActionMasked()` -> `PointerEvent` (or `.None` for
-/// multi-pointer actions the bridge does not forward). `delta` is the movement
-/// since the previous event (tracked by the host).
+/// `MotionEvent.getActionMasked()` -> `PointerEvent`, following
+/// `AndroidTouchProcessor.getPointerChangeForAction`: DOWN and POINTER_DOWN ->
+/// down, UP and POINTER_UP -> up, MOVE -> move, CANCEL -> cancel. Other actions
+/// (hover, scroll, outside) yield `.None`. `delta` is the movement since the
+/// previous event for this pointer.
 pub fn pointer_event_for_action(action: i32, pointer: u64, pos: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> Option<pulse_gestures.PointerEvent> {
     match action {
         ACTION_DOWN => .Some(pulse_gestures.PointerEvent.down(pointer, pos)),
+        ACTION_POINTER_DOWN => .Some(pulse_gestures.PointerEvent.down(pointer, pos)),
         ACTION_MOVE => .Some(pulse_gestures.PointerEvent.move_ev(pointer, pos, delta)),
         ACTION_UP => .Some(pulse_gestures.PointerEvent.up(pointer, pos)),
+        ACTION_POINTER_UP => .Some(pulse_gestures.PointerEvent.up(pointer, pos)),
         ACTION_CANCEL => .Some(pulse_gestures.PointerEvent.cancel(pointer, pos)),
         _ => .None,
     }
+}
+
+/// Per-pointer bookkeeping. Android reuses `MotionEvent.getPointerId` values
+/// (0, 1, ...) across gestures; Flutter keys pointer state by that id
+/// (`AndroidTouchProcessor.getPointerDeviceTypeForToolType` / device id L299) and
+/// the framework's PointerEventConverter gives every down a fresh pointer id.
+/// Each down here allocates the next Pulse pointer id (starting at 1).
+pub struct MotionTracker {
+    priv pointers: Map<i32, u64>
+    priv last: Map<i32, pulse_geometry.Offset>
+    priv next_pointer: u64
+}
+
+pub fn MotionTracker.new() -> MotionTracker {
+    MotionTracker {
+        pointers: Map.new<i32, u64>(),
+        last: Map.new<i32, pulse_geometry.Offset>(),
+        next_pointer: 1,
+    }
+}
+
+/// Number of Android pointers currently down.
+pub fn MotionTracker.active_count(t: MotionTracker) -> u64 {
+    t.pointers.keys_view().len()
+}
+
+/// Translate one `(action, pointerId)` sample into a `PointerEvent`, or `.None`
+/// when the action is not forwarded, the sample is inconsistent (down for a
+/// pointer already down, move/up/cancel for an unknown pointer) or the
+/// coordinates are non-finite.
+pub fn MotionTracker.translate(mut t: MotionTracker, action: i32, pointer_id: i32, x: f64, y: f64) -> Option<pulse_gestures.PointerEvent> {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) {
+        return .None
+    }
+    let pos = pulse_geometry.Offset.new(x, y)
+    if action == ACTION_DOWN || action == ACTION_POINTER_DOWN {
+        if t.pointers.contains(pointer_id) {
+            return .None
+        }
+        let pointer = t.next_pointer
+        t.next_pointer = pointer + 1
+        let _ = t.pointers.insert(pointer_id, pointer)
+        let _ = t.last.insert(pointer_id, pos)
+        return pointer_event_for_action(action, pointer, pos, pulse_geometry.OFFSET_ZERO)
+    }
+    if action != ACTION_MOVE && action != ACTION_UP && action != ACTION_POINTER_UP && action != ACTION_CANCEL {
+        return .None
+    }
+    let .Some(pointer) = t.pointers.lookup(pointer_id) else {
+        return .None
+    }
+    let prev = t.last.lookup(pointer_id).unwrap_or(pos)
+    if action == ACTION_MOVE {
+        let _ = t.last.insert(pointer_id, pos)
+    } else {
+        let _ = t.pointers.remove(pointer_id)
+        let _ = t.last.remove(pointer_id)
+    }
+    pointer_event_for_action(action, pointer, pos, pos.sub(prev))
 }
 
 // ---------------------------------------------------------------------------
 // AccessibilityNodeInfo bridge
 // ---------------------------------------------------------------------------
 
-/// `AccessibilityNodeInfo.getClassName()` values Flutter assigns to semantics
-/// nodes (android.view.accessibility.AccessibilityNodeInfo).
+/// `AccessibilityNodeInfo.setClassName` values used by Flutter's Android
+/// accessibility bridge.
+pub const CLASS_VIEW: str = "android.view.View"
 pub const CLASS_BUTTON: str = "android.widget.Button"
 pub const CLASS_EDIT_TEXT: str = "android.widget.EditText"
+pub const CLASS_CHECK_BOX: str = "android.widget.CheckBox"
+pub const CLASS_SWITCH: str = "android.widget.Switch"
+/// `android.widget.TextView`. Flutter's bridge at the pinned revision never
+/// assigns this class (plain text nodes stay `android.view.View`), so
+/// `class_name_for` never returns it; it is kept for hosts that need to compare
+/// against the platform class.
 pub const CLASS_TEXT_VIEW: str = "android.widget.TextView"
 
 /// `AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED` (0x00000010), sent when a text
-/// node's value changes.
+/// field's value changes (`AccessibilityBridge.createTextChangedEvent`, L1775).
 pub const TYPE_VIEW_TEXT_CHANGED: i64 = 16
 
-/// The Android class name a Pulse semantics node should report. Buttons map to
-/// `CLASS_BUTTON`, text fields to `CLASS_EDIT_TEXT`, other annotated text nodes
-/// to `CLASS_TEXT_VIEW` (Flutter's `PlatformView` accessibility bridge).
-pub fn class_name_for(flags: pulse_semantics.SemanticsFlags) -> Option<str> {
-    if flags.is_button {
-        return .Some(CLASS_BUTTON)
-    }
+/// The class name Flutter assigns to a semantics node, porting the generic
+/// (`Role.NONE`) path: `createAccessibilityNodeInfo` starts from
+/// `android.view.View` (L861), then `BaseRoleConfigurator.configure` applies,
+/// in order, `configureTextField` (EditText for editable text fields),
+/// `configureButton` (Button), and later `configureCheckable` (CheckBox for a
+/// checked state, Switch for a toggled state); the last one that applies wins.
+/// Pulse has no read-only, image, link, slider, scroll or mutually-exclusive
+/// group flags, so those branches are not modelled, and `is_toggled` stands in
+/// for Flutter's `HAS_TOGGLED_STATE` (Pulse has no separate has-toggled flag).
+pub fn class_name_for(flags: pulse_semantics.SemanticsFlags) -> str {
+    let name = CLASS_VIEW
     if flags.is_text_field {
-        return .Some(CLASS_EDIT_TEXT)
+        name = CLASS_EDIT_TEXT
     }
-    if flags.is_header {
-        return .Some(CLASS_TEXT_VIEW)
+    if flags.is_button {
+        name = CLASS_BUTTON
     }
-    .None
+    if flags.has_checked_state {
+        name = CLASS_CHECK_BOX
+    } else if flags.is_toggled {
+        name = CLASS_SWITCH
+    }
+    name
 }
 
 /// One Pulse semantics node mirrored as an Android accessibility node.
 @derive(Eq, Show)
 pub struct AccessibilityNode {
-    pub class_name: Option<str>
+    pub class_name: str
     pub label: str
     pub value: str
     pub hint: str
@@ -172,24 +259,27 @@ pub const KEYCODE_DPAD_RIGHT: i32 = 22
 pub const KEYCODE_ENTER: i32 = 66
 pub const KEYCODE_DEL: i32 = 67
 
-/// `KeyEvent.getKeyCode()` -> logical key id (`pulse_services.LOGICAL_KEY_*`),
-/// following Flutter's `KeyboardMap.keyCodeToLogical`. KEYCODE_DEL is the
-/// hardware backspace key, so it maps to `LOGICAL_KEY_BACKSPACE`. KEYCODE_BACK
-/// is the system back button: Flutter routes it to `popRoute`, not a logical
-/// key, so it maps to `.None` (see `is_system_back`).
+/// `LogicalKeyboardKey.goBack` (keyboard_key.g.dart L2015: `0x00100001005`),
+/// the logical key `KeyboardMap` assigns to `KEYCODE_BACK`. `pulse_services`
+/// does not define it yet, so it lives here.
+pub const LOGICAL_KEY_GO_BACK: u64 = 0x00100001005
+
+/// `KeyEvent.getKeyCode()` -> logical key id, following Flutter's
+/// `KeyboardMap.keyCodeToLogical` for the keycodes the bridge covers.
 pub fn logical_key_for_keycode(keycode: i32) -> Option<u64> {
     match keycode {
-        66 => .Some(pulse_services.LOGICAL_KEY_ENTER),
-        67 => .Some(pulse_services.LOGICAL_KEY_BACKSPACE),
-        19 => .Some(pulse_services.LOGICAL_KEY_ARROW_UP),
-        20 => .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN),
-        21 => .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT),
-        22 => .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT),
+        KEYCODE_BACK => .Some(LOGICAL_KEY_GO_BACK),
+        KEYCODE_ENTER => .Some(pulse_services.LOGICAL_KEY_ENTER),
+        KEYCODE_DEL => .Some(pulse_services.LOGICAL_KEY_BACKSPACE),
+        KEYCODE_DPAD_UP => .Some(pulse_services.LOGICAL_KEY_ARROW_UP),
+        KEYCODE_DPAD_DOWN => .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN),
+        KEYCODE_DPAD_LEFT => .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT),
+        KEYCODE_DPAD_RIGHT => .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT),
         _ => .None,
     }
 }
 
-/// Whether `keycode` is the system back button (handled by `popRoute`).
+/// Whether `keycode` is the system back button.
 pub fn is_system_back(keycode: i32) -> bool {
     keycode == KEYCODE_BACK
 }
@@ -209,7 +299,7 @@ pub struct AndroidKeyEvent {
 }
 
 /// Translate an Android key event into a Pulse `KeyEvent` (`.None` for keycodes
-/// with no logical-key mapping, including KEYCODE_BACK).
+/// with no logical-key mapping).
 pub fn AndroidKeyEvent.to_engine_event(k: AndroidKeyEvent) -> Option<pulse_services.KeyEvent> {
     let .Some(logical) = logical_key_for_keycode(k.keycode) else {
         return .None
@@ -219,6 +309,20 @@ pub fn AndroidKeyEvent.to_engine_event(k: AndroidKeyEvent) -> Option<pulse_servi
         .Down => .Some(pulse_services.KeyEvent.down(logical, .None, t)),
         .Up => .Some(pulse_services.KeyEvent.up(logical, t)),
     }
+}
+
+/// What happened to a forwarded key event.
+@derive(Copy, Eq, Show)
+pub enum KeyDisposition {
+    /// The framework handled (or explicitly skipped) the event.
+    Framework(pulse_engine.KeyEventResult),
+    /// The framework ignored it and the platform default ran: for an unhandled
+    /// back key-up, `onBackPressed` -> `popRoute`. `true` when a route was
+    /// popped; `false` means the navigator could not pop (Flutter then calls
+    /// `SystemNavigator.pop`, i.e. the Activity finishes).
+    PoppedRoute(bool),
+    /// The framework ignored it and the platform default does nothing here.
+    Unhandled,
 }
 
 // ---------------------------------------------------------------------------
@@ -237,18 +341,22 @@ pub fn counter_root(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetN
 /// engine.
 pub struct AndroidEmbedderHost {
     pub engine: pulse_engine.PulseEngine
+    /// The device pixel ratio the engine actually uses (invalid densities are
+    /// clamped to 1.0 by `PulseEngine.new`).
     pub density: f64
-    priv last_touch: pulse_geometry.Offset
+    priv motions: MotionTracker
     priv last_semantics: pulse_semantics.SemanticsUpdate
 }
 
 /// Create a host with a logical viewport `width` x `height` and the given
 /// `DisplayMetrics.density` device pixel ratio.
 pub fn AndroidEmbedderHost.new(width: f64, height: f64, density: f64) -> AndroidEmbedderHost {
+    let engine = pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(width, height), density))
+    let effective = engine.dispatcher.configuration().device_pixel_ratio
     AndroidEmbedderHost {
-        engine: pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(width, height), density)),
-        density,
-        last_touch: pulse_geometry.OFFSET_ZERO,
+        engine,
+        density: effective,
+        motions: MotionTracker.new(),
         last_semantics: pulse_semantics.SemanticsUpdate {
             nodes: Vec.new<pulse_semantics.SemanticsData>(),
             notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
@@ -279,32 +387,46 @@ pub fn AndroidEmbedderHost.apply_insets(mut h: AndroidEmbedderHost, insets: Andr
     h.engine.set_padding(insets.safe_area_padding())?
 }
 
-/// Forward a `MotionEvent` at `(x, y)` with the given action through the
-/// pointer mapping and `PulseEngine.dispatch_pointer`. Returns the
+/// Forward one `MotionEvent` sample for Android pointer `pointer_id` at
+/// `(x, y)` through the per-pointer mapping and `PulseEngine.dispatch_pointer`.
+/// For `ACTION_MOVE` / `ACTION_CANCEL` the native runner sends one sample per
+/// pointer in the event (as `AndroidTouchProcessor` does). Returns the
 /// `GestureDetector` taps that fired.
-pub fn AndroidEmbedderHost.motion(mut h: AndroidEmbedderHost, action: i32, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
-    let pos = pulse_geometry.Offset.new(x, y)
-    let delta = pos.sub(h.last_touch)
-    h.last_touch = pos
-    let event = pointer_event_for_action(action, 1, pos, delta)
-    if event is .Some(ev) {
+pub fn AndroidEmbedderHost.motion_pointer(mut h: AndroidEmbedderHost, action: i32, pointer_id: i32, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    if h.motions.translate(action, pointer_id, x, y) is .Some(ev) {
         return h.engine.dispatch_pointer(ev)
     }
     Vec.new<pulse_widgets.ActionTap>()
 }
 
-/// Forward a hardware key event. KEYCODE_BACK is routed to `popRoute` (like
-/// `onBackPressed`); other keycodes map to a logical key and go through
-/// `PulseEngine.dispatch_key` (Tab focus traversal etc.).
-pub fn AndroidEmbedderHost.key(mut h: AndroidEmbedderHost, event: AndroidKeyEvent) -> pulse_engine.KeyEventResult {
-    if is_system_back(event.keycode) && event.action == .Down {
-        let _handled = h.engine.pop_route()
-        return pulse_engine.KeyEventResult.Handled
-    }
+/// Single-pointer convenience: Android pointer id 0.
+pub fn AndroidEmbedderHost.motion(mut h: AndroidEmbedderHost, action: i32, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    h.motion_pointer(action, 0, x, y)
+}
+
+/// Number of Android pointers currently down.
+pub fn AndroidEmbedderHost.active_pointers(h: AndroidEmbedderHost) -> u64 {
+    h.motions.active_count()
+}
+
+/// Forward a hardware key event. Every mapped keycode, including
+/// `KEYCODE_BACK` (`goBack`), goes to the framework first through
+/// `PulseEngine.dispatch_key`. If the framework ignores a back key, the
+/// Activity's default runs on key *up* (`onBackPressed` ->
+/// `FlutterActivityAndFragmentDelegate.onBackPressed` -> `popRoute`); an
+/// ignored back key-down does nothing.
+pub fn AndroidEmbedderHost.key(mut h: AndroidEmbedderHost, event: AndroidKeyEvent) -> KeyDisposition {
     let .Some(ev) = event.to_engine_event() else {
-        return pulse_engine.KeyEventResult.Ignored
+        return .Unhandled
     }
-    h.engine.dispatch_key(ev)
+    let result = h.engine.dispatch_key(ev)
+    if result != pulse_engine.KeyEventResult.Ignored {
+        return .Framework(result)
+    }
+    if is_system_back(event.keycode) && event.action == .Up {
+        return .PoppedRoute(h.engine.pop_route())
+    }
+    .Unhandled
 }
 
 /// Advance time by `dt_us` and produce the next frame (rasterization is off by

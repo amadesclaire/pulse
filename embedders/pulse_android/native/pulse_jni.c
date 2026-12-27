@@ -8,10 +8,14 @@
  * events, pumps frames, and copies the software-rasterized RGBA surface and
  * the semantics JSON back to Kotlin.
  *
- * NOT COMPILED OR RUN ON THIS HOST: this worktree is macOS without the Android
- * NDK, and `blood`'s FFI `Link` targets are common/macos/linux/windows (no
- * Android). The file is reviewed by inspection only — see
- * docs/evidence/T-031.md.
+ * NOT BUILT FOR ANDROID: this host has no Android NDK, and `blood build
+ * --emit staticlib` does not target Android (`blood guide ffi`: "not Android"),
+ * so the ABI cannot be linked into libpulse_jni.so yet. The file is
+ * syntax-checked on macOS with host clang against a minimal JNI stub header
+ * (see docs/evidence/T-031.md); it has not run on a device or emulator.
+ *
+ * Partial bridge (follow-up T-031-F1): only the ABI's counter-only entry
+ * points are wrapped; there is no lifecycle, key or semantics-provider path.
  *
  * Pointer phases match FlutterPointerPhase in
  * engine/src/flutter/shell/platform/embedder/embedder.h:
@@ -51,14 +55,30 @@ Java_io_pulse_embedder_PulseActivity_nativePumpFrame(JNIEnv *env, jobject thiz,
     return pulse_embedder_pump_frame(handle, (int64_t)dtUs);
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jint JNICALL
 Java_io_pulse_embedder_PulseActivity_nativeSendPointer(JNIEnv *env, jobject thiz,
                                                        jint handle, jint phase,
                                                        jdouble x, jdouble y,
                                                        jlong timestampUs) {
     (void)env;
     (void)thiz;
-    pulse_embedder_send_pointer(handle, phase, x, y, (int64_t)timestampUs);
+    return pulse_embedder_send_pointer(handle, phase, x, y, (int64_t)timestampUs);
+}
+
+/* Register / unregister the calling (render) thread with the Blood runtime
+ * (blood_thread_enter / blood_thread_leave from the generated header). */
+JNIEXPORT jint JNICALL
+Java_io_pulse_embedder_PulseActivity_nativeThreadEnter(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    return blood_thread_enter();
+}
+
+JNIEXPORT void JNICALL
+Java_io_pulse_embedder_PulseActivity_nativeThreadLeave(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    blood_thread_leave();
 }
 
 JNIEXPORT jlong JNICALL
@@ -86,9 +106,9 @@ Java_io_pulse_embedder_PulseActivity_nativeCopyRgba(JNIEnv *env, jobject thiz,
     if (buf == NULL) {
         return NULL;
     }
-    pulse_embedder_copy_rgba(handle, (uint8_t *)buf, (size_t)need);
+    int32_t got = pulse_embedder_copy_rgba(handle, (uint8_t *)buf, (size_t)need);
     (*env)->ReleaseByteArrayElements(env, out, buf, 0);
-    return out;
+    return got == need ? out : NULL;
 }
 
 /* Copy the semantics JSON as a NUL-terminated Java string (the JSON is ASCII). */

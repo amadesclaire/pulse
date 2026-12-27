@@ -29,36 +29,83 @@ test "UIScreen scale passes through as device pixel ratio" {
     assert device_pixel_ratio_for_scale(UISCREEN_SCALE_3X) == 3.0
 }
 
-test "UITouch phases map to pointer events and stationary is dropped" {
+test "UITouch phases map to pointer events; stationary is a move like FlutterViewController" {
     let pos = pulse_geometry.Offset.new(3.0, 4.0)
     let delta = pulse_geometry.Offset.new(1.0, 2.0)
-    match UiTouchPhase.Began.pointer_event(1, pos, delta) {
-        .Some(ev) => {
-            assert ev.kind == .Down && ev.position == pos && ev.down
-        },
-        .None => assert false,
-    }
-    match UiTouchPhase.Moved.pointer_event(1, pos, delta) {
-        .Some(ev) => assert ev.kind == .Move && ev.delta == delta,
-        .None => assert false,
-    }
-    match UiTouchPhase.Ended.pointer_event(1, pos, delta) {
-        .Some(ev) => assert ev.kind == .Up && !ev.down,
-        .None => assert false,
-    }
-    match UiTouchPhase.Cancelled.pointer_event(1, pos, delta) {
-        .Some(ev) => assert ev.kind == .Cancel,
-        .None => assert false,
-    }
-    assert UiTouchPhase.Stationary.pointer_event(1, pos, delta).is_none()
+    let down = UiTouchPhase.Began.pointer_event(7, pos, delta)
+    assert down.kind == .Down && down.position == pos && down.down && down.pointer == 7
+    let mv = UiTouchPhase.Moved.pointer_event(7, pos, delta)
+    assert mv.kind == .Move && mv.delta == delta
+    let up = UiTouchPhase.Ended.pointer_event(7, pos, delta)
+    assert up.kind == .Up && !up.down
+    assert UiTouchPhase.Cancelled.pointer_event(7, pos, delta).kind == .Cancel
+    // PointerDataChangeFromUITouchPhase: UITouchPhaseStationary -> kMove.
+    let st = UiTouchPhase.Stationary.pointer_event(7, pos, pulse_geometry.OFFSET_ZERO)
+    assert st.kind == .Move && st.delta == pulse_geometry.OFFSET_ZERO && st.down
 }
 
-test "accessibility traits and element mirror follow UIAccessibility" {
-    let flags = pulse_semantics.SemanticsFlags { is_button: true }
-    assert traits_for(flags) == UIA_TRAIT_BUTTON
-    let text_flags = pulse_semantics.SemanticsFlags { is_header: true }
-    assert traits_for(text_flags) == UIA_TRAIT_STATIC_TEXT
-    assert traits_for(pulse_semantics.SemanticsFlags {}) == UIA_TRAIT_NONE
+test "TouchTracker gives each touch its own pointer id and rejects inconsistent touches" {
+    let t = TouchTracker.new()
+    let a = t.translate(100, .Began, 1.0, 1.0)
+    let b = t.translate(200, .Began, 5.0, 5.0)
+    assert a is .Some(_) && b is .Some(_)
+    let pa = match a { .Some(ev) => ev.pointer, .None => 0 }
+    let pb = match b { .Some(ev) => ev.pointer, .None => 0 }
+    assert pa == 1 && pb == 2
+    assert t.active_count() == 2
+    // A second Began for a touch that is already down is dropped.
+    assert t.translate(100, .Began, 9.0, 9.0).is_none()
+    // Stationary keeps the pointer and reports a zero delta.
+    match t.translate(100, .Stationary, 1.0, 1.0) {
+        .Some(ev) => assert ev.kind == .Move && ev.pointer == 1 && ev.delta == pulse_geometry.OFFSET_ZERO,
+        .None => assert false,
+    }
+    match t.translate(200, .Moved, 8.0, 9.0) {
+        .Some(ev) => assert ev.pointer == 2 && ev.delta == pulse_geometry.Offset.new(3.0, 4.0),
+        .None => assert false,
+    }
+    // Updates for a touch that never began, and non-finite positions, are dropped.
+    assert t.translate(300, .Moved, 1.0, 1.0).is_none()
+    assert t.translate(300, .Ended, 1.0, 1.0).is_none()
+    assert t.translate(100, .Moved, std.f64.NAN, 1.0).is_none()
+    assert t.translate(400, .Began, std.f64.INFINITY, 1.0).is_none()
+    match t.translate(100, .Ended, 1.0, 1.0) {
+        .Some(ev) => assert ev.kind == .Up && ev.pointer == 1,
+        .None => assert false,
+    }
+    assert t.active_count() == 1
+    // A new touch after release gets a fresh pointer id (never reused).
+    match t.translate(100, .Began, 2.0, 2.0) {
+        .Some(ev) => assert ev.pointer == 3,
+        .None => assert false,
+    }
+}
+
+test "accessibility traits follow FlutterSemanticsObject.accessibilityTraits" {
+    // UIKit runtime values (Mac Catalyst probe).
+    assert UIA_TRAIT_BUTTON == 1
+    assert UIA_TRAIT_STATIC_TEXT == 64
+    assert UIA_TRAIT_HEADER == 65536
+    let none = pulse_semantics.SemanticsFlags {}
+    let base = TraitInputs { flags: none, has_increase_or_decrease: false, heading_level: 0, has_children: false, label: "" }
+    // Button.
+    assert traits_for(TraitInputs { flags: pulse_semantics.SemanticsFlags { is_button: true }, label: "Increment", ..base.clone() }) == UIA_TRAIT_BUTTON
+    // Checked / toggled state also counts as a button (radio buttons included).
+    assert traits_for(TraitInputs { flags: pulse_semantics.SemanticsFlags { has_checked_state: true }, ..base.clone() }) == UIA_TRAIT_BUTTON
+    assert traits_for(TraitInputs { flags: pulse_semantics.SemanticsFlags { is_toggled: true }, ..base.clone() }) == UIA_TRAIT_BUTTON
+    // Heading level, not the header flag, produces the Header trait.
+    assert traits_for(TraitInputs { heading_level: 2, label: "Title", ..base.clone() }) == UIA_TRAIT_HEADER
+    // A header-flagged labelled leaf without a heading level falls back to StaticText.
+    assert traits_for(TraitInputs { flags: pulse_semantics.SemanticsFlags { is_header: true }, label: "Title", ..base.clone() }) == UIA_TRAIT_STATIC_TEXT
+    // StaticText fallback: labelled leaf with no other traits.
+    assert traits_for(TraitInputs { label: "Hello", ..base.clone() }) == UIA_TRAIT_STATIC_TEXT
+    // ...but not for text fields, nodes with children, or empty labels.
+    assert traits_for(TraitInputs { flags: pulse_semantics.SemanticsFlags { is_text_field: true }, label: "Name", ..base.clone() }) == UIA_TRAIT_NONE
+    assert traits_for(TraitInputs { label: "Group", has_children: true, ..base.clone() }) == UIA_TRAIT_NONE
+    assert traits_for(base) == UIA_TRAIT_NONE
+    // Adjustable and live region combine with other traits and suppress StaticText.
+    assert traits_for(TraitInputs { has_increase_or_decrease: true, label: "Volume", ..base.clone() }) == UIA_TRAIT_ADJUSTABLE
+    assert traits_for(TraitInputs { flags: pulse_semantics.SemanticsFlags { is_live_region: true, is_button: true }, label: "x", ..base.clone() }) == (UIA_TRAIT_BUTTON | UIA_TRAIT_UPDATES_FREQUENTLY)
 
     let rect = pulse_geometry.Rect.from_ltrb(1.0, 2.0, 3.0, 4.0)
     let node = pulse_semantics.SemanticsData {
@@ -67,7 +114,7 @@ test "accessibility traits and element mirror follow UIAccessibility" {
         label: "Increment",
         value: "0",
         hint: "",
-        flags,
+        flags: pulse_semantics.SemanticsFlags { is_button: true },
         actions: Vec.new<pulse_semantics.SemanticsAction>(),
         children_ids: Vec.new<pulse_foundation.NodeId>(),
     }
@@ -77,8 +124,59 @@ test "accessibility traits and element mirror follow UIAccessibility" {
     assert el.value == "0"
     assert el.frame == rect
 
+    let slider = pulse_semantics.SemanticsData {
+        id: pulse_foundation.NodeId.new(2),
+        rect,
+        label: "Volume",
+        value: "50",
+        hint: "",
+        flags: pulse_semantics.SemanticsFlags {},
+        actions: [pulse_semantics.SemanticsAction.Increase],
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    }
+    assert element_for(move slider).traits == UIA_TRAIT_ADJUSTABLE
+
     let ann = Announcement { message: "Count is 1" }
     assert ann.notification_type() == UIA_NOTIFICATION_ANNOUNCEMENT
+}
+
+test "host stores the engine's clamped device pixel ratio" {
+    assert IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_3X).screen_scale == 3.0
+    let bad = IosEmbedderHost.new(800.0, 600.0, std.f64.NAN)
+    assert bad.screen_scale == 1.0
+    assert !std.f64.is_nan(bad.screen_scale)
+    let zero = IosEmbedderHost.new(800.0, 600.0, 0.0)
+    assert zero.screen_scale == 1.0
+}
+
+test "host two-finger touches: first finger's tap on the button still increments" {
+    // Reviewer adversarial case: Began(400,307) Began(10,10) Ended(10,10)
+    // Ended(400,307). Flutter tracks each UITouch as its own pointer, so the
+    // first finger's tap on the button increments the counter.
+    let h = IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_2X)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _a = h.touch_id(1, .Began, BUTTON_X, BUTTON_Y)
+    let _b = h.touch_id(2, .Began, 10.0, 10.0)
+    assert h.active_touches() == 2
+    let _c = h.touch_id(2, .Ended, 10.0, 10.0)
+    assert h.count() == 0
+    let _d = h.touch_id(1, .Ended, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    assert h.active_touches() == 0
+}
+
+test "host second finger tapping the button while the first rests elsewhere increments" {
+    let h = IosEmbedderHost.new(800.0, 600.0, UISCREEN_SCALE_2X)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _a = h.touch_id(1, .Began, 10.0, 10.0)
+    let _b = h.touch_id(2, .Began, BUTTON_X, BUTTON_Y)
+    let _s = h.touch_id(1, .Stationary, 10.0, 10.0)
+    let _c = h.touch_id(2, .Ended, BUTTON_X, BUTTON_Y)
+    assert h.count() == 1
+    let _d = h.touch_id(1, .Ended, 10.0, 10.0)
+    assert h.count() == 1
 }
 
 test "host first frame paints the counter at 0 with an Increment button" {
@@ -120,10 +218,12 @@ test "host tap at the button center increments, schedules and repaints" {
         .Some((_label, value)) => assert value == "1",
         .None => assert false,
     }
-    // A stationary touch in the middle of a drag is dropped, not dispatched.
-    let _moved = h.touch(.Moved, 500.0, 400.0)
-    let _stationary = h.touch(.Stationary, 500.0, 400.0)
-    assert h.count() == 1
+    // A press that stays stationary on the button is still a tap (stationary
+    // is forwarded as a zero-delta move, which does not leave the slop).
+    let _d2 = h.touch(.Began, BUTTON_X, BUTTON_Y)
+    let _s2 = h.touch(.Stationary, BUTTON_X, BUTTON_Y)
+    let _u2 = h.touch(.Ended, BUTTON_X, BUTTON_Y)
+    assert h.count() == 2
 }
 
 test "host outside tap does not increment and paints nothing new" {

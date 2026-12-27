@@ -17,8 +17,10 @@ namespace pulse_ios
 //     appOrSceneDidEnterBackground -> paused, appOrSceneWillTerminate -> detached
 //     (the "hidden" state is never reported by iOS; it is synthesized by the
 //     framework during transitions, which pulse_engine already does).
-//   engine/src/flutter/shell/platform/darwin/ios/framework/Source/FlutterView.mm
-//     touchesBegan/Moved/Ended/Cancelled -> FlutterPointerPhase Down/Move/Up/Cancel.
+//     PointerDataChangeFromUITouchPhase (L1075): Began/Moved/Stationary/Ended/
+//     Cancelled -> down/move/move/up/cancel; per-touch device ids (L1176).
+//   engine/src/flutter/shell/platform/darwin/ios/framework/Source/SemanticsObject.mm
+//     FlutterSemanticsObject.accessibilityTraits (L822-858).
 
 // ---------------------------------------------------------------------------
 // UIApplication lifecycle
@@ -83,8 +85,7 @@ pub fn device_pixel_ratio_for_scale(scale: f64) -> f64 {
 // UITouch phases
 // ---------------------------------------------------------------------------
 
-/// `UITouch.phase` values the bridge forwards. `Stationary` produces no pointer
-/// packet (Flutter's `FlutterView` drops stationary touches).
+/// `UITouch.phase` values the bridge forwards.
 @derive(Copy, Eq, Show)
 pub enum UiTouchPhase {
     Began,
@@ -94,44 +95,140 @@ pub enum UiTouchPhase {
     Cancelled,
 }
 
-/// `UITouch.phase` -> `PointerEvent` for the given pointer id and position.
-/// `Stationary` maps to `.None` (no packet). `Moved` uses the caller-supplied
-/// `delta` (the host tracks the previous position).
-pub fn UiTouchPhase.pointer_event(phase: UiTouchPhase, pointer: u64, pos: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> Option<pulse_gestures.PointerEvent> {
+/// `UITouch.phase` -> `PointerEvent` for the given pointer id and position,
+/// following `PointerDataChangeFromUITouchPhase` (FlutterViewController.mm
+/// L1075-1091): Began -> down, Moved -> move, Ended -> up, Cancelled -> cancel,
+/// and Stationary -> move ("There is no EVENT_TYPE_POINTER_STATIONARY. So we
+/// just pass a move type"). `delta` is the movement since the previous packet
+/// for this touch (zero for a stationary touch).
+pub fn UiTouchPhase.pointer_event(phase: UiTouchPhase, pointer: u64, pos: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> pulse_gestures.PointerEvent {
     match phase {
-        .Began => .Some(pulse_gestures.PointerEvent.down(pointer, pos)),
-        .Moved => .Some(pulse_gestures.PointerEvent.move_ev(pointer, pos, delta)),
-        .Ended => .Some(pulse_gestures.PointerEvent.up(pointer, pos)),
-        .Cancelled => .Some(pulse_gestures.PointerEvent.cancel(pointer, pos)),
-        .Stationary => .None,
+        .Began => pulse_gestures.PointerEvent.down(pointer, pos),
+        .Moved => pulse_gestures.PointerEvent.move_ev(pointer, pos, delta),
+        .Stationary => pulse_gestures.PointerEvent.move_ev(pointer, pos, delta),
+        .Ended => pulse_gestures.PointerEvent.up(pointer, pos),
+        .Cancelled => pulse_gestures.PointerEvent.cancel(pointer, pos),
     }
+}
+
+/// Per-touch pointer bookkeeping. FlutterViewController keys each pointer by
+/// the `UITouch` identity (`pointer_data.device = reinterpret_cast<int64_t>(touch)`,
+/// L1176) and the framework's PointerEventConverter gives every down a fresh
+/// pointer id. `touch_id` here is that touch identity; each `Began` allocates
+/// the next Pulse pointer id (starting at 1) so two fingers never merge.
+pub struct TouchTracker {
+    priv pointers: Map<u64, u64>
+    priv last: Map<u64, pulse_geometry.Offset>
+    priv next_pointer: u64
+}
+
+pub fn TouchTracker.new() -> TouchTracker {
+    TouchTracker {
+        pointers: Map.new<u64, u64>(),
+        last: Map.new<u64, pulse_geometry.Offset>(),
+        next_pointer: 1,
+    }
+}
+
+/// Number of touches currently down.
+pub fn TouchTracker.active_count(t: TouchTracker) -> u64 {
+    t.pointers.keys_view().len()
+}
+
+/// Translate one `UITouch` update into a `PointerEvent`, or `.None` when it is
+/// inconsistent (a second `Began` for a touch already down, a move/end for a
+/// touch that never began) or has non-finite coordinates.
+pub fn TouchTracker.translate(mut t: TouchTracker, touch_id: u64, phase: UiTouchPhase, x: f64, y: f64) -> Option<pulse_gestures.PointerEvent> {
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) {
+        return .None
+    }
+    let pos = pulse_geometry.Offset.new(x, y)
+    if phase == .Began {
+        if t.pointers.contains(touch_id) {
+            return .None
+        }
+        let pointer = t.next_pointer
+        t.next_pointer = pointer + 1
+        let _ = t.pointers.insert(touch_id, pointer)
+        let _ = t.last.insert(touch_id, pos)
+        return .Some(phase.pointer_event(pointer, pos, pulse_geometry.OFFSET_ZERO))
+    }
+    let .Some(pointer) = t.pointers.lookup(touch_id) else {
+        return .None
+    }
+    let prev = t.last.lookup(touch_id).unwrap_or(pos)
+    let delta = pos.sub(prev)
+    if phase == .Ended || phase == .Cancelled {
+        let _ = t.pointers.remove(touch_id)
+        let _ = t.last.remove(touch_id)
+    } else {
+        let _ = t.last.insert(touch_id, pos)
+    }
+    .Some(phase.pointer_event(pointer, pos, delta))
 }
 
 // ---------------------------------------------------------------------------
 // UIAccessibility bridge
 // ---------------------------------------------------------------------------
 
-/// `UIAccessibilityTraitButton` (UIAccessibilityConstants.h: `1ULL << 1`).
-pub const UIA_TRAIT_BUTTON: u64 = 2
-/// `UIAccessibilityTraitStaticText` (`1ULL << 7`), used for text semantics.
-pub const UIA_TRAIT_STATIC_TEXT: u64 = 128
-/// `UIAccessibilityTraitNone`.
+// UIAccessibilityTraits values. UIKit exports these as `extern` variables, so
+// the numbers were read at runtime from the SDK (Mac Catalyst probe, see
+// docs/evidence/T-031.md): None=0, Button=1, Link=2, Image=4, Selected=8,
+// StaticText=64, NotEnabled=256, UpdatesFrequently=512, Adjustable=4096,
+// Header=65536.
 pub const UIA_TRAIT_NONE: u64 = 0
+pub const UIA_TRAIT_BUTTON: u64 = 1
+pub const UIA_TRAIT_STATIC_TEXT: u64 = 64
+pub const UIA_TRAIT_UPDATES_FREQUENTLY: u64 = 512
+pub const UIA_TRAIT_ADJUSTABLE: u64 = 4096
+pub const UIA_TRAIT_HEADER: u64 = 65536
 
-/// `UIAccessibilityAnnouncementNotification` (UIAccessibilityConstants.h).
+/// `UIAccessibilityAnnouncementNotification` (runtime value 1008, same probe).
 pub const UIA_NOTIFICATION_ANNOUNCEMENT: i64 = 1008
 
-/// The `UIAccessibilityTraits` bitmask a Pulse semantics node should carry.
-/// Buttons expose `UIAccessibilityTraitButton`; text fields and headers expose
-/// `UIAccessibilityTraitStaticText` (a static-text trait so VoiceOver reads
-/// them as text). Mirrors Flutter's `accessibility_bridge.mm` trait selection.
-pub fn traits_for(flags: pulse_semantics.SemanticsFlags) -> u64 {
+/// The inputs `FlutterSemanticsObject.accessibilityTraits` reads.
+/// `heading_level` is Flutter's `SemanticsNode.headingLevel`; Pulse's
+/// `SemanticsData` has no heading level yet, so `element_for` passes 0.
+@derive(Eq, Show)
+pub struct TraitInputs {
+    pub flags: pulse_semantics.SemanticsFlags
+    pub has_increase_or_decrease: bool
+    pub heading_level: i64
+    pub has_children: bool
+    pub label: str
+}
+
+/// Port of `FlutterSemanticsObject.accessibilityTraits` (SemanticsObject.mm
+/// L822-858), restricted to the flags Pulse models:
+/// - Increase/Decrease action -> Adjustable
+/// - toggled / has checked state -> Button ("This should also capture radio buttons")
+/// - isButton -> Button
+/// - headingLevel > 0 -> Header (the isHeader flag alone does not add a trait)
+/// - isLiveRegion -> UpdatesFrequently
+/// - otherwise, a childless node with a non-empty label that is not a text
+///   field -> StaticText.
+/// Selected / NotEnabled / Image / Link are not modelled by
+/// `pulse_semantics.SemanticsFlags` and are never produced (see evidence).
+pub fn traits_for(inputs: TraitInputs) -> u64 {
+    let f = inputs.flags
     let t: u64 = UIA_TRAIT_NONE
-    if flags.is_button {
+    if inputs.has_increase_or_decrease {
+        t = t | UIA_TRAIT_ADJUSTABLE
+    }
+    if f.is_toggled || f.has_checked_state {
         t = t | UIA_TRAIT_BUTTON
     }
-    if flags.is_text_field || flags.is_header {
-        t = t | UIA_TRAIT_STATIC_TEXT
+    if f.is_button {
+        t = t | UIA_TRAIT_BUTTON
+    }
+    if inputs.heading_level > 0 {
+        t = t | UIA_TRAIT_HEADER
+    }
+    if f.is_live_region {
+        t = t | UIA_TRAIT_UPDATES_FREQUENTLY
+    }
+    if t == UIA_TRAIT_NONE && !inputs.has_children && !inputs.label.is_empty() && !f.is_text_field {
+        t = UIA_TRAIT_STATIC_TEXT
     }
     t
 }
@@ -149,8 +246,21 @@ pub struct AccessibilityElement {
 
 /// Mirror a `SemanticsData` node as a `UIAccessibilityElement` analogue.
 pub fn element_for(move node: pulse_semantics.SemanticsData) -> AccessibilityElement {
+    let adjustable = false
+    for a in node.actions {
+        if a == .Increase || a == .Decrease {
+            adjustable = true
+        }
+    }
+    let traits = traits_for(TraitInputs {
+        flags: node.flags,
+        has_increase_or_decrease: adjustable,
+        heading_level: 0,
+        has_children: !node.children_ids.is_empty(),
+        label: node.label.clone(),
+    })
     AccessibilityElement {
-        traits: traits_for(node.flags),
+        traits,
         label: node.label,
         value: node.value,
         hint: node.hint,
@@ -182,23 +292,28 @@ pub fn counter_root(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetN
 
 /// iOS embedder host: wraps `pulse_engine.PulseEngine` and translates UIKit
 /// input/metrics/lifecycle/accessibility onto it. This is the analogue of
-/// `FlutterViewController` + `FlutterView` above the engine.
+/// `FlutterViewController` above the engine.
 pub struct IosEmbedderHost {
     pub engine: pulse_engine.PulseEngine
+    /// The device pixel ratio the engine actually uses (invalid `UIScreen.scale`
+    /// values are clamped to 1.0 by `PulseEngine.new`).
     pub screen_scale: f64
-    priv last_touch: pulse_geometry.Offset
+    priv touches: TouchTracker
     priv last_semantics: pulse_semantics.SemanticsUpdate
     priv last_frame_number: u64
 }
 
-/// Create a host with an 800x600-style logical viewport `width` x `height` and
-/// the given `UIScreen.scale` device pixel ratio. Invalid metrics are clamped
-/// by `PulseEngine.new` and reported through `engine.take_errors`.
+/// Create a host with a logical viewport `width` x `height` (points) and the
+/// given `UIScreen.scale` device pixel ratio. Invalid metrics are clamped by
+/// `PulseEngine.new` and reported through `engine.take_errors`; `screen_scale`
+/// reflects the clamped value.
 pub fn IosEmbedderHost.new(width: f64, height: f64, scale: f64) -> IosEmbedderHost {
+    let engine = pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(width, height), scale))
+    let effective = engine.dispatcher.configuration().device_pixel_ratio
     IosEmbedderHost {
-        engine: pulse_engine.PulseEngine.new(pulse_engine.ViewConfiguration.new(pulse_geometry.Size.new(width, height), scale)),
-        screen_scale: scale,
-        last_touch: pulse_geometry.OFFSET_ZERO,
+        engine,
+        screen_scale: effective,
+        touches: TouchTracker.new(),
         last_semantics: pulse_semantics.SemanticsUpdate {
             nodes: Vec.new<pulse_semantics.SemanticsData>(),
             notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
@@ -229,18 +344,25 @@ pub fn IosEmbedderHost.apply_safe_area(mut h: IosEmbedderHost, insets: UiEdgeIns
     h.engine.set_padding(insets.to_edge_insets())?
 }
 
-/// Forward a `UITouch` at `(x, y)` through the touch-phase mapping and the
-/// engine's pointer dispatch (`Engine::DispatchPointerDataPacket`). `Stationary`
-/// touches are dropped. Returns the `GestureDetector` taps that fired.
-pub fn IosEmbedderHost.touch(mut h: IosEmbedderHost, phase: UiTouchPhase, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
-    let pos = pulse_geometry.Offset.new(x, y)
-    let delta = pos.sub(h.last_touch)
-    h.last_touch = pos
-    let event = phase.pointer_event(1, pos, delta)
-    if event is .Some(ev) {
+/// Forward one `UITouch` (identified by `touch_id`) at `(x, y)` through the
+/// per-touch pointer mapping and the engine's pointer dispatch. Inconsistent
+/// or non-finite touches are dropped. Returns the `GestureDetector` taps that
+/// fired.
+pub fn IosEmbedderHost.touch_id(mut h: IosEmbedderHost, touch_id: u64, phase: UiTouchPhase, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    if h.touches.translate(touch_id, phase, x, y) is .Some(ev) {
         return h.engine.dispatch_pointer(ev)
     }
     Vec.new<pulse_widgets.ActionTap>()
+}
+
+/// Single-finger convenience: `touch_id` 0.
+pub fn IosEmbedderHost.touch(mut h: IosEmbedderHost, phase: UiTouchPhase, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    h.touch_id(0, phase, x, y)
+}
+
+/// Number of touches currently down.
+pub fn IosEmbedderHost.active_touches(h: IosEmbedderHost) -> u64 {
+    h.touches.active_count()
 }
 
 /// Advance time by `dt_us` and produce the next frame (rasterization is off by

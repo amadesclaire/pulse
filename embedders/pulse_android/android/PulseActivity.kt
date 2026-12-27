@@ -1,15 +1,31 @@
 /*
  * PulseActivity.kt — native Android (SurfaceView) runner for the Pulse embedder.
  *
- * T-031. This is the mobile analogue of the macOS host in
- * embedders/pulse_macos/native/macos_embedder.m, and the Kotlin half of the
- * JNI bridge implemented in native/pulse_jni.c. It owns an engine handle,
- * forwards MotionEvent / KeyEvent / lifecycle to the engine through JNI,
- * pumps frames on a rendering thread, and blits the software-rasterized RGBA
- * surface onto a SurfaceView.
+ * T-031. Mobile analogue of embedders/pulse_macos/native/macos_embedder.m and
+ * the Kotlin half of the JNI bridge in native/pulse_jni.c. It owns one
+ * `pulse_embedder_abi` engine handle, forwards the primary MotionEvent pointer,
+ * pumps frames on a render thread, blits the software-rasterized RGBA surface
+ * onto a SurfaceView, and gates frame production on the Activity lifecycle.
  *
- * NOT COMPILED OR RUN ON THIS HOST: this worktree is macOS without the Android
- * SDK. The file is reviewed by inspection only — see docs/evidence/T-031.md.
+ * NOT COMPILED OR RUN: this host has no JDK, no kotlinc and no Android NDK,
+ * and `blood build --emit staticlib` does not target Android, so the ABI
+ * cannot be linked into an APK yet. Reviewed by inspection only — see
+ * docs/evidence/T-031.md.
+ *
+ * PARTIAL BRIDGE (temporary, follow-up T-031-F1): the T-025 ABI is a
+ * counter-only replay log with no lifecycle, key, device-pixel-ratio, resize
+ * or multi-pointer entry points. This runner therefore does NOT call the Blood
+ * `pulse_android` bridge (`AndroidEmbedderHost`, `MotionTracker`, key mapping,
+ * `class_name_for`); those are exercised headlessly in android_tests.blood.
+ * Here:
+ *   - lifecycle: onResume/onPause/onStop start/stop frame production; the
+ *     engine-side AppLifecycleState is NOT updated.
+ *   - keys: NOT forwarded (no ABI entry); KEYCODE_BACK falls through to the
+ *     platform default (Activity finishes), unlike Flutter's goBack -> popRoute.
+ *   - touches: only the first pointer is forwarded (ABI pointer id 1); other
+ *     pointers are dropped explicitly rather than merged.
+ *   - accessibility: no AccessibilityNodeProvider yet; the semantics JSON is
+ *     available through nativeCopySemanticsJson.
  *
  * Pointer phases match FlutterPointerPhase in
  * engine/src/flutter/shell/platform/embedder/embedder.h:
@@ -20,8 +36,8 @@ package io.pulse.embedder
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Bundle
-import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -38,145 +54,241 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
         const val PHASE_UP = 1
         const val PHASE_DOWN = 2
         const val PHASE_MOVE = 3
+        const val NO_POINTER = -1
     }
 
     // --- JNI declarations (implemented in native/pulse_jni.c) ---------------
     private external fun nativeCreate(width: Int, height: Int): Int
     private external fun nativeDestroy(handle: Int)
     private external fun nativePumpFrame(handle: Int, dtUs: Long): Int
-    private external fun nativeSendPointer(handle: Int, phase: Int, x: Double, y: Double, timestampUs: Long)
+    private external fun nativeSendPointer(handle: Int, phase: Int, x: Double, y: Double, timestampUs: Long): Int
     private external fun nativeSurfaceHash(handle: Int): Long
     private external fun nativeCopyRgba(handle: Int): ByteArray?
     private external fun nativeCopySemanticsJson(handle: Int): String?
+    private external fun nativeThreadEnter(): Int
+    private external fun nativeThreadLeave()
+
+    /** Serializes every ABI call: the UI thread (touch) and render thread share the handle. */
+    private val abiLock = Any()
 
     private var handle: Int = 0
     private var density: Float = 1.0f
-    private var surfaceWidth: Int = 0
-    private var surfaceHeight: Int = 0
+    /** Engine extent in logical pixels (surface pixels / density); also the raster size. */
+    private var engineWidth: Int = 0
+    private var engineHeight: Int = 0
+    private var primaryPointerId: Int = NO_POINTER
     private lateinit var surfaceView: SurfaceView
     private var renderThread: RenderThread? = null
 
+    @Volatile private var resumed = false
+    @Volatile private var needsPump = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        density = resources.displayMetrics.density
+        // DisplayMetrics.density is the device pixel ratio
+        // (device_pixel_ratio_for_density in lib.blood).
+        density = resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1.0f
         surfaceView = SurfaceView(this)
         surfaceView.holder.addCallback(this)
         setContentView(surfaceView)
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        // The engine is created lazily once the surface extent is known; the
-        // DisplayMetrics density is the device pixel ratio (matching
-        // device_pixel_ratio_for_density in lib.blood).
-        val width = surfaceView.width.coerceAtLeast(1)
-        val height = surfaceView.height.coerceAtLeast(1)
-        handle = nativeCreate(width, height)
-        surfaceWidth = width
-        surfaceHeight = height
-        nativePumpFrame(handle, 0)
-        renderThread = RenderThread(holder, width, height).also { it.start() }
+    // --- Activity lifecycle --------------------------------------------------
+    // FlutterActivityAndFragmentDelegate: onResume -> resumed, onPause ->
+    // inactive, onStop -> paused, onDestroy -> detached (Blood side:
+    // ActivityEvent.to_lifecycle_state). The ABI has no lifecycle entry point,
+    // so natively only frame production is started/stopped (the engine does
+    // not produce frames unless resumed) and the engine is released on destroy.
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        needsPump = true
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        surfaceWidth = width
-        surfaceHeight = height
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) {
-        renderThread?.stopRendering()
-        renderThread = null
+    override fun onStop() {
+        resumed = false
+        super.onStop()
     }
 
     override fun onDestroy() {
-        if (handle > 0) {
-            nativeDestroy(handle)
-            handle = 0
+        stopRenderThread()
+        synchronized(abiLock) {
+            if (handle > 0) {
+                nativeDestroy(handle)
+                handle = 0
+            }
         }
         super.onDestroy()
     }
 
-    // --- MotionEvent -> ABI pointer phase (matching pointer_event_for_action) --
-    private fun abiPhaseForAction(action: Int): Int {
-        return when (action and MotionEvent.ACTION_MASK) {
-            MotionEvent.ACTION_DOWN -> PHASE_DOWN
-            MotionEvent.ACTION_MOVE -> PHASE_MOVE
-            MotionEvent.ACTION_UP -> PHASE_UP
-            MotionEvent.ACTION_CANCEL -> PHASE_CANCEL
-            else -> -1
+    // --- Surface -------------------------------------------------------------
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        synchronized(abiLock) {
+            if (handle <= 0) {
+                // The ABI lays out and rasterizes in logical pixels.
+                val w = (surfaceView.width / density).toInt().coerceAtLeast(1)
+                val h = (surfaceView.height / density).toInt().coerceAtLeast(1)
+                val created = nativeCreate(w, h)
+                if (created <= 0) {
+                    return
+                }
+                handle = created
+                engineWidth = w
+                engineHeight = h
+            }
+        }
+        needsPump = true
+        renderThread = RenderThread(holder).also { it.start() }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // The ABI cannot resize an engine; the first extent is kept and the
+        // bitmap is scaled into the new surface.
+        needsPump = true
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        // Must not return while the render thread can still touch the surface
+        // or the handle.
+        stopRenderThread()
+    }
+
+    private fun stopRenderThread() {
+        val t = renderThread ?: return
+        renderThread = null
+        t.stopRendering()
+        var interrupted = false
+        while (t.isAlive) {
+            try {
+                t.join()
+            } catch (e: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt()
         }
     }
 
+    // --- MotionEvent -> ABI pointer (primary pointer only) -------------------
+    // AndroidTouchProcessor.getPointerChangeForAction: DOWN/POINTER_DOWN -> down,
+    // UP/POINTER_UP -> up, MOVE -> move, CANCEL -> cancel. The ABI has a single
+    // pointer, so only the pointer that started the gesture is forwarded.
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (handle <= 0) {
-            return false
+        val masked = event.actionMasked
+        val actionId = event.getPointerId(event.actionIndex)
+        val phase: Int
+        val index: Int
+        when (masked) {
+            MotionEvent.ACTION_DOWN -> {
+                primaryPointerId = actionId
+                phase = PHASE_DOWN
+                index = event.actionIndex
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> return true  // extra finger dropped
+            MotionEvent.ACTION_MOVE -> {
+                index = event.findPointerIndex(primaryPointerId)
+                if (index < 0) return true
+                phase = PHASE_MOVE
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (actionId != primaryPointerId) return true
+                phase = PHASE_UP
+                index = event.actionIndex
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                index = event.findPointerIndex(primaryPointerId).coerceAtLeast(0)
+                phase = PHASE_CANCEL
+            }
+            else -> return false
         }
-        val phase = abiPhaseForAction(event.action)
-        if (phase < 0) {
-            return false
+        if (phase == PHASE_UP || phase == PHASE_CANCEL) {
+            primaryPointerId = NO_POINTER
         }
-        nativeSendPointer(handle, phase, event.x.toDouble(), event.y.toDouble(), event.eventTime * 1000L)
+        val x = event.getX(index) / density
+        val y = event.getY(index) / density
+        synchronized(abiLock) {
+            if (handle <= 0) return false
+            nativeSendPointer(handle, phase, x.toDouble(), y.toDouble(), event.eventTime * 1000L)
+        }
+        needsPump = true
         return true
     }
 
-    // --- KeyEvent -> logical key (KEYCODE_BACK routes to the system back) ----
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_BACK) {
-            // Flutter routes KEYCODE_BACK through onBackPressed -> popRoute; the
-            // bridge handles this in Blood (see lib.blood is_system_back).
-            return super.onKeyDown(keyCode, event)
-        }
-        // Other keycodes map to a logical key in Blood (KeyboardMap.java).
-        return super.onKeyDown(keyCode, event)
-    }
-
-    // --- Activity lifecycle -> AppLifecycleState -----------------------------
-    // onResume -> resumed, onPause -> inactive, onStop -> paused,
-    // onDestroy -> detached (FlutterActivityAndFragmentDelegate). The ABI
-    // currently models the counter only; the lifecycle is forwarded through the
-    // framework side (flutter/lifecycle) in Blood.
-
-    /** Blits the RGBA surface and reads the semantics JSON on the render thread. */
-    private inner class RenderThread(
-        private val holder: SurfaceHolder,
-        private val width: Int,
-        private val height: Int,
-    ) : Thread("pulse-render") {
+    /** Pumps frames and blits the RGBA surface on its own thread. */
+    private inner class RenderThread(private val holder: SurfaceHolder) : Thread("pulse-render") {
 
         @Volatile
         private var running = true
 
         fun stopRendering() {
             running = false
+            interrupt()
         }
 
         override fun run() {
+            // Register this foreign thread with the Blood runtime.
+            nativeThreadEnter()
+            try {
+                loop()
+            } finally {
+                nativeThreadLeave()
+            }
+        }
+
+        private fun loop() {
             var last = System.nanoTime()
             while (running) {
                 val now = System.nanoTime()
                 val dtUs = (now - last) / 1000L
                 last = now
-                if (handle <= 0) {
-                    return
-                }
-                val painted = nativePumpFrame(handle, dtUs)
-                if (painted <= 0) {
-                    Thread.sleep(4)
+                // The T-025 ABI replays its whole op log on every pump, so the
+                // runner pumps only after input until the ABI keeps a live
+                // engine (T-031-F1). Frames stop while not resumed.
+                if (!resumed || !needsPump) {
+                    try {
+                        sleep(8)
+                    } catch (e: InterruptedException) {
+                        // stopRendering(); re-check running
+                    }
                     continue
                 }
-                drawFrame()
+                needsPump = false
+                val bytes: ByteArray? = synchronized(abiLock) {
+                    if (handle <= 0) return
+                    val painted = nativePumpFrame(handle, dtUs)
+                    if (painted > 0) nativeCopyRgba(handle) else null
+                }
+                if (bytes != null) {
+                    drawFrame(bytes)
+                }
             }
         }
 
-        private fun drawFrame() {
-            val bytes = nativeCopyRgba(handle) ?: return
-            if (bytes.size != width * height * 4) {
+        private fun drawFrame(bytes: ByteArray) {
+            val w = engineWidth
+            val h = engineHeight
+            if (w <= 0 || h <= 0 || bytes.size != w * h * 4) {
                 return
             }
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            // ARGB_8888 is stored as R,G,B,A bytes in memory, matching RGBA8888.
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
-            val canvas = holder.lockCanvas() ?: return
+            val canvas = holder.lockCanvas() ?: run {
+                bitmap.recycle()
+                return
+            }
             try {
-                canvas.drawBitmap(bitmap, 0f, 0f, null)
+                // Scale the logical-size raster up to the physical surface.
+                canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), null)
             } finally {
                 holder.unlockCanvasAndPost(canvas)
                 bitmap.recycle()
