@@ -1,0 +1,64 @@
+namespace pulse_widget_previews
+
+// Catalog JSON for preview metadata, render dimensions, and pixel checksums.
+
+pub fn catalog_json(snapshots: Vec<PreviewSnapshot>) -> str {
+    let out = "{\"version\":1,\"previews\":["
+    let first = true
+    for snap in snapshots {
+        if !first {
+            out.push(",")
+        }
+        first = false
+        out.push(preview_json(snap))
+    }
+    out.push("]}")
+    out
+}
+
+priv fn preview_json(snap: PreviewSnapshot) -> str {
+    let spec = snap.spec
+    let out = "{\"id\":"
+    out.push(json_string(spec.id))
+    out.push(",\"name\":")
+    out.push(opt_string(spec.name))
+    out.push(",\"group\":")
+    out.push(json_string(spec.group))
+    out.push(",\"size\":")
+    out.push(opt_size(spec.size))
+    out.push(",\"text_scale_factor\":")
+    out.push(opt_f64(spec.text_scale_factor))
+    out.push(",\"brightness\":")
+    match spec.brightness {
+        .Some(b) => out.push(json_string(b.json_name())),
+        .None => out.push("null"),
+    }
+    out.push(",\"device_pixel_ratio\":${spec.device_pixel_ratio}")
+    out.push(",\"render_width\":${snap.render_width}")
+    out.push(",\"render_height\":${snap.render_height}")
+    out.push(",\"pixel_hash\":${snap.pixel_hash}")
+    out.push(",\"semantics\":${snap.semantics_json}")
+    out.push("}")
+    out
+}
+
+priv fn opt_string(v: Option<str>) -> str {
+    match v {
+        .Some(s) => json_string(s),
+        .None => "null",
+    }
+}
+
+priv fn opt_f64(v: Option<f64>) -> str {
+    match v {
+        .Some(n) => "${n}",
+        .None => "null",
+    }
+}
+
+priv fn opt_size(v: Option<pulse_geometry.Size>) -> str {
+    match v {
+        .Some(sz) => "{\"width\":${sz.width},\"height\":${sz.height}}",
+        .None => "null",
+    }
+}
