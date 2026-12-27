@@ -712,3 +712,68 @@ test "StatefulHost: two hosts left mounted on one state_id still fail InvalidSta
     }
     assert outcome == 3
 }
+
+// ---------------------------------------------------------------------------
+// Review r3 regressions: retained State on alias change, multi-pointer dispose
+// ---------------------------------------------------------------------------
+
+test "review: changing a StatefulHost state alias retains the existing State" {
+    // Flutter StatefulElement.update (framework.dart L5999) keeps the State when
+    // the same element is updated. Pulse `state_id` is only the set_state alias.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(with_key(stateful_host(9, 99), key_str("host")))?
+    let _ = b.pump_frame(dt())?
+    let host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert host != pulse_foundation.NODE_ID_NONE
+    b.set_state(9, add_one)?
+    assert b.state(9) == .Some(1)
+    let shown = b.pump_frame(dt())?
+    assert texts(shown.display_list) == str_list(["b"])
+    b.attach_root(with_key(stateful_host(10, 99), key_str("host")))?
+    let rebound = b.host_element_for_state(10).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert rebound == host
+    assert b.element(host).is_some()
+    assert b.state(10) == .Some(1)
+    assert b.state(9).is_none()
+    let old_alias: u64 = try {
+        b.set_state(9, add_one)?
+        0
+    } catch {
+        pulse_foundation.FoundationError.Disposed => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.NotFound => 4,
+    }
+    assert old_alias == 1
+    let after = b.pump_frame(dt())?
+    assert texts(after.display_list) == str_list(["b"])
+    b.set_state(10, add_one)?
+    assert b.state(10) == .Some(2)
+}
+
+test "review: disposing the inner detector while another pointer is held still lets the outer detector win" {
+    // Hold pointer 1 outside, press pointer 2 inside nested detectors, unmount
+    // the inner detector, then release pointer 2. Flutter
+    // OneSequenceGestureRecognizer.dispose (recognizer.dart L485) rejects the
+    // inner arena entry so the outer detector wins: [Down, Up, Tap].
+    let b = WidgetsBinding.new()
+    b.attach_root(nested_detectors(true))?
+    let _ = b.pump_frame(dt())?
+    let outside = pulse_geometry.Offset.new(700.0, 550.0)
+    let pos = pulse_geometry.Offset.new(400.0, 300.0)
+    let hold = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, outside))
+    assert hold.is_empty()
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(2, pos))
+    assert down.is_empty()
+    b.attach_root(nested_detectors(false))?
+    assert b.live_recognizer_count(2) == 0
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(2, pos))
+    assert tap_kinds(up) == tap_kind_list([.Down, .Up, .Tap])
+    for e in up {
+        assert e.action_id == 1
+    }
+    let release = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, outside))
+    assert release.is_empty()
+    assert b.registered_recognizer_count() == 1
+}
