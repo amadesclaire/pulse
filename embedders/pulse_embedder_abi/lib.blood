@@ -265,7 +265,7 @@ pub fn send_platform_message(handle: i32, channel: [u8], payload: [u8], mut repl
     let channel_name = try {
         std.bytes.to_str(channel)?
     } catch {
-        std.Malformed => "",
+        std.Malformed => return ERR_INVALID_ARGS,
     }
     if channel_name.is_empty() {
         return ERR_INVALID_ARGS

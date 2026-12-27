@@ -57,7 +57,7 @@
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | TBD | missing | — |
 | Windows (`windows`) | 187 | `embedders/pulse_windows` | TBD | missing | — |
 | Android (`android`) | 367 | `embedders/pulse_android` | TBD | missing | — |
-| C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | T-025 | scaffolded | — |
+| C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | T-025 | verified (`@export` C Embedder ABI, `--emit staticlib --emit-header`, verified end-to-end with `clang` C host binary; temporary C state store tracked) | [T-025.md](evidence/T-025.md) |
 
 ## 5. Reference Fixtures & Benchmarks
 
