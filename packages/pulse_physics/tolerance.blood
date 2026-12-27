@@ -1,0 +1,27 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of `Tolerance` from packages/flutter/lib/src/physics/tolerance.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Dart's const constructor with three optional named parameters each defaulting to
+// 1e-3 maps to struct field defaults in Blood, so `Tolerance { distance: 0.1 }` fills
+// the remaining fields with the default ±0.001.
+
+/// Structure that specifies maximum allowable magnitudes for distances,
+/// durations, and velocity differences to be considered equal.
+@derive(Copy, Eq, Show)
+pub struct Tolerance {
+    pub distance: f64 = 0.001
+    pub time: f64 = 0.001
+    pub velocity: f64 = 0.001
+}
+
+/// `Tolerance.defaultTolerance`: a default tolerance of 0.001 for all three values.
+pub const TOLERANCE_DEFAULT: Tolerance = Tolerance { distance: 0.001, time: 0.001, velocity: 0.001 }
+
+/// `Tolerance()`: a default tolerance with all three values set to ±0.001.
+pub fn Tolerance.new() -> Tolerance {
+    Tolerance { distance: 0.001, time: 0.001, velocity: 0.001 }
+}

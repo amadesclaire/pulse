@@ -1,0 +1,40 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of `nearEqual` / `nearZero` and `clampDouble` semantics used by the physics
+// library. Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause):
+//   packages/flutter/lib/src/physics/utils.dart  (nearEqual, nearZero)
+//   packages/flutter/lib/src/foundation/.../math.dart  (clampDouble)
+
+/// Whether two doubles are within a given distance of each other.
+///
+/// `epsilon` must be positive. A null value is only near-equal to another null value
+/// in Dart; Pulse uses non-null `f64`, so the nullable branches are not representable.
+/// Upstream: packages/flutter/lib/src/physics/utils.dart (nearEqual).
+pub fn near_equal(a: f64, b: f64, epsilon: f64) -> bool {
+    assert epsilon >= 0.0
+    ((a > (b - epsilon)) && (a < (b + epsilon))) || a == b
+}
+
+/// Whether a double is within a given distance of zero.
+/// Upstream: packages/flutter/lib/src/physics/utils.dart (nearZero).
+pub fn near_zero(a: f64, epsilon: f64) -> bool {
+    near_equal(a, 0.0, epsilon)
+}
+
+/// Port of dart:ui `clampDouble`: `min` when `x < min`, `max` when `x > max`,
+/// `max` when `x` is NaN, else `x`. Flutter's debug-only `min <= max` assert is not
+/// enforced (release behavior), matching pulse_geometry.clamp_double.
+pub fn clamp_double(x: f64, min: f64, max: f64) -> f64 {
+    if x < min {
+        return min
+    }
+    if x > max {
+        return max
+    }
+    if x.is_nan() {
+        return max
+    }
+    x
+}

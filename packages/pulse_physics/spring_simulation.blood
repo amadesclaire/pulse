@@ -1,0 +1,180 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of `SpringType`, `SpringDescription`, `SpringSimulation`, and
+// `ScrollSpringSimulation` from packages/flutter/lib/src/physics/spring_simulation.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Dart's `math.pow(math.e, x)` is rewritten as `std.f64.exp(x)` (identical result);
+// `math.sqrt` as `std.f64.sqrt`. The three `_SpringSolution` subclasses collapse into
+// one `SpringSolution` struct tagged by `SpringType`. `SpringDescription.withDurationAndBounce`
+// is out of scope for this ticket and is not ported.
+
+/// The kind of spring solution that the [SpringSimulation] is using to simulate the spring.
+@derive(Copy, Eq, Show)
+pub enum SpringType {
+    CriticallyDamped,
+    UnderDamped,
+    OverDamped,
+}
+
+/// Structure that describes a spring's constants.
+@derive(Copy, Eq, Show)
+pub struct SpringDescription {
+    pub mass: f64
+    pub stiffness: f64
+    pub damping: f64
+}
+
+/// `SpringDescription(mass, stiffness, damping)`.
+pub fn SpringDescription.new(mass: f64, stiffness: f64, damping: f64) -> SpringDescription {
+    SpringDescription { mass, stiffness, damping }
+}
+
+/// `SpringDescription.withDampingRatio(mass, stiffness, ratio: 1.0)`: damping becomes
+/// `ratio * 2.0 * sqrt(mass * stiffness)`.
+pub fn SpringDescription.with_damping_ratio(mass: f64, stiffness: f64, ratio: f64 = 1.0) -> SpringDescription {
+    SpringDescription { mass, stiffness, damping: ratio * 2.0 * std.f64.sqrt(mass * stiffness) }
+}
+
+/// Precomputed closed-form spring solution for a single regime.
+@derive(Copy, Eq, Show)
+priv struct SpringSolution {
+    spring_type: SpringType
+    r: f64
+    r2: f64
+    c1: f64
+    c2: f64
+    w: f64
+}
+
+/// Select the regime and solve the coefficients, mirroring `_SpringSolution`'s
+/// factory dispatch on `damping^2 - 4*mass*stiffness`.
+priv fn make_solution(spring: SpringDescription, initial_position: f64, initial_velocity: f64) -> SpringSolution {
+    let discriminant = spring.damping * spring.damping - 4.0 * spring.mass * spring.stiffness
+    if discriminant > 0.0 {
+        // Overdamped.
+        let r1 = (-spring.damping - std.f64.sqrt(discriminant)) / (2.0 * spring.mass)
+        let r2 = (-spring.damping + std.f64.sqrt(discriminant)) / (2.0 * spring.mass)
+        let c2 = (initial_velocity - r1 * initial_position) / (r2 - r1)
+        let c1 = initial_position - c2
+        SpringSolution { spring_type: .OverDamped, r: r1, r2, c1, c2, w: 0.0 }
+    } else if discriminant < 0.0 {
+        // Underdamped.
+        let w = std.f64.sqrt(4.0 * spring.mass * spring.stiffness - spring.damping * spring.damping) / (2.0 * spring.mass)
+        let r = -(spring.damping / 2.0 / spring.mass)
+        let c1 = initial_position
+        let c2 = (initial_velocity - r * initial_position) / w
+        SpringSolution { spring_type: .UnderDamped, r, r2: 0.0, c1, c2, w }
+    } else {
+        // Critically damped.
+        let r = -spring.damping / (2.0 * spring.mass)
+        let c1 = initial_position
+        let c2 = initial_velocity - (r * initial_position)
+        SpringSolution { spring_type: .CriticallyDamped, r, r2: 0.0, c1, c2, w: 0.0 }
+    }
+}
+
+priv fn solution_x(s: SpringSolution, time: f64) -> f64 {
+    match s.spring_type {
+        .CriticallyDamped => (s.c1 + s.c2 * time) * std.f64.exp(s.r * time),
+        .OverDamped => s.c1 * std.f64.exp(s.r * time) + s.c2 * std.f64.exp(s.r2 * time),
+        .UnderDamped => std.f64.exp(s.r * time) * (s.c1 * std.f64.cos(s.w * time) + s.c2 * std.f64.sin(s.w * time)),
+    }
+}
+
+priv fn solution_dx(s: SpringSolution, time: f64) -> f64 {
+    match s.spring_type {
+        .CriticallyDamped => {
+            let power = std.f64.exp(s.r * time)
+            s.r * (s.c1 + s.c2 * time) * power + s.c2 * power
+        },
+        .OverDamped => s.c1 * s.r * std.f64.exp(s.r * time) + s.c2 * s.r2 * std.f64.exp(s.r2 * time),
+        .UnderDamped => {
+            let power = std.f64.exp(s.r * time)
+            let cosine = std.f64.cos(s.w * time)
+            let sine = std.f64.sin(s.w * time)
+            power * (s.c2 * s.w * cosine - s.c1 * s.w * sine) + s.r * power * (s.c2 * sine + s.c1 * cosine)
+        },
+    }
+}
+
+/// A spring simulation.
+@derive(Copy, Eq, Show)
+pub struct SpringSimulation {
+    pub end: f64
+    pub snap_to_end: bool
+    pub tolerance: Tolerance
+    priv solution: SpringSolution
+}
+
+/// `SpringSimulation(spring, start, end, velocity, {snapToEnd: false, tolerance})`.
+pub fn SpringSimulation.new(spring: SpringDescription, start: f64, end: f64, velocity: f64, snap_to_end: bool = false, tolerance: Tolerance = TOLERANCE_DEFAULT) -> SpringSimulation {
+    SpringSimulation { end, snap_to_end, tolerance, solution: make_solution(spring, start - end, velocity) }
+}
+
+/// The position of the object in the simulation at the given time.
+pub fn SpringSimulation.x(s: SpringSimulation, time: f64) -> f64 {
+    if s.snap_to_end && s.is_done(time) {
+        s.end
+    } else {
+        s.end + solution_x(s.solution, time)
+    }
+}
+
+/// The velocity of the object in the simulation at the given time.
+pub fn SpringSimulation.dx(s: SpringSimulation, time: f64) -> f64 {
+    if s.snap_to_end && s.is_done(time) {
+        0.0
+    } else {
+        solution_dx(s.solution, time)
+    }
+}
+
+/// Whether the simulation is "done" at the given time.
+pub fn SpringSimulation.is_done(s: SpringSimulation, time: f64) -> bool {
+    near_zero(solution_x(s.solution, time), s.tolerance.distance) &&
+        near_zero(solution_dx(s.solution, time), s.tolerance.velocity)
+}
+
+/// The kind of spring being simulated, for debugging purposes.
+pub fn SpringSimulation.spring_type(s: SpringSimulation) -> SpringType {
+    s.solution.spring_type
+}
+
+/// A [SpringSimulation] where the value of [x] is guaranteed to have exactly the
+/// end value when the simulation [isDone].
+@derive(Copy, Eq, Show)
+pub struct ScrollSpringSimulation {
+    pub end: f64
+    pub tolerance: Tolerance
+    priv solution: SpringSolution
+}
+
+/// `ScrollSpringSimulation(spring, start, end, velocity, {tolerance})`.
+pub fn ScrollSpringSimulation.new(spring: SpringDescription, start: f64, end: f64, velocity: f64, tolerance: Tolerance = TOLERANCE_DEFAULT) -> ScrollSpringSimulation {
+    ScrollSpringSimulation { end, tolerance, solution: make_solution(spring, start - end, velocity) }
+}
+
+/// Position: exactly `end` once done, otherwise the spring's natural position.
+pub fn ScrollSpringSimulation.x(s: ScrollSpringSimulation, time: f64) -> f64 {
+    if s.is_done(time) {
+        s.end
+    } else {
+        s.end + solution_x(s.solution, time)
+    }
+}
+
+pub fn ScrollSpringSimulation.dx(s: ScrollSpringSimulation, time: f64) -> f64 {
+    solution_dx(s.solution, time)
+}
+
+pub fn ScrollSpringSimulation.is_done(s: ScrollSpringSimulation, time: f64) -> bool {
+    near_zero(solution_x(s.solution, time), s.tolerance.distance) &&
+        near_zero(solution_dx(s.solution, time), s.tolerance.velocity)
+}
+
+pub fn ScrollSpringSimulation.spring_type(s: ScrollSpringSimulation) -> SpringType {
+    s.solution.spring_type
+}
