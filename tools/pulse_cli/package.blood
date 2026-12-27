@@ -1,0 +1,8 @@
+Package {
+    name: "pulse_cli"
+    version: "0.1.0"
+    entry: "pulse_cli.main"
+    deps: [
+        Dep { name: "pulse_foundation" }
+    ]
+}

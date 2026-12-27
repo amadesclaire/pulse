@@ -1,0 +1,11 @@
+namespace pulse_compositor
+
+/// Placeholder marker replaced by T-014 (Layer tree, SceneBuilder, Scene, Compositor raster-cache & flattening).
+pub fn package_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    pulse_display_list.package_ready()
+}
+
+test "pulse_compositor baseline smoke" {
+    assert package_ready()
+}

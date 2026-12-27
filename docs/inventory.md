@@ -12,7 +12,7 @@
 | `foundation` | 42 / 32 | `packages/pulse_foundation` | T-000 (partial) | implemented (subset: Duration, NodeId, Key, near_equal; remaining symbols pending) | [T-000-bootstrap.md](evidence/T-000-bootstrap.md) |
 | `scheduler` | 5 / 9 | `packages/pulse_scheduler` | T-002 | verified (`SchedulerPhase`, `Priority`, `SchedulerBinding`, `Ticker`, `FakeClock`, `TestScheduler`) | [T-002.md](evidence/T-002.md) |
 | `physics` | 7 / 9 | `packages/pulse_physics` | T-011 | verified (`Tolerance`, `SpringSimulation`, `ScrollSpringSimulation`, `FrictionSimulation`, `BoundedFrictionSimulation`, `GravitySimulation`, `ClampedSimulation`, `Simulation`) | [T-011.md](evidence/T-011.md) |
-| `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | queued (unblocked by T-011) | — |
+| `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | verified (`Curve`/`Curves`, `Double`/`Int`/`Step`/`Offset`/`Size`/`Rect`/`Color`/`Alignment`/`EdgeInsets`/`Curve` tweens, `AnimationStatus`, `Ticker`-driven `AnimationController`) | [T-012.md](evidence/T-012.md) |
 | `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006 | verified (`PointerEvent`, `HitTestResult`, `GestureArenaManager`, `TapGestureRecognizer`, `GestureBinding`; drag/scale/long-press pending) | [T-006.md](evidence/T-006.md) |
 | `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005 | implemented (subset verified: `EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer`; decorations/images pending) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | implemented (subset verified: `BoxConstraints`; RenderBox tree queued in T-008) | [T-001.md](evidence/T-001.md) |
@@ -29,7 +29,7 @@
 |---|---:|---|---|---|---|
 | `flutter_test` | 40 / 51 | `packages/pulse_test` | TBD (Wave 2) | missing | — |
 | `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | TBD | missing | — |
-| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | TBD | missing | — |
+| `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | scaffolded | — |
 | `flutter_driver` | 42 / 13 | `packages/pulse_driver` | TBD | missing | — |
 | `integration_test` | 12 / 7 | `packages/pulse_integration_test` | TBD | missing | — |
 | `flutter_goldens` | 2 / 2 | `packages/pulse_goldens` | TBD | missing | — |
@@ -42,7 +42,7 @@
 |---|---:|---|---|---|---|
 | `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | implemented (subset verified: `Offset`, `Size`, `Rect`, `Radius`, `RRect`, lerp/clamp; remaining `dart:ui` pending) | [T-001.md](evidence/T-001.md) |
 | `display_list` | 171 | `packages/pulse_display_list` | T-005 | verified (core `Canvas`/`DisplayList` recorder, save/restore, clip/translate bounds, `Color`/`Paint`/`TextStyle`/`TextMeasurer` + pinned Flutter fixture parity) | [T-005.md](evidence/T-005.md) |
-| `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | TBD (Wave 2) | missing | — |
+| `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | T-014 | scaffolded | — |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | TBD | missing | — |
 | `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
 | `runtime` & `shell/common` | 142 | `packages/pulse_engine` | TBD | missing | — |

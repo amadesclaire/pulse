@@ -1,0 +1,15 @@
+namespace pulse_cli
+
+/// Placeholder marker replaced by T-015 (Pulse CLI: doctor, create, test, build, run, devices, analyze).
+pub fn cli_version() -> str {
+    pulse_foundation.pulse_version()
+}
+
+pub fn main() -> u8 {
+    let _v = cli_version()
+    0
+}
+
+test "pulse_cli baseline smoke" {
+    assert cli_version() == "0.1.0-bootstrap"
+}
