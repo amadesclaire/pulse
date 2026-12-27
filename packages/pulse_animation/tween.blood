@@ -1,0 +1,253 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_animation
+
+// Port of Flutter tweens from
+// packages/flutter/lib/src/animation/tween.dart
+// plus AlignmentTween (rendering/tweens.dart) and EdgeInsetsTween
+// (widgets/implicit_animations.dart)
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause).
+//
+// Each tween stores non-null begin/end. `transform` returns begin at t=0 and
+// end at t=1, otherwise `lerp`, matching `Tween.transform`. OffsetTween is
+// Flutter's `Tween<Offset>` (`begin + (end - begin) * t`). DoubleTween is
+// `Tween<double>`.
+
+@derive(Copy, Eq, Show)
+pub struct DoubleTween {
+    pub begin: f64
+    pub end: f64
+}
+
+pub fn DoubleTween.new(begin: f64, end: f64) -> DoubleTween {
+    DoubleTween { begin, end }
+}
+
+pub fn DoubleTween.lerp(twn: DoubleTween, t: f64) -> f64 {
+    twn.begin + (twn.end - twn.begin) * t
+}
+
+pub fn DoubleTween.transform(twn: DoubleTween, t: f64) -> f64 {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct IntTween {
+    pub begin: i64
+    pub end: i64
+}
+
+pub fn IntTween.new(begin: i64, end: i64) -> IntTween {
+    IntTween { begin, end }
+}
+
+/// `(begin + (end - begin) * t).round()`.
+pub fn IntTween.lerp(twn: IntTween, t: f64) -> i64 {
+    (twn.begin.to_f64() + (twn.end - twn.begin).to_f64() * t).round().to_i64()
+}
+
+pub fn IntTween.transform(twn: IntTween, t: f64) -> i64 {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct StepTween {
+    pub begin: i64
+    pub end: i64
+}
+
+pub fn StepTween.new(begin: i64, end: i64) -> StepTween {
+    StepTween { begin, end }
+}
+
+/// `(begin + (end - begin) * t).floor()`.
+pub fn StepTween.lerp(twn: StepTween, t: f64) -> i64 {
+    (twn.begin.to_f64() + (twn.end - twn.begin).to_f64() * t).floor().to_i64()
+}
+
+pub fn StepTween.transform(twn: StepTween, t: f64) -> i64 {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct OffsetTween {
+    pub begin: pulse_geometry.Offset
+    pub end: pulse_geometry.Offset
+}
+
+pub fn OffsetTween.new(begin: pulse_geometry.Offset, end: pulse_geometry.Offset) -> OffsetTween {
+    OffsetTween { begin, end }
+}
+
+pub fn OffsetTween.lerp(twn: OffsetTween, t: f64) -> pulse_geometry.Offset {
+    twn.begin.add(twn.end.sub(twn.begin).mul(t))
+}
+
+pub fn OffsetTween.transform(twn: OffsetTween, t: f64) -> pulse_geometry.Offset {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct SizeTween {
+    pub begin: pulse_geometry.Size
+    pub end: pulse_geometry.Size
+}
+
+pub fn SizeTween.new(begin: pulse_geometry.Size, end: pulse_geometry.Size) -> SizeTween {
+    SizeTween { begin, end }
+}
+
+pub fn SizeTween.lerp(twn: SizeTween, t: f64) -> pulse_geometry.Size {
+    pulse_geometry.Size.lerp(twn.begin, twn.end, t)
+}
+
+pub fn SizeTween.transform(twn: SizeTween, t: f64) -> pulse_geometry.Size {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct RectTween {
+    pub begin: pulse_geometry.Rect
+    pub end: pulse_geometry.Rect
+}
+
+pub fn RectTween.new(begin: pulse_geometry.Rect, end: pulse_geometry.Rect) -> RectTween {
+    RectTween { begin, end }
+}
+
+pub fn RectTween.lerp(twn: RectTween, t: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.lerp(twn.begin, twn.end, t)
+}
+
+pub fn RectTween.transform(twn: RectTween, t: f64) -> pulse_geometry.Rect {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct ColorTween {
+    pub begin: pulse_display_list.Color
+    pub end: pulse_display_list.Color
+}
+
+pub fn ColorTween.new(begin: pulse_display_list.Color, end: pulse_display_list.Color) -> ColorTween {
+    ColorTween { begin, end }
+}
+
+pub fn ColorTween.lerp(twn: ColorTween, t: f64) -> pulse_display_list.Color {
+    pulse_display_list.Color.lerp(twn.begin, twn.end, t)
+}
+
+pub fn ColorTween.transform(twn: ColorTween, t: f64) -> pulse_display_list.Color {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct AlignmentTween {
+    pub begin: pulse_geometry.Alignment
+    pub end: pulse_geometry.Alignment
+}
+
+pub fn AlignmentTween.new(begin: pulse_geometry.Alignment, end: pulse_geometry.Alignment) -> AlignmentTween {
+    AlignmentTween { begin, end }
+}
+
+pub fn AlignmentTween.lerp(twn: AlignmentTween, t: f64) -> pulse_geometry.Alignment {
+    pulse_geometry.Alignment.lerp(twn.begin, twn.end, t)
+}
+
+pub fn AlignmentTween.transform(twn: AlignmentTween, t: f64) -> pulse_geometry.Alignment {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+@derive(Copy, Eq, Show)
+pub struct EdgeInsetsTween {
+    pub begin: pulse_geometry.EdgeInsets
+    pub end: pulse_geometry.EdgeInsets
+}
+
+pub fn EdgeInsetsTween.new(begin: pulse_geometry.EdgeInsets, end: pulse_geometry.EdgeInsets) -> EdgeInsetsTween {
+    EdgeInsetsTween { begin, end }
+}
+
+pub fn EdgeInsetsTween.lerp(twn: EdgeInsetsTween, t: f64) -> pulse_geometry.EdgeInsets {
+    pulse_geometry.EdgeInsets.lerp(twn.begin, twn.end, t)
+}
+
+pub fn EdgeInsetsTween.transform(twn: EdgeInsetsTween, t: f64) -> pulse_geometry.EdgeInsets {
+    if t == 0.0 {
+        return twn.begin
+    }
+    if t == 1.0 {
+        return twn.end
+    }
+    twn.lerp(t)
+}
+
+/// `CurveTween`: applies a [Curve] to a 0..1 parameter.
+@derive(Eq, Show)
+pub struct CurveTween {
+    pub curve: Curve
+}
+
+pub fn CurveTween.new(curve: Curve) -> CurveTween {
+    CurveTween { curve: curve.clone() }
+}
+
+pub fn CurveTween.lerp(twn: CurveTween, t: f64) -> f64 {
+    twn.curve.transform(t)
+}
+
+pub fn CurveTween.transform(twn: CurveTween, t: f64) -> f64 {
+    if t == 0.0 || t == 1.0 {
+        return t
+    }
+    twn.curve.transform(t)
+}

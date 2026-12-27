@@ -1,0 +1,378 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_animation
+
+// Port of `AnimationController` from
+// packages/flutter/lib/src/animation/animation_controller.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause).
+//
+// Pulse drives the controller with an explicit `pulse_scheduler.SchedulerBinding`
+// and `Ticker` (tag 1). There is no wall clock: tests pump
+// `pulse_scheduler.TestScheduler` + `FakeClock` and call `tick` with the frame
+// timestamp. Listeners, TickerFuture, dispose, fling, and AnimationBehavior
+// are outside this ticket's contract.
+
+@derive(Copy, Eq, Show)
+enum AnimationDirection {
+    Forward,
+    Reverse,
+}
+
+/// Result of one `AnimationController.tick`.
+@derive(Copy, Eq, Show)
+pub struct AnimationTickResult {
+    pub value_changed: bool
+    pub status_changed: bool
+    pub value: f64
+    pub status: AnimationStatus
+}
+
+@derive(Eq, Show)
+enum ControllerSimulation {
+    Interpolation {
+        begin: f64,
+        end: f64,
+        duration_in_seconds: f64,
+        curve: Curve,
+    },
+    Repeating {
+        min: f64,
+        max: f64,
+        reverse: bool,
+        period_in_seconds: f64,
+        initial_t: f64,
+        count: Option<i64>,
+        exit_time_in_seconds: f64,
+    },
+    Physics(pulse_physics.Simulation),
+}
+
+/// A controller for an animation, driven by `SchedulerBinding` + `Ticker`.
+pub struct AnimationController {
+    pub duration: Option<pulse_foundation.Duration>
+    pub reverse_duration: Option<pulse_foundation.Duration>
+    pub lower_bound: f64
+    pub upper_bound: f64
+    priv value: f64
+    priv status: AnimationStatus
+    priv direction: AnimationDirection
+    priv ticker: pulse_scheduler.Ticker
+    priv simulation: Option<ControllerSimulation>
+    priv last_elapsed: Option<pulse_foundation.Duration>
+}
+
+/// `AnimationController(value:, duration:, reverseDuration:, lowerBound:, upperBound:)`.
+pub fn AnimationController.new(value: f64, duration: Option<pulse_foundation.Duration>, reverse_duration: Option<pulse_foundation.Duration>, lower_bound: f64, upper_bound: f64) -> AnimationController {
+    assert upper_bound >= lower_bound
+    let c = AnimationController {
+        duration,
+        reverse_duration,
+        lower_bound,
+        upper_bound,
+        value: lower_bound,
+        status: .Dismissed,
+        direction: .Forward,
+        ticker: pulse_scheduler.Ticker.new(1),
+        simulation: .None,
+        last_elapsed: .None,
+    }
+    c.internal_set_value(value)
+    c
+}
+
+pub fn AnimationController.value(c: AnimationController) -> f64 { c.value }
+pub fn AnimationController.status(c: AnimationController) -> AnimationStatus { c.status }
+pub fn AnimationController.last_elapsed_duration(c: AnimationController) -> Option<pulse_foundation.Duration> { c.last_elapsed }
+
+/// Whether the ticker is currently active (`AnimationController.isAnimating`).
+pub fn AnimationController.is_animating(c: AnimationController) -> bool {
+    c.ticker.is_active()
+}
+
+/// Rate of change of value per second. Zero when not animating.
+pub fn AnimationController.velocity(c: AnimationController) -> f64 {
+    if !c.is_animating() {
+        return 0.0
+    }
+    if c.last_elapsed is .Some(elapsed) {
+        if c.simulation is .Some(sim) {
+            return simulation_dx(sim, elapsed.in_microseconds.to_f64() / pulse_foundation.MICROSECONDS_PER_SECOND.to_f64())
+        }
+    }
+    0.0
+}
+
+fn AnimationController.internal_set_value(mut c: AnimationController, new_value: f64) {
+    c.value = pulse_geometry.clamp_double(new_value, c.lower_bound, c.upper_bound)
+    if c.value == c.lower_bound {
+        c.status = .Dismissed
+    } else if c.value == c.upper_bound {
+        c.status = .Completed
+    } else if c.direction is .Forward {
+        c.status = .Forward
+    } else {
+        c.status = .Reverse
+    }
+}
+
+/// Stop and set the current value, clamped to `[lower_bound, upper_bound]`.
+pub fn AnimationController.set_value(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, new_value: f64) {
+    c.stop(mut s)
+    c.internal_set_value(new_value)
+}
+
+/// Stop and set value to `lower_bound`.
+pub fn AnimationController.reset(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding) {
+    c.set_value(mut s, c.lower_bound)
+}
+
+/// Stop the ticker without changing value or status.
+pub fn AnimationController.stop(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding) {
+    c.simulation = .None
+    c.last_elapsed = .None
+    c.ticker.stop(mut s, true)
+}
+
+fn duration_scale(d: pulse_foundation.Duration, factor: f64) -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_microseconds(std.f64.round(d.in_microseconds.to_f64() * factor).to_i64())
+}
+
+fn AnimationController.direction_duration(c: AnimationController) -> pulse_foundation.Duration {
+    if c.direction is .Reverse {
+        if c.reverse_duration is .Some(rd) {
+            return rd
+        }
+    }
+    if c.duration is .Some(d) {
+        return d
+    }
+    pulse_foundation.DURATION_ZERO
+}
+
+fn AnimationController.start_simulation(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, move simulation: ControllerSimulation) {
+    assert !c.is_animating()
+    let x0 = simulation_x(simulation, 0.0)
+    c.simulation = .Some(simulation)
+    c.last_elapsed = .Some(pulse_foundation.DURATION_ZERO)
+    c.value = pulse_geometry.clamp_double(x0, c.lower_bound, c.upper_bound)
+    let _ = c.ticker.start(mut s) ?? 0
+    if c.direction is .Forward {
+        c.status = .Forward
+    } else {
+        c.status = .Reverse
+    }
+}
+
+fn AnimationController.animate_to_internal(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, target: f64, duration: Option<pulse_foundation.Duration>, curve: Curve) {
+    let simulation_duration = if duration is .Some(explicit) {
+        if target == c.value {
+            pulse_foundation.DURATION_ZERO
+        } else {
+            explicit
+        }
+    } else {
+        let range = c.upper_bound - c.lower_bound
+        let remaining = if range.is_finite() {
+            let d = target - c.value
+            let ad = if d < 0.0 { -d } else { d }
+            ad / range
+        } else {
+            1.0
+        }
+        duration_scale(c.direction_duration(), remaining)
+    }
+    c.stop(mut s)
+    if simulation_duration == pulse_foundation.DURATION_ZERO {
+        if c.value != target {
+            c.value = pulse_geometry.clamp_double(target, c.lower_bound, c.upper_bound)
+        }
+        if c.direction is .Forward {
+            c.status = .Completed
+        } else {
+            c.status = .Dismissed
+        }
+        return
+    }
+    assert simulation_duration.in_microseconds > 0
+    let seconds = simulation_duration.in_microseconds.to_f64() / pulse_foundation.MICROSECONDS_PER_SECOND.to_f64()
+    c.start_simulation(mut s, ControllerSimulation.Interpolation {
+        begin: c.value,
+        end: target,
+        duration_in_seconds: seconds,
+        curve: curve.clone(),
+    })
+}
+
+/// Run forwards toward `upper_bound`. Optional `from` sets value first.
+pub fn AnimationController.forward(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, from: Option<f64>) {
+    assert c.duration is .Some(_)
+    c.direction = .Forward
+    if from is .Some(v) {
+        c.set_value(mut s, v)
+    }
+    c.animate_to_internal(mut s, c.upper_bound, .None, CURVE_LINEAR)
+}
+
+/// Run backwards toward `lower_bound`. Optional `from` sets value first.
+pub fn AnimationController.reverse(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, from: Option<f64>) {
+    assert c.duration is .Some(_) || c.reverse_duration is .Some(_)
+    c.direction = .Reverse
+    if from is .Some(v) {
+        c.set_value(mut s, v)
+    }
+    c.animate_to_internal(mut s, c.lower_bound, .None, CURVE_LINEAR)
+}
+
+/// Drive from the current value to `target` with status Forward.
+pub fn AnimationController.animate_to(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, target: f64, duration: Option<pulse_foundation.Duration>, curve: Curve) {
+    assert c.duration is .Some(_) || duration is .Some(_)
+    c.direction = .Forward
+    c.animate_to_internal(mut s, target, duration, curve)
+}
+
+/// Drive with a physics simulation; status is Forward.
+pub fn AnimationController.animate_with(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, move sim: pulse_physics.Simulation) {
+    c.stop(mut s)
+    c.direction = .Forward
+    c.start_simulation(mut s, ControllerSimulation.Physics(sim))
+}
+
+/// Repeat between lower and upper bounds. `reverse` alternates direction.
+pub fn AnimationController.repeat(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, reverse: bool) {
+    c.repeat_ex(mut s, reverse, .None, .None, .None, .None)
+}
+
+/// `repeat` with optional min/max/period/count, matching Flutter's named args.
+pub fn AnimationController.repeat_ex(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, reverse: bool, min: Option<f64>, max: Option<f64>, period: Option<pulse_foundation.Duration>, count: Option<i64>) {
+    let lo = if min is .Some(v) { v } else { c.lower_bound }
+    let hi = if max is .Some(v) { v } else { c.upper_bound }
+    let p = if period is .Some(d) {
+        d
+    } else if c.duration is .Some(d) {
+        d
+    } else {
+        pulse_foundation.DURATION_ZERO
+    }
+    assert p.in_microseconds > 0
+    assert hi >= lo
+    assert hi <= c.upper_bound && lo >= c.lower_bound
+    if count is .Some(n) {
+        assert n > 0
+    }
+    c.stop(mut s)
+    let period_in_seconds = p.in_microseconds.to_f64() / pulse_foundation.MICROSECONDS_PER_SECOND.to_f64()
+    let initial_t = if hi == lo {
+        0.0
+    } else {
+        ((pulse_geometry.clamp_double(c.value, lo, hi) - lo) / (hi - lo)) * period_in_seconds
+    }
+    let exit = if count is .Some(n) {
+        n.to_f64() * period_in_seconds - initial_t
+    } else {
+        0.0
+    }
+    c.start_simulation(mut s, ControllerSimulation.Repeating {
+        min: lo,
+        max: hi,
+        reverse,
+        period_in_seconds,
+        initial_t,
+        count,
+        exit_time_in_seconds: exit,
+    })
+}
+
+fn interpolation_x(begin: f64, end: f64, duration_in_seconds: f64, curve: Curve, time: f64) -> f64 {
+    let t = pulse_geometry.clamp_double(time / duration_in_seconds, 0.0, 1.0)
+    if t == 0.0 {
+        begin
+    } else if t == 1.0 {
+        end
+    } else {
+        begin + (end - begin) * curve.transform(t)
+    }
+}
+
+fn repeating_eval(min: f64, max: f64, reverse: bool, period_in_seconds: f64, initial_t: f64, time: f64) -> (f64, AnimationDirection) {
+    let total = time + initial_t
+    let t = pulse_geometry.dart_rem(total / period_in_seconds, 1.0)
+    let cycle = pulse_geometry.dart_truncating_div(total, period_in_seconds).to_i64()
+    let playing_reverse = cycle % 2 != 0
+    // Dart `~/` on doubles truncates toward zero; cycle count uses that.
+    if reverse && playing_reverse {
+        (pulse_geometry.lerp_double(max, min, t), AnimationDirection.Reverse)
+    } else {
+        (pulse_geometry.lerp_double(min, max, t), AnimationDirection.Forward)
+    }
+}
+
+fn simulation_x(sim: ControllerSimulation, time: f64) -> f64 {
+    match sim {
+        .Interpolation { begin, end, duration_in_seconds, curve } => interpolation_x(begin, end, duration_in_seconds, curve, time),
+        .Repeating { min, max, reverse, period_in_seconds, initial_t, .. } => {
+            let pair = repeating_eval(min, max, reverse, period_in_seconds, initial_t, time)
+            pair.0
+        },
+        .Physics(s) => s.x(time),
+    }
+}
+
+fn simulation_dx(sim: ControllerSimulation, time: f64) -> f64 {
+    match sim {
+        .Interpolation { begin, end, duration_in_seconds, curve } => {
+            let epsilon = pulse_physics.TOLERANCE_DEFAULT.time
+            (interpolation_x(begin, end, duration_in_seconds, curve.clone(), time + epsilon) - interpolation_x(begin, end, duration_in_seconds, curve, time - epsilon)) / (2.0 * epsilon)
+        },
+        .Repeating { min, max, period_in_seconds, .. } => (max - min) / period_in_seconds,
+        .Physics(s) => s.dx(time),
+    }
+}
+
+fn simulation_is_done(sim: ControllerSimulation, time: f64) -> bool {
+    match sim {
+        .Interpolation { duration_in_seconds, .. } => time > duration_in_seconds,
+        .Repeating { count, exit_time_in_seconds, .. } => count is .Some(_) && time >= exit_time_in_seconds,
+        .Physics(s) => s.is_done(time),
+    }
+}
+
+/// Advance the controller from a ticker frame. Reports value/status changes.
+pub fn AnimationController.tick(mut c: AnimationController, mut s: pulse_scheduler.SchedulerBinding, frame_timestamp: pulse_foundation.Duration) -> AnimationTickResult {
+    let prev_value = c.value
+    let prev_status = c.status
+    if c.ticker.on_frame(mut s, frame_timestamp) is .Some(elapsed) {
+        c.last_elapsed = .Some(elapsed)
+        let seconds = elapsed.in_microseconds.to_f64() / pulse_foundation.MICROSECONDS_PER_SECOND.to_f64()
+        assert seconds >= 0.0
+        if c.simulation is .Some(sim) {
+            if sim is .Repeating { min, max, reverse, period_in_seconds, initial_t, .. } {
+                let pair = repeating_eval(min, max, reverse, period_in_seconds, initial_t, seconds)
+                c.value = pulse_geometry.clamp_double(pair.0, c.lower_bound, c.upper_bound)
+                c.direction = pair.1
+                if c.direction is .Forward {
+                    c.status = .Forward
+                } else {
+                    c.status = .Reverse
+                }
+            } else {
+                c.value = pulse_geometry.clamp_double(simulation_x(sim, seconds), c.lower_bound, c.upper_bound)
+            }
+            if simulation_is_done(sim, seconds) {
+                if c.direction is .Forward {
+                    c.status = .Completed
+                } else {
+                    c.status = .Dismissed
+                }
+                c.simulation = .None
+                c.last_elapsed = .None
+                c.ticker.stop(mut s, false)
+            }
+        }
+    }
+    AnimationTickResult {
+        value_changed: c.value != prev_value,
+        status_changed: c.status != prev_status,
+        value: c.value,
+        status: c.status,
+    }
+}
