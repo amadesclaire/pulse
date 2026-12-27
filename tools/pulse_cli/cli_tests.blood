@@ -84,6 +84,26 @@ test "parse_args: unknown flag is an error" {
     }
 }
 
+test "parse_args: unknown short flags are rejected" {
+    // Reviewer P2: `create -x --name valid` must not scaffold a `-x` directory.
+    assert parse_args(["create", "-x", "--name", "valid"]) is .Error { .. }
+    assert parse_args(["create", "-x"]) is .Error { .. }
+    assert parse_args(["create", "ok", "-x"]) is .Error { .. }
+    // build/run must not forward an unsupported short flag as the entry.
+    assert parse_args(["build", "-h"]) is .Error { .. }
+    assert parse_args(["run", "-h"]) is .Error { .. }
+    assert parse_args(["build", "-x"]) is .Error { .. }
+    assert parse_args(["run", "-x"]) is .Error { .. }
+    // The offending flag is named in the error.
+    let c = parse_args(["build", "-h"])
+    match c {
+        .Error { message } => assert message.contains("-h"),
+        _ => assert false
+    }
+    // Supported short flags still parse: -o takes a value for build.
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
+}
+
 test "parse_args: missing create directory is an error" {
     assert parse_args(["create"]) is .Error { .. }
     // A leading flag in the directory position is a missing directory, not a
@@ -105,6 +125,12 @@ test "parse_args: invalid package names are errors" {
     assert parse_args(["create", "my_app"]) is .Create { .. }
     assert parse_args(["create", "ok", "--name", "my.app"]) is .Create { .. }
     assert parse_args(["create", "ok", "--name", "_foo"]) is .Create { .. }
+    // The stdlib-reserved name `std` is rejected, both directory-derived and --name.
+    assert parse_args(["create", "std"]) is .Error { .. }
+    assert parse_args(["create", "ok", "--name", "std"]) is .Error { .. }
+    // But a dotted `std.foo` is a distinct package name and builds (reviewer P1).
+    assert parse_args(["create", "std.foo"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "std.foo"]) is .Create { .. }
 }
 
 test "parse_args: Blood reserved words are rejected as package names" {
@@ -347,6 +373,18 @@ test "is_blood_keyword covers every hard keyword and the wildcard" {
     assert !is_blood_keyword("type")
     assert !is_blood_keyword("app")
     assert !is_blood_keyword("my_app")
+}
+
+test "is_reserved_package_name and valid_package_name reject std" {
+    assert is_reserved_package_name("std")
+    assert !is_reserved_package_name("std.foo")
+    assert !is_reserved_package_name("stdx")
+    assert !is_reserved_package_name("app")
+    assert !valid_package_name("std")
+    // `std.foo` and `stdx` are distinct names that build cleanly (reviewer P1).
+    assert valid_package_name("std.foo")
+    assert valid_package_name("stdx")
+    assert invalid_name_message("std").contains("'std' is reserved")
 }
 
 test "invalid_name_message and already_exists_message" {

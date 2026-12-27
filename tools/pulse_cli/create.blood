@@ -62,20 +62,34 @@ pub fn is_blood_keyword(word: str) -> bool {
     }
 }
 
-/// Whether `name` is a legal Pulse app package name: every `.`-separated
-/// segment must be a valid Blood identifier (starts with an ASCII letter or
-/// `_`, then only ASCII letters, digits, or `_`) and must not be a Blood
-/// reserved word (`is_blood_keyword`). This is the intersection of Blood's
-/// package-name rule (`blood check` accepts `-` and `.`) and the stricter
-/// identifier-plus-keyword rule, so the generated `namespace <name>` and
-/// `entry: "<name>.main"` always compile. In particular it rejects the
+/// Whether `name` is a reserved package name that Blood itself owns. Blood
+/// mounts its standard library under the package name `std`, so a Pulse app
+/// named exactly `std` fails to build (`error: package 'std' is already mounted
+/// from the backing store`). A dotted name such as `std.foo` is a distinct
+/// package name and builds cleanly, so only the exact single-segment `std` is
+/// reserved.
+pub fn is_reserved_package_name(name: str) -> bool {
+    name == "std"
+}
+
+/// Whether `name` is a legal Pulse app package name: it must not be the
+/// reserved package name `std` (`is_reserved_package_name`), and every
+/// `.`-separated segment must be a valid Blood identifier (starts with an ASCII
+/// letter or `_`, then only ASCII letters, digits, or `_`) and must not be a
+/// Blood reserved word (`is_blood_keyword`). This is the intersection of
+/// Blood's package-name rule (`blood check` accepts `-` and `.`) and the
+/// stricter identifier-plus-keyword rule, so the generated `namespace <name>`
+/// and `entry: "<name>.main"` always compile. In particular it rejects the
 /// hyphenated folder names (`my-app`) that Blood's package rule alone allows,
-/// and the keyword names (`fn`, `test`, `_`) that would otherwise build a
-/// project that `blood build` rejects. Upstream:
+/// the keyword names (`fn`, `test`, `_`), and the stdlib-reserved `std` that
+/// would otherwise build a project that `blood build` rejects. Upstream:
 /// `create_base.dart:743 isValidPackageName` (identifier regex + keyword
 /// exclusion), `:667 _keywords`.
 pub fn valid_package_name(name: str) -> bool {
     if name.len() == 0 {
+        return false
+    }
+    if is_reserved_package_name(name) {
         return false
     }
     for seg in name.split(".") {
@@ -99,6 +113,9 @@ pub fn valid_package_name(name: str) -> bool {
 
 /// The human-readable usage error for an invalid package name.
 pub fn invalid_name_message(name: str) -> str {
+    if is_reserved_package_name(name) {
+        return "invalid package name 'std' ('std' is reserved for the Blood standard library)"
+    }
     let m = "invalid package name '"
     m.push(name)
     m.push("' (each '.' segment must start with an ASCII letter or '_', contain only ASCII letters, digits, or '_', and not be a Blood reserved word)")
