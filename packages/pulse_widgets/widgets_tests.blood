@@ -561,3 +561,154 @@ test "onTap: a handler whose State is not mounted is reported, not applied" {
     assert !b.has_scheduled_frame()
     assert b.take_callback_errors().is_empty()
 }
+
+// ---------------------------------------------------------------------------
+// Review r2 regressions: recognizer disposal and keyed StatefulHost replacement
+// ---------------------------------------------------------------------------
+
+priv fn swap_detector(i: u64) -> WidgetNode {
+    // A different key each time: the old GestureDetector element unmounts and a
+    // new one (with a new recognizer) mounts.
+    center(with_key(gesture_detector(7, sized_box(.Some(120.0), .Some(48.0), text("t"))), pulse_foundation.Key.ValueInt(i.to_i64())))
+}
+
+test "recognizer disposal: replacing a GestureDetector 50 times keeps one registered recognizer" {
+    // Review r2 finding 1: every replaced detector left its TapGestureRecognizer
+    // registered in GestureBinding (Flutter: OneSequenceGestureRecognizer.dispose,
+    // recognizer.dart L485; RawGestureDetectorState.dispose).
+    let b = WidgetsBinding.new()
+    b.attach_root(swap_detector(0))?
+    let _ = b.pump_frame(dt())?
+    assert b.registered_recognizer_count() == 1
+    let i: u64 = 1
+    while i <= 50 {
+        b.attach_root(swap_detector(i))?
+        let _ = b.pump_frame(dt())?
+        i = i + 1
+    }
+    assert b.registered_recognizer_count() == 1
+    assert b.live_recognizer_count(7) == 1
+    let events = down_up(mut b, pulse_geometry.Offset.new(400.0, 300.0))
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    // Unmounting the last detector leaves nothing registered.
+    b.attach_root(center(text("none")))?
+    assert b.registered_recognizer_count() == 0
+}
+
+priv fn nested_detectors(with_inner: bool) -> WidgetNode {
+    let leaf = sized_box(.Some(120.0), .Some(48.0), text("t"))
+    if with_inner {
+        return center(gesture_detector(1, gesture_detector(2, move leaf)))
+    }
+    center(gesture_detector(1, move leaf))
+}
+
+test "recognizer disposal: disposing the inner detector mid-gesture rejects it so the outer detector wins" {
+    // Flutter: dispose -> resolve(rejected) -> the arena's last member (outer)
+    // wins by default -> outer onTapDown; the pointer up then gives onTapUp/onTap.
+    // Before the fix the disposed inner recognizer stayed first in the arena,
+    // won the sweep, and the outer detector got nothing.
+    let b = WidgetsBinding.new()
+    b.attach_root(nested_detectors(true))?
+    let _ = b.pump_frame(dt())?
+    assert b.registered_recognizer_count() == 2
+    let pos = pulse_geometry.Offset.new(400.0, 300.0)
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    assert down.is_empty()
+    b.attach_root(nested_detectors(false))?
+    assert b.live_recognizer_count(2) == 0
+    // The disposed recognizer is only dropped from GestureBinding once no
+    // pointer is in flight.
+    assert b.registered_recognizer_count() == 2
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    assert tap_kinds(up) == tap_kind_list([.Down, .Up, .Tap])
+    for e in up {
+        assert e.action_id == 1
+    }
+    assert b.registered_recognizer_count() == 1
+    // A fresh tap on the outer detector still works after compaction (lay out the
+    // rebuilt tree first).
+    let _ = b.pump_frame(dt())?
+    let again = down_up(mut b, pos)
+    assert tap_kinds(again) == tap_kind_list([.Down, .Up, .Tap])
+    assert again[0].action_id == 1
+}
+
+test "recognizer disposal: a detector unmounted between down and up delivers no tap" {
+    let b = WidgetsBinding.new()
+    b.attach_root(center(gesture_detector(7, sized_box(.Some(120.0), .Some(48.0), text("t")))))?
+    let _ = b.pump_frame(dt())?
+    let pos = pulse_geometry.Offset.new(400.0, 300.0)
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    // Single arena member: it wins on close and onTapDown fires at once.
+    assert tap_kinds(down) == tap_kind_list([.Down])
+    b.attach_root(center(text("gone")))?
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    // BaseTapGestureRecognizer.rejectGesture after onTapDown -> onTapCancel.
+    assert tap_kinds(up) == tap_kind_list([.Cancel])
+    assert up[0].action_id == 7
+    assert b.registered_recognizer_count() == 0
+}
+
+priv fn keyed_host(k: str, state_id: u64) -> WidgetNode {
+    with_key(stateful_host(state_id, 99), key_str(k))
+}
+
+test "StatefulHost: keyed replacement reusing the same state_id mounts a fresh State" {
+    // Review r2 finding 2: [host(key A, state 9)] -> [host(key B, state 9)] failed
+    // InvalidState because the new element was inflated before the unmatched keyed
+    // child was removed. Flutter's updateChildren inflates the new child first and
+    // deactivates the old one afterwards; the key change gives a new State.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([keyed_host("A", 9)]))?
+    let _ = b.pump_frame(dt())?
+    let old_host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    b.set_state(9, add_one)?
+    let shown = b.pump_frame(dt())?
+    assert texts(shown.display_list) == str_list(["b"])
+    b.attach_root(column_min([keyed_host("B", 9)]))?
+    let new_host = b.host_element_for_state(9).unwrap_or(pulse_foundation.NODE_ID_NONE)
+    assert new_host != pulse_foundation.NODE_ID_NONE
+    assert new_host != old_host
+    assert b.element(old_host).is_none()
+    assert b.state(9) == .Some(0)
+    let f = b.pump_frame(dt())?
+    assert texts(f.display_list) == str_list(["a"])
+    b.set_state(9, add_one)?
+    let g = b.pump_frame(dt())?
+    assert texts(g.display_list) == str_list(["b"])
+}
+
+test "StatefulHost: a host moving to an earlier sibling subtree in one update keeps working" {
+    // The new host (first column) is inflated while the old one (second column) is
+    // still mounted; the old one unmounts later in the same pass.
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([column_min([text("x")]), column_min([stateful_host(9, 99)])]))?
+    let first = b.pump_frame(dt())?
+    assert texts(first.display_list) == str_list(["x", "a"])
+    b.attach_root(column_min([column_min([stateful_host(9, 99)]), column_min([text("y")])]))?
+    assert b.state(9) == .Some(0)
+    let second = b.pump_frame(dt())?
+    assert texts(second.display_list) == str_list(["a", "y"])
+    b.set_state(9, add_one)?
+    let third = b.pump_frame(dt())?
+    assert texts(third.display_list) == str_list(["b", "y"])
+}
+
+test "StatefulHost: two hosts left mounted on one state_id still fail InvalidState" {
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(99, StatefulWidgetSpec { initial_state: 0, build: toggle_build })
+    b.attach_root(column_min([keyed_host("A", 9)]))?
+    let outcome: u64 = try {
+        b.attach_root(column_min([keyed_host("B", 9), keyed_host("A", 9)]))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 3
+}

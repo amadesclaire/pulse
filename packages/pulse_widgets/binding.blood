@@ -74,12 +74,22 @@ pub struct WidgetsBinding {
     priv root_element: Option<pulse_foundation.NodeId>
     priv user_root: Option<pulse_foundation.NodeId>
     priv stateful_specs: Map<u64, StatefulWidgetSpec>
-    priv states: Map<u64, i64>
+    // State objects are owned per StatefulElement (Flutter `StatefulElement.state`);
+    // `host_of_state` is the `state_id` -> element alias used by set_state.
+    priv states: Map<pulse_foundation.NodeId, i64>
+    priv state_id_of_host: Map<pulse_foundation.NodeId, u64>
     priv host_of_state: Map<u64, pulse_foundation.NodeId>
     priv tap_handlers: Map<u64, TapHandler>
     priv callback_errors: Vec<pulse_foundation.FoundationError>
     priv recognizer_of_element: Map<pulse_foundation.NodeId, pulse_foundation.NodeId>
     priv action_of_recognizer: Map<pulse_foundation.NodeId, u64>
+    priv gesture_registrations: u64 = 0
+    priv disposed_recognizers: u64 = 0
+    priv active_pointers: Vec<u64>
+    priv pointer_downs: Map<u64, pulse_gestures.PointerEvent>
+    priv arena_members: Map<u64, Vec<pulse_foundation.NodeId>>
+    priv won_tap_down: Map<pulse_foundation.NodeId, bool>
+    priv deferred_taps: Vec<ActionTap>
     priv last_output: FrameOutput
     priv frame_number: u64 = 0
 }
@@ -112,12 +122,18 @@ pub fn WidgetsBinding.new() -> WidgetsBinding {
         root_element: .None,
         user_root: .None,
         stateful_specs: Map.new<u64, StatefulWidgetSpec>(),
-        states: Map.new<u64, i64>(),
+        states: Map.new<pulse_foundation.NodeId, i64>(),
+        state_id_of_host: Map.new<pulse_foundation.NodeId, u64>(),
         host_of_state: Map.new<u64, pulse_foundation.NodeId>(),
         tap_handlers: Map.new<u64, TapHandler>(),
         callback_errors: Vec.new<pulse_foundation.FoundationError>(),
         recognizer_of_element: Map.new<pulse_foundation.NodeId, pulse_foundation.NodeId>(),
         action_of_recognizer: Map.new<pulse_foundation.NodeId, u64>(),
+        active_pointers: Vec.new<u64>(),
+        pointer_downs: Map.new<u64, pulse_gestures.PointerEvent>(),
+        arena_members: Map.new<u64, Vec<pulse_foundation.NodeId>>(),
+        won_tap_down: Map.new<pulse_foundation.NodeId, bool>(),
+        deferred_taps: Vec.new<ActionTap>(),
         last_output: FrameOutput {
             display_list: empty_display_list(),
             semantics_update: empty_semantics(),
@@ -161,6 +177,12 @@ pub fn WidgetsBinding.live_recognizer_count(b: WidgetsBinding, action_id: u64) -
     n
 }
 
+/// TapGestureRecognizers currently registered in the GestureBinding: the live
+/// ones plus disposed ones still waiting for the in-flight pointers to end.
+pub fn WidgetsBinding.registered_recognizer_count(b: WidgetsBinding) -> u64 {
+    b.gesture_registrations
+}
+
 pub fn WidgetsBinding.recognizer_live(b: WidgetsBinding, action_id: u64) -> bool {
     b.live_recognizer_count(action_id) > 0
 }
@@ -177,7 +199,10 @@ pub fn WidgetsBinding.register_tap_handler(mut b: WidgetsBinding, action_id: u64
 
 /// Current State value, if a host for `state_id` is mounted.
 pub fn WidgetsBinding.state(b: WidgetsBinding, state_id: u64) -> Option<i64> {
-    b.states.lookup(state_id)
+    let .Some(element_id) = b.host_of_state.lookup(state_id) else {
+        return .None
+    }
+    b.states.lookup(element_id)
 }
 
 /// StatefulElement that owns `state_id`, if mounted.
@@ -189,13 +214,13 @@ pub fn WidgetsBinding.host_element_for_state(b: WidgetsBinding, state_id: u64) -
 /// schedule a frame. Fails `Disposed` when no mounted host owns `state_id`
 /// (Flutter: "setState() called after dispose()").
 pub fn WidgetsBinding.set_state(mut b: WidgetsBinding, state_id: u64, update: fn(i64) -> i64) fails { pulse_foundation.FoundationError } {
-    let .Some(current) = b.states.lookup(state_id) else {
-        fail pulse_foundation.FoundationError.Disposed
-    }
     let .Some(element_id) = b.host_of_state.lookup(state_id) else {
         fail pulse_foundation.FoundationError.Disposed
     }
-    b.states.insert(state_id, update(current))
+    let .Some(current) = b.states.lookup(element_id) else {
+        fail pulse_foundation.FoundationError.Disposed
+    }
+    b.states.insert(element_id, update(current))
     b.mark_state_dirty(element_id)
 }
 
@@ -268,6 +293,8 @@ pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode
         }
         sync_render_children(mut b, view_id)?
     }
+    check_unique_state_owners(b)?
+    compact_gestures_if_idle(mut b)
     b.scheduler.schedule_frame()
 }
 
@@ -349,6 +376,8 @@ pub fn WidgetsBinding.build_scope(mut b: WidgetsBinding) -> Vec<pulse_foundation
         }
     }
     b.build_owner.clear_dirty()
+    check_unique_state_owners(b)?
+    compact_gestures_if_idle(mut b)
     rebuilt
 }
 
@@ -362,24 +391,163 @@ pub fn WidgetsBinding.rebuild_dirty_now(mut b: WidgetsBinding) -> Vec<pulse_foun
 // ---------------------------------------------------------------------------
 
 /// Hit-test the render tree, dispatch through GestureBinding, and map tap
-/// targets onto GestureDetector action ids.
+/// targets onto GestureDetector action ids. Tap callbacks produced while a
+/// recognizer was being disposed (during a rebuild) are delivered first.
 pub fn WidgetsBinding.handle_pointer_event(mut b: WidgetsBinding, event: pulse_gestures.PointerEvent) -> Vec<ActionTap> {
     let hit = b.pipeline.hit_test(event.position)
+    note_pointer_before_dispatch(mut b, event, hit)
     let taps = b.gestures.dispatch_pointer_event(event, .Some(move hit))
-    let out = Vec.new<ActionTap>()
+    let out = std.mem.take(mut b.deferred_taps)
+    for t in out {
+        if t.kind == .Tap {
+            invoke_tap_handler(mut b, t.action_id)
+        }
+    }
     for tap in taps {
-        let target = tap_target(tap)
         // Each GestureDetector element owns its own recognizer; a recognizer is
         // live exactly while its element is mounted (unmount drops the entry).
-        if b.action_of_recognizer.lookup(target) is .Some(action_id) {
-            let kind = tap_kind(tap)
-            out.push(ActionTap { action_id, kind, event: tap })
-            if kind == .Tap {
-                invoke_tap_handler(mut b, action_id)
+        let mapped = map_tap(mut b, tap)
+        if mapped is .Some(t) {
+            out.push(t.clone())
+            if t.kind == .Tap {
+                invoke_tap_handler(mut b, t.action_id)
             }
         }
     }
+    if event.kind == .Up || event.kind == .Cancel {
+        b.active_pointers.retain { p => p != event.pointer }
+        let _ = b.pointer_downs.remove(event.pointer)
+        let _ = b.arena_members.remove(event.pointer)
+    }
+    compact_gestures_if_idle(mut b)
     out
+}
+
+/// Map a recognizer's TapEvent to its GestureDetector action, tracking whether
+/// the recognizer has won and sent onTapDown (BaseTapGestureRecognizer
+/// `_wonArenaForPrimaryPointer`; with no press deadline, onTapDown is sent
+/// exactly when the arena is won, and onTap / onTapCancel reset it).
+priv fn map_tap(mut b: WidgetsBinding, tap: pulse_gestures.TapEvent) -> Option<ActionTap> {
+    let target = tap_target(tap)
+    let .Some(action_id) = b.action_of_recognizer.lookup(target) else {
+        return .None
+    }
+    let kind = tap_kind(tap)
+    match kind {
+        .Down => {
+            b.won_tap_down.insert(target, true)
+        },
+        .Tap | .Cancel => {
+            let _ = b.won_tap_down.remove(target)
+        },
+        .Up => {},
+    }
+    .Some(ActionTap { action_id, kind, event: tap })
+}
+
+/// Bookkeeping needed to dispose a recognizer mid-gesture with the public
+/// GestureBinding API. `arena_members[pointer]` lists recognizers known to be in
+/// that pointer's arena: recorded only for a primary-button down while no other
+/// pointer is in flight (every recognizer is then `ready` and joins), and dropped
+/// as soon as a move passes kTouchSlop or changes buttons (all members then reject
+/// themselves together, so the arena is gone or membership is no longer certain).
+priv fn note_pointer_before_dispatch(mut b: WidgetsBinding, event: pulse_gestures.PointerEvent, hit: pulse_gestures.HitTestResult) {
+    match event.kind {
+        .Down => {
+            if b.active_pointers.is_empty() && event.buttons == pulse_gestures.K_PRIMARY_BUTTON {
+                let members = Vec.new<pulse_foundation.NodeId>()
+                for entry in hit.path() {
+                    if b.action_of_recognizer.contains(entry.target) {
+                        members.push(entry.target)
+                    }
+                }
+                b.arena_members.insert(event.pointer, move members)
+            }
+            if !b.active_pointers.contains(event.pointer) {
+                b.active_pointers.push(event.pointer)
+            }
+            b.pointer_downs.insert(event.pointer, event)
+        },
+        .Move => {
+            if b.pointer_downs.lookup(event.pointer) is .Some(down) {
+                let past_slop = event.position.sub(down.position).distance() > pulse_gestures.K_TOUCH_SLOP
+                if past_slop || event.buttons != down.buttons {
+                    let _ = b.arena_members.remove(event.pointer)
+                }
+            }
+        },
+        .Up | .Cancel => {},
+    }
+}
+
+/// `GestureRecognizer.dispose` for the recognizer of an unmounting GestureDetector
+/// (RawGestureDetectorState.dispose -> OneSequenceGestureRecognizer.dispose,
+/// gestures/recognizer.dart L485): `BaseTapGestureRecognizer.resolve(rejected)`
+/// sends onTapCancel if it had won, then every open arena entry is rejected so the
+/// remaining members can win. Resulting callbacks are queued and delivered at the
+/// start of the next pointer dispatch. The recognizer is removed from the
+/// GestureBinding once no pointer is in flight (`compact_gestures_if_idle`); until
+/// then it has no action mapping, so nothing it emits reaches the app.
+priv fn dispose_recognizer(mut b: WidgetsBinding, rid: pulse_foundation.NodeId) {
+    if b.won_tap_down.lookup(rid).is_some() {
+        if b.action_of_recognizer.lookup(rid) is .Some(action_id) {
+            b.deferred_taps.push(ActionTap {
+                action_id,
+                kind: .Cancel,
+                event: pulse_gestures.TapEvent.OnTapCancel { target: rid },
+            })
+        }
+        let _ = b.won_tap_down.remove(rid)
+    }
+    let pointers = b.active_pointers.clone()
+    for p in pointers {
+        let .Some(members) = b.arena_members.lookup(p) else {
+            continue
+        }
+        if !members.contains(rid) {
+            continue
+        }
+        let rest = Vec.new<pulse_foundation.NodeId>()
+        for m in members {
+            if m != rid {
+                rest.push(m)
+            }
+        }
+        b.arena_members.insert(p, move rest)
+        let taps = b.gestures.resolve_arena(p, rid, pulse_gestures.GestureDisposition.Rejected)
+        for tap in taps {
+            // The disposed recognizer was rejected after winning nothing, so it
+            // emits no callbacks here; other members may win and send onTapDown.
+            if tap_target(tap) != rid {
+                if map_tap(mut b, tap) is .Some(t) {
+                    b.deferred_taps.push(t)
+                }
+            }
+        }
+    }
+    let _ = b.action_of_recognizer.remove(rid)
+    b.disposed_recognizers = b.disposed_recognizers + 1
+}
+
+/// Drop disposed recognizers from the GestureBinding. pulse_gestures has no
+/// unregister API, so when no pointer is in flight (every recognizer is idle and
+/// equivalent to a fresh one) the binding is rebuilt from the live recognizers.
+priv fn compact_gestures_if_idle(mut b: WidgetsBinding) {
+    if b.disposed_recognizers == 0 || !b.active_pointers.is_empty() {
+        return
+    }
+    let fresh = pulse_gestures.GestureBinding.new()
+    let n: u64 = 0
+    for eid in b.recognizer_of_element.keys_view() {
+        if b.recognizer_of_element.lookup(eid) is .Some(rid) {
+            fresh.register_tap(pulse_gestures.TapGestureRecognizer.new(rid))
+            n = n + 1
+        }
+    }
+    b.gestures = fresh
+    b.gesture_registrations = n
+    b.disposed_recognizers = 0
+    b.won_tap_down = Map.new<pulse_foundation.NodeId, bool>()
 }
 
 /// GestureDetector.onTap -> registered handler -> setState. Like Flutter's
@@ -497,8 +665,8 @@ priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails 
             mount_widget_children(mut b, id, widget)?
         },
         .GestureDetector { action_id, .. } => {
-            mount_gesture(mut b, id, action_id)
             create_and_attach_render(mut b, id, widget)?
+            mount_gesture(mut b, id, action_id)
             mount_widget_children(mut b, id, widget)?
         },
         .Container { .. } => {
@@ -518,39 +686,72 @@ priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails 
     b.elements.insert(id, Element { dirty: false, ..after })
 }
 
+/// The recognizer's arena/hit-test identity is the detector's own
+/// RenderPointerListener id (Flutter: the render object is the HitTestTarget that
+/// forwards the down to `recognizer.addPointer`). Render ids are allocated by the
+/// PipelineOwner and never reused, so they cannot collide with another hit-test
+/// entry. (Allocating them from the element IdGen did collide with render node ids,
+/// putting one recognizer into the arena twice.)
 priv fn mount_gesture(mut b: WidgetsBinding, id: pulse_foundation.NodeId, action_id: u64) {
-    let recognizer_id = b.ids.alloc()
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    let recognizer_id = el.render_object_id.unwrap_or(pulse_foundation.NODE_ID_NONE)
     b.gestures.register_tap(pulse_gestures.TapGestureRecognizer.new(recognizer_id))
+    b.gesture_registrations = b.gesture_registrations + 1
     b.recognizer_of_element.insert(id, recognizer_id)
     b.action_of_recognizer.insert(recognizer_id, action_id)
 }
 
-/// StatefulElement build: createState/initState on first build, then
-/// `State.build`. Fails `NotFound` when no StatefulWidgetSpec is registered for
-/// `tag`, and `InvalidState` when another mounted host already owns `state_id`.
+/// StatefulElement build: createState/initState on the element's first build,
+/// then `State.build`. Fails `NotFound` when no StatefulWidgetSpec is registered
+/// for `tag`.
+///
+/// The State belongs to the element. During one reconciliation pass a new host
+/// may be inflated before the element it replaces is unmounted (Flutter's
+/// `updateChildren` inflates new children before deactivating unmatched keyed
+/// ones; a host can also move to an earlier sibling subtree). The newest host
+/// then takes the `state_id` alias with a fresh State. Two hosts still mounted on
+/// one `state_id` at the end of the pass fail `InvalidState`
+/// (`check_unique_state_owners`).
 priv fn host_build(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, state_id: u64, tag: u64) -> WidgetNode fails { pulse_foundation.FoundationError } {
     let .Some(spec) = b.stateful_specs.lookup(tag) else {
         fail pulse_foundation.FoundationError.NotFound
     }
-    if b.host_of_state.lookup(state_id) is .Some(owner) {
-        if owner != element_id && b.elements.contains(owner) {
-            fail pulse_foundation.FoundationError.InvalidState
-        }
+    if !b.states.contains(element_id) {
+        b.states.insert(element_id, spec.initial_state)
     }
-    if !b.states.contains(state_id) {
-        b.states.insert(state_id, spec.initial_state)
-    }
+    b.state_id_of_host.insert(element_id, state_id)
     b.host_of_state.insert(state_id, element_id)
-    let state = b.states.lookup(state_id).unwrap_or(spec.initial_state)
+    let state = b.states.lookup(element_id).unwrap_or(spec.initial_state)
     let build = spec.build
     build(state)
 }
 
-/// `State.dispose` for the State owned by `element_id`.
+/// `State.dispose` for the State owned by `element_id`. If another mounted host
+/// still uses `state_id`, the alias moves to it.
 priv fn dispose_host_state(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, state_id: u64) {
+    let _ = b.states.remove(element_id)
+    let _ = b.state_id_of_host.remove(element_id)
     if b.host_of_state.lookup(state_id) is .Some(owner) && owner == element_id {
         let _ = b.host_of_state.remove(state_id)
-        let _ = b.states.remove(state_id)
+        for other in b.state_id_of_host.keys_view() {
+            if b.state_id_of_host.lookup(other) is .Some(sid) && sid == state_id {
+                b.host_of_state.insert(state_id, other)
+            }
+        }
+    }
+}
+
+/// End of a reconciliation pass (Flutter `finalizeTree` point): each `state_id`
+/// must be owned by at most one mounted StatefulHost.
+priv fn check_unique_state_owners(b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    let seen = Map.new<u64, bool>()
+    for eid in b.state_id_of_host.keys_view() {
+        if b.state_id_of_host.lookup(eid) is .Some(sid) {
+            if seen.contains(sid) {
+                fail pulse_foundation.FoundationError.InvalidState
+            }
+            seen.insert(sid, true)
+        }
     }
 }
 
@@ -1022,11 +1223,8 @@ priv fn unmount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fail
         unmount_element(mut b, child)?
     }
     if b.recognizer_of_element.lookup(id) is .Some(rid) {
-        // BLOCKER (see docs/evidence/T-009.md): pulse_gestures.GestureBinding has no
-        // unregister API, so the TapGestureRecognizer itself stays registered there.
-        // Dropping the mapping makes it unreachable from dispatch and hit testing.
-        let _ = b.action_of_recognizer.remove(rid)
         let _ = b.recognizer_of_element.remove(id)
+        dispose_recognizer(mut b, rid)
     }
     if b.widgets.lookup(id) is .Some(w) {
         if w.kind is .StatefulHost { state_id, .. } {
