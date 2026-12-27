@@ -51,16 +51,16 @@ test "parse_args: test forwards all args" {
 }
 
 test "parse_args: build forwards mode, output, entry" {
-    assert parse_args(["build"]) is .Build { release: false, out: .None, entry: .None }
-    assert parse_args(["build", "--release"]) is .Build { release: true, out: .None, entry: .None }
-    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
-    assert parse_args(["build", "app.main"]) is .Build { release: false, out: .None, entry: .Some("app.main") }
-    assert parse_args(["build", "--release", "-o", "out.bin", "app.main"]) is .Build { release: true, out: .Some("out.bin"), entry: .Some("app.main") }
+    assert parse_args(["build"]) is .Build { release: false, out: .None, entry: .None, target: .None }
+    assert parse_args(["build", "--release"]) is .Build { release: true, out: .None, entry: .None, target: .None }
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None, target: .None }
+    assert parse_args(["build", "app.main"]) is .Build { release: false, out: .None, entry: .Some("app.main"), target: .None }
+    assert parse_args(["build", "--release", "-o", "out.bin", "app.main"]) is .Build { release: true, out: .Some("out.bin"), entry: .Some("app.main"), target: .None }
 }
 
 test "parse_args: run forwards entry" {
-    assert parse_args(["run"]) is .Run { entry: .None }
-    assert parse_args(["run", "app.main"]) is .Run { entry: .Some("app.main") }
+    assert parse_args(["run"]) is .Run { entry: .None, hot: true }
+    assert parse_args(["run", "app.main"]) is .Run { entry: .Some("app.main"), hot: true }
 }
 
 test "parse_args: unknown command is an error" {
@@ -101,7 +101,7 @@ test "parse_args: unknown short flags are rejected" {
         _ => assert false
     }
     // Supported short flags still parse: -o takes a value for build.
-    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None }
+    assert parse_args(["build", "-o", "out.bin"]) is .Build { release: false, out: .Some("out.bin"), entry: .None, target: .None }
 }
 
 test "parse_args: missing create directory is an error" {
@@ -495,4 +495,63 @@ test "create_project writes a scaffold in a real temp directory" {
         let t = std.sys.Fs.read_text(std.path.join(dir, "app_tests.blood"))?
         assert t.contains("starter smoke test")
     }
+}
+
+// -----------------------------------------------------------------------------
+// T-039: hot reload, packaging, inspect
+// -----------------------------------------------------------------------------
+
+test "parse_args: run --hot and --no-hot" {
+    assert parse_args(["run", "--hot"]) is .Run { entry: .None, hot: true }
+    assert parse_args(["run", "--no-hot", "app.main"]) is .Run { entry: .Some("app.main"), hot: false }
+    assert parse_args(["run", "app.main", "--hot"]) is .Run { entry: .Some("app.main"), hot: true }
+}
+
+test "parse_args: reload attach inspect packaging targets" {
+    assert parse_args(["reload"]) is .Reload { entry: .None }
+    assert parse_args(["reload", "app.main"]) is .Reload { entry: .Some("app.main") }
+    assert parse_args(["attach"]) is .Attach
+    assert parse_args(["inspect"]) is .Inspect { rpc: .None }
+    assert parse_args(["inspect", "--rpc", "{\"jsonrpc\":\"2.0\",\"method\":\"getVM\",\"id\":\"1\"}"]) is .Inspect { rpc: .Some("{\"jsonrpc\":\"2.0\",\"method\":\"getVM\",\"id\":\"1\"}") }
+    assert parse_args(["build", "macos"]) is .Build { release: false, out: .None, entry: .None, target: .Some("macos") }
+    assert parse_args(["build", "--release", "apk"]) is .Build { release: true, out: .None, entry: .None, target: .Some("apk") }
+    assert parse_args(["build", "web", "-o", "dist"]) is .Build { release: false, out: .Some("dist"), entry: .None, target: .Some("web") }
+}
+
+test "parse_args: unknown packaging target is an error" {
+    let c = parse_args(["build", "fuchsia"])
+    match c {
+        .Error { message } => assert message.contains("fuchsia"),
+        _ => assert false,
+    }
+}
+
+test "help_text lists reload attach inspect" {
+    let h = help_text()
+    assert h.contains("reload")
+    assert h.contains("attach")
+    assert h.contains("inspect")
+    assert help_text_for("reload").contains("hot reload")
+    assert help_text_for("build").contains("macos")
+}
+
+test "hot_reload_argv emits a dylib like the Pulse architecture note" {
+    assert hot_reload_argv(.None) == ["blood", "build", "--dev", "--emit", "dylib"]
+    assert hot_reload_argv(.Some("app.main")) == ["blood", "build", "--dev", "--emit", "dylib", "app.main"]
+}
+
+test "package_argv and artifact layout for macos apk web" {
+    assert package_build_argv("macos", true, .None, .Some("app.main")) == ["blood", "build", "--release", "app.main"]
+    assert artifact_dir("macos", .None) == "build/macos"
+    assert artifact_dir("apk", .Some("dist")) == "dist"
+    assert artifact_binary_name("macos") == "app"
+    assert artifact_binary_name("windows") == "app.exe"
+    assert artifact_binary_name("web") == "app.wasm"
+}
+
+test "hot_reload_messages are reloadSources then ext.flutter.reassemble" {
+    let seq = hot_reload_messages("isolates/1")
+    assert seq.len() == 2
+    assert seq[0].contains("reloadSources")
+    assert seq[1].contains("ext.flutter.reassemble")
 }

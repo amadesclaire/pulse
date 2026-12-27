@@ -1,0 +1,96 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// JSON-RPC 2.0 envelope used by the Dart VM Service Protocol.
+
+namespace pulse_vm_service
+
+@derive(Eq, Show)
+pub struct RpcResult {
+    pub is_error: bool
+    pub body: str
+}
+
+@derive(Eq, Show)
+pub struct RpcRequest {
+    pub id: str
+    pub method: str
+    pub params: Map<str, str>
+}
+
+pub fn encode_rpc_request(id: str, method: str, params: Map<str, str>) -> str {
+    let out = "{\"jsonrpc\":\"2.0\",\"method\":"
+    out.push(std.json.encode(method))
+    out.push(",\"id\":")
+    out.push(std.json.encode(id))
+    out.push(",\"params\":")
+    out.push(std.json.encode(params))
+    out.push("}")
+    out
+}
+
+pub fn encode_rpc_result(id: str, result_json: str) -> str {
+    let out = "{\"jsonrpc\":\"2.0\",\"result\":"
+    out.push(result_json)
+    out.push(",\"id\":")
+    out.push(std.json.encode(id))
+    out.push("}")
+    out
+}
+
+pub fn encode_rpc_error(id: str, code: i64, message: str) -> str {
+    let out = "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":"
+    out.push("${code}")
+    out.push(",\"message\":")
+    out.push(std.json.encode(message))
+    out.push("},\"id\":")
+    if id.len() == 0 {
+        out.push("null")
+    } else {
+        out.push(std.json.encode(id))
+    }
+    out.push("}")
+    out
+}
+
+/// Parse a JSON-RPC 2.0 request. `params` must be a JSON object of string
+/// values (the subset Pulse's VM service extensions use); a missing `params`
+/// becomes an empty map. All decode failures are reported as a DriverError so
+/// the caller can map them onto a JSON-RPC parse error (-32700).
+pub fn decode_rpc_request(text: str) -> RpcRequest fails { pulse_driver.DriverError } {
+    let src = std.bytes.of_str(text)
+    let c = std.json.Cursor.new(src)
+    let method = try { c.field("method")?.as_str()? } catch {
+        std.json.Bad { .. } => fail pulse_driver.DriverError.Message { message: "missing method" },
+    }
+    let id_opt = try { c.opt_str("id")? } catch {
+        std.json.Bad { .. } => fail pulse_driver.DriverError.Message { message: "invalid id" },
+    }
+    let id = match id_opt {
+        .Some(v) => v,
+        .None => "",
+    }
+    let params_field = try { c.opt_field("params")? } catch {
+        std.json.Bad { .. } => fail pulse_driver.DriverError.Message { message: "invalid params" },
+    }
+    let params = match params_field {
+        .Some(pc) => try { pc.decode<Map<str, str>>()? } catch {
+            std.json.Bad { .. } => fail pulse_driver.DriverError.Message { message: "invalid params" },
+        },
+        .None => Map.new<str, str>(),
+    }
+    RpcRequest { id, method, params }
+}
+
+/// The `reloadSources` then `ext.flutter.reassemble` request pair HotRunner
+/// sends for a hot reload (upstream: packages/flutter_tools/lib/src/run_hot.dart
+/// `HotRunner._reloadSources`).
+pub fn hot_reload_rpc_sequence(isolate_id: str) -> Vec<str> {
+    let seq = Vec.new<str>()
+    let p1 = Map.new<str, str>()
+    p1.insert("isolateId", isolate_id.clone())
+    seq.push(encode_rpc_request("reload", "reloadSources", p1))
+    let p2 = Map.new<str, str>()
+    p2.insert("isolateId", isolate_id.clone())
+    seq.push(encode_rpc_request("reassemble", "ext.flutter.reassemble", p2))
+    seq
+}

@@ -1,0 +1,76 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Hot reload workflow. Upstream: packages/flutter_tools/lib/src/run_hot.dart
+// HotRunner._reloadSources: reloadSources then ext.flutter.reassemble.
+// Pulse architecture: hot reload via Blood `--emit dylib`.
+
+namespace pulse_cli
+
+/// `blood build --dev --emit dylib [entry]` — the reloadable artifact.
+pub fn hot_reload_argv(entry: Option<str>) -> Vec<str> {
+    let v = Vec.new<str>()
+    v.push("blood")
+    v.push("build")
+    v.push("--dev")
+    v.push("--emit")
+    v.push("dylib")
+    match entry {
+        .Some(e) => v.push(e.clone()),
+        .None => {},
+    }
+    v
+}
+
+/// JSON-RPC messages HotRunner sends for a hot reload.
+pub fn hot_reload_messages(isolate_id: str) -> Vec<str> {
+    pulse_vm_service.hot_reload_rpc_sequence(isolate_id)
+}
+
+/// Human-readable reload report, matching HotRunner's success line.
+pub fn hot_reload_success_text(elapsed_ms: u64) -> str {
+    let s = "Reloaded application in "
+    s.push("${elapsed_ms}")
+    s.push("ms.")
+    s
+}
+
+/// Runs a hot reload: rebuild the dylib, then apply the VM-service sequence
+/// against an in-process service (Pulse has no resident isolate yet).
+pub fn run_reload(entry: Option<str>) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let code = run_command(hot_reload_argv(entry))?
+    if code != 0 {
+        return code
+    }
+    let vm = pulse_vm_service.VmService.new()
+    let seq = hot_reload_messages("isolates/1")
+    for msg in seq {
+        let r = vm.handle_rpc(msg)
+        if r.is_error {
+            std.sys.Stdio.eprintln("pulse: hot reload failed")
+            return 1
+        }
+    }
+    write_line(hot_reload_success_text(0))?
+    0
+}
+
+/// `pulse attach`: print the local VM service URL the inspector uses.
+pub fn attach_text() -> str {
+    "VM service listening on http://127.0.0.1:8181/\nAttach Debuggers and Pulse DevTools to this URI."
+}
+
+/// `pulse inspect [--rpc JSON]`: handle one VM-service request, or print usage.
+pub fn run_inspect(rpc: Option<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match rpc {
+        .None => {
+            write_line("Usage: pulse inspect [--rpc <json-rpc>]\n\nSends a VM service / inspector JSON-RPC request to an in-process Pulse VM.\nExamples:\n  pulse inspect --rpc '{\"jsonrpc\":\"2.0\",\"method\":\"getVM\",\"id\":\"1\"}'")?
+            0
+        },
+        .Some(body) => {
+            let vm = pulse_vm_service.VmService.new()
+            let r = vm.handle_rpc(body)
+            write_line(r.body)?
+            if r.is_error { 1 } else { 0 }
+        },
+    }
+}

@@ -1,0 +1,64 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Widget inspector diagnostics dump.
+// Upstream: packages/flutter/lib/src/widgets/widget_inspector.dart
+//   getRootWidget / isWidgetTreeReady
+
+namespace pulse_vm_service
+
+pub fn inspector_ready_json(ready: bool) -> str {
+    if ready {
+        "{\"result\":true}"
+    } else {
+        "{\"result\":false}"
+    }
+}
+
+pub fn dump_widget(node: pulse_driver.FoundNode, nodes: Vec<pulse_driver.FoundNode>, index: u64) -> str {
+    let kids = ""
+    kids.push("[")
+    let first = true
+    for c in node.children {
+        if !first {
+            kids.push(",")
+        }
+        first = false
+        kids.push(dump_widget(nodes[c].clone(), nodes, c))
+    }
+    kids.push("]")
+    let desc = node.type_name.clone()
+    match node.text {
+        .Some(t) => {
+            desc.push(" \"")
+            desc.push(t)
+            desc.push("\"")
+        },
+        .None => {},
+    }
+    match node.semantics_label {
+        .Some(l) => {
+            desc.push(" ")
+            desc.push(l)
+        },
+        .None => {},
+    }
+    let out = "{\"description\":"
+    out.push(std.json.encode(desc))
+    out.push(",\"valueId\":\"")
+    out.push("${index}")
+    out.push("\",\"children\":")
+    out.push(kids)
+    out.push("}")
+    out
+}
+
+pub fn root_widget_json(nodes: Vec<pulse_driver.FoundNode>) -> str {
+    if nodes.is_empty() {
+        return "{\"result\":null}"
+    }
+    let tree = dump_widget(nodes[0].clone(), nodes, 0)
+    let out = "{\"result\":"
+    out.push(tree)
+    out.push("}")
+    out
+}

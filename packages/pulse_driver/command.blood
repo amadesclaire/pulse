@@ -1,0 +1,286 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Upstream: packages/flutter_driver/lib/src/common/{message,health,gesture,text,geometry,wait,find,render_tree}.dart
+
+namespace pulse_driver
+
+@derive(Copy, Eq, Show)
+pub enum HealthStatus {
+    Ok,
+    Bad,
+}
+
+@derive(Copy, Eq, Show)
+pub enum OffsetType {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    Center,
+}
+
+@derive(Copy, Eq, Show)
+pub enum WaitCondition {
+    NoTransientCallbacks,
+    NoPendingFrame,
+    FirstFrameRasterized,
+    NoPendingPlatformMessages,
+}
+
+/// Flutter Driver `Command`. Timeout is milliseconds, matching Command.serialize.
+@derive(Eq, Show)
+pub enum Command {
+    GetHealth { timeout_ms: Option<i64> },
+    Tap { finder: Finder, timeout_ms: Option<i64> },
+    WaitFor { finder: Finder, timeout_ms: Option<i64> },
+    WaitForAbsent { finder: Finder, timeout_ms: Option<i64> },
+    WaitForTappable { finder: Finder, timeout_ms: Option<i64> },
+    GetText { finder: Finder, timeout_ms: Option<i64> },
+    EnterText { text: str, timeout_ms: Option<i64> },
+    GetOffset { finder: Finder, offset_type: OffsetType, timeout_ms: Option<i64> },
+    Scroll { finder: Finder, dx: f64, dy: f64, duration_us: i64, frequency: i64, timeout_ms: Option<i64> },
+    WaitForCondition { condition: WaitCondition, timeout_ms: Option<i64> },
+    GetRenderTree { timeout_ms: Option<i64> },
+    SetTextEntryEmulation { enabled: bool, timeout_ms: Option<i64> },
+}
+
+pub fn command_kind(c: Command) -> str {
+    match c {
+        .GetHealth { .. } => "get_health",
+        .Tap { .. } => "tap",
+        .WaitFor { .. } => "waitFor",
+        .WaitForAbsent { .. } => "waitForAbsent",
+        .WaitForTappable { .. } => "waitForTappable",
+        .GetText { .. } => "get_text",
+        .EnterText { .. } => "enter_text",
+        .GetOffset { .. } => "get_offset",
+        .Scroll { .. } => "scroll",
+        .WaitForCondition { .. } => "waitForCondition",
+        .GetRenderTree { .. } => "get_render_tree",
+        .SetTextEntryEmulation { .. } => "set_text_entry_emulation",
+    }
+}
+
+/// `GetHealth.requiresRootWidgetAttached` is false; `FirstFrameRasterized` too.
+pub fn command_requires_root(c: Command) -> bool {
+    match c {
+        .GetHealth { .. } => false,
+        .WaitForCondition { condition: .FirstFrameRasterized, .. } => false,
+        _ => true,
+    }
+}
+
+pub fn offset_type_name(t: OffsetType) -> str {
+    match t {
+        .TopLeft => "topLeft",
+        .TopRight => "topRight",
+        .BottomLeft => "bottomLeft",
+        .BottomRight => "bottomRight",
+        .Center => "center",
+    }
+}
+
+pub fn parse_offset_type(name: str) -> OffsetType fails { DriverError } {
+    match name {
+        "topLeft" => OffsetType.TopLeft,
+        "topRight" => OffsetType.TopRight,
+        "bottomLeft" => OffsetType.BottomLeft,
+        "bottomRight" => OffsetType.BottomRight,
+        "center" => OffsetType.Center,
+        other => {
+            let m = "Invalid enum value "
+            m.push(other)
+            fail DriverError.Message { message: m }
+        },
+    }
+}
+
+pub fn wait_condition_name(c: WaitCondition) -> str {
+    match c {
+        .NoTransientCallbacks => "NoTransientCallbacksCondition",
+        .NoPendingFrame => "NoPendingFrameCondition",
+        .FirstFrameRasterized => "FirstFrameRasterizedCondition",
+        .NoPendingPlatformMessages => "NoPendingPlatformMessagesCondition",
+    }
+}
+
+pub fn parse_wait_condition(name: str) -> WaitCondition fails { DriverError } {
+    match name {
+        "NoTransientCallbacksCondition" => WaitCondition.NoTransientCallbacks,
+        "NoPendingFrameCondition" => WaitCondition.NoPendingFrame,
+        "FirstFrameRasterizedCondition" => WaitCondition.FirstFrameRasterized,
+        "NoPendingPlatformMessagesCondition" => WaitCondition.NoPendingPlatformMessages,
+        other => {
+            let m = "Unsupported wait condition "
+            m.push(other)
+            fail DriverError.Message { message: m }
+        },
+    }
+}
+
+fn merge_finder(mut params: Map<str, str>, finder: Finder) {
+    let f = serialize_finder(finder)
+    for key in f.keys_view() {
+        match f.lookup(key.clone()) {
+            .Some(v) => params.insert(key.clone(), v.clone()),
+            .None => {},
+        }
+    }
+}
+
+/// `Command.serialize` / `CommandWithTarget.serialize`.
+pub fn serialize_command(c: Command) -> Map<str, str> {
+    let m = Map.new<str, str>()
+    m.insert("command", command_kind(c))
+    match c.clone() {
+        .GetHealth { timeout_ms } => insert_timeout(mut m, timeout_ms),
+        .Tap { finder, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+        },
+        .WaitFor { finder, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+        },
+        .WaitForAbsent { finder, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+        },
+        .WaitForTappable { finder, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+        },
+        .GetText { finder, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+        },
+        .EnterText { text, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            m.insert("text", text)
+        },
+        .GetOffset { finder, offset_type, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+            m.insert("offsetType", offset_type_name(offset_type))
+        },
+        .Scroll { finder, dx, dy, duration_us, frequency, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            merge_finder(mut m, finder)
+            m.insert("dx", dart_double(dx))
+            m.insert("dy", dart_double(dy))
+            m.insert("duration", "${duration_us}")
+            m.insert("frequency", "${frequency}")
+        },
+        .WaitForCondition { condition, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            m.insert("conditionName", wait_condition_name(condition))
+        },
+        .GetRenderTree { timeout_ms } => insert_timeout(mut m, timeout_ms),
+        .SetTextEntryEmulation { enabled, timeout_ms } => {
+            insert_timeout(mut m, timeout_ms)
+            if enabled {
+                m.insert("enabled", "true")
+            } else {
+                m.insert("enabled", "false")
+            }
+        },
+    }
+    m
+}
+
+/// Dart `'$dx'` for 0.0 / -300.0 is `0.0` / `-300.0`.
+fn dart_double(v: f64) -> str {
+    let s = "${v}"
+    if s.contains(".") {
+        s
+    } else {
+        s.push(".0")
+        s
+    }
+}
+
+fn finder_from(params: Map<str, str>) -> Finder fails { DriverError } {
+    deserialize_finder(params)?
+}
+
+/// `DeserializeCommandFactory.deserializeCommand`.
+pub fn deserialize_command(params: Map<str, str>) -> Command fails { DriverError } {
+    let kind = param(params, "command")?
+    let timeout_ms = parse_timeout_ms(params)?
+    match kind {
+        "get_health" => Command.GetHealth { timeout_ms },
+        "tap" => Command.Tap { finder: finder_from(params)?, timeout_ms },
+        "waitFor" => Command.WaitFor { finder: finder_from(params)?, timeout_ms },
+        "waitForAbsent" => Command.WaitForAbsent { finder: finder_from(params)?, timeout_ms },
+        "waitForTappable" => Command.WaitForTappable { finder: finder_from(params)?, timeout_ms },
+        "get_text" => Command.GetText { finder: finder_from(params)?, timeout_ms },
+        "enter_text" => Command.EnterText { text: param(params, "text")?, timeout_ms },
+        "get_offset" => Command.GetOffset {
+            finder: finder_from(params)?,
+            offset_type: parse_offset_type(param(params, "offsetType")?)?,
+            timeout_ms,
+        },
+        "scroll" => Command.Scroll {
+            finder: finder_from(params)?,
+            dx: parse_f64_field(params, "dx")?,
+            dy: parse_f64_field(params, "dy")?,
+            duration_us: parse_i64_field(params, "duration")?,
+            frequency: parse_i64_field(params, "frequency")?,
+            timeout_ms,
+        },
+        "waitForCondition" => Command.WaitForCondition {
+            condition: parse_wait_condition(param(params, "conditionName")?)?,
+            timeout_ms,
+        },
+        "get_render_tree" => Command.GetRenderTree { timeout_ms },
+        "set_text_entry_emulation" => Command.SetTextEntryEmulation {
+            enabled: param_or(params, "enabled", "false") == "true",
+            timeout_ms,
+        },
+        other => {
+            let m = "Unsupported command kind "
+            m.push(other)
+            fail DriverError.Message { message: m }
+        },
+    }
+}
+
+fn parse_f64_field(params: Map<str, str>, key: str) -> f64 fails { DriverError } {
+    let raw = param(params, key)?
+    try { std.num.parse_f64(raw)? } catch {
+        _ => fail DriverError.Message { message: "invalid number" },
+    }
+}
+
+fn parse_i64_field(params: Map<str, str>, key: str) -> i64 fails { DriverError } {
+    let raw = param(params, key)?
+    try { std.num.parse_i64(raw)? } catch {
+        _ => fail DriverError.Message { message: "invalid integer" },
+    }
+}
+
+pub fn health_to_json(status: HealthStatus) -> str {
+    match status {
+        .Ok => "{\"status\":\"ok\"}",
+        .Bad => "{\"status\":\"bad\"}",
+    }
+}
+
+pub fn get_text_result_json(text: str) -> str {
+    let m = Map.new<str, str>()
+    m.insert("text", text.clone())
+    encode_params(m)
+}
+
+pub fn get_offset_result_json(dx: f64, dy: f64) -> str {
+    let m = Map.new<str, f64>()
+    m.insert("dx", dx)
+    m.insert("dy", dy)
+    std.json.encode(m)
+}
+
+pub fn render_tree_result_json(tree: str) -> str {
+    let m = Map.new<str, str>()
+    m.insert("tree", tree.clone())
+    encode_params(m)
+}

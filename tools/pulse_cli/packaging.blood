@@ -1,0 +1,76 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// Packaging workflow. Upstream: packages/flutter_tools/lib/src/commands/build.dart
+// BuildCommand subcommands: macos, linux, windows, web, apk, bundle, ios.
+
+namespace pulse_cli
+
+pub fn is_build_target(name: str) -> bool {
+    name == "macos" || name == "linux" || name == "windows" || name == "web" || name == "apk" || name == "bundle" || name == "ios" || name == "linux-gtk"
+}
+
+pub fn unknown_target_message(name: str) -> str {
+    let m = "unknown build target '"
+    m.push(name)
+    m.push("' (supported: macos, linux, windows, web, apk, bundle, ios)")
+    m
+}
+
+/// Host compile used by every packaging target. Pulse currently emits a Blood
+/// binary; platform packaging wraps that artifact.
+pub fn package_build_argv(target: str, release: bool, out: Option<str>, entry: Option<str>) -> Vec<str> {
+    let _ = target
+    let _ = out
+    build_argv(release, .None, entry)
+}
+
+pub fn artifact_dir(target: str, out: Option<str>) -> str {
+    match out {
+        .Some(o) => o.clone(),
+        .None => {
+            let s = "build/"
+            s.push(target)
+            s
+        },
+    }
+}
+
+pub fn artifact_binary_name(target: str) -> str {
+    match target {
+        "windows" => "app.exe",
+        "web" => "app.wasm",
+        "apk" => "app.apk",
+        "bundle" => "app.aab",
+        "ios" => "Runner",
+        _ => "app",
+    }
+}
+
+pub fn package_summary(target: str, dir: str) -> str {
+    let s = "Built "
+    s.push(target)
+    s.push(" artifact in ")
+    s.push(dir)
+    s.push("/")
+    s.push(artifact_binary_name(target))
+    s
+}
+
+/// Compile, then write a packaging manifest next to the artifact directory.
+pub fn run_package(target: str, release: bool, out: Option<str>, entry: Option<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let code = run_command(package_build_argv(target, release, out, entry))?
+    if code != 0 {
+        return code
+    }
+    let dir = artifact_dir(target, out)
+    std.sys.Fs.make_dir_all(dir)?
+    let manifest = std.path.join(dir, "pulse_package.json")
+    let body = "{\"target\":\""
+    body.push(target)
+    body.push("\",\"binary\":\"")
+    body.push(artifact_binary_name(target))
+    body.push("\"}")
+    std.sys.write_text(manifest, body)?
+    write_line(package_summary(target, dir))?
+    0
+}

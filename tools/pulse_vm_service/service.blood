@@ -1,0 +1,126 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+// In-process VM service: getVM / getIsolate / getVersion / reloadSources
+// and Flutter service extensions.
+
+namespace pulse_vm_service
+
+pub struct VmService {
+    pub session: pulse_driver.DriverSession
+    reassembles: u64
+    reload_generation: u64
+}
+
+pub fn VmService.new() -> VmService {
+    VmService {
+        session: pulse_driver.DriverSession.new(pulse_geometry.Size.new(800.0, 600.0), 1.0),
+        reassembles: 0,
+        reload_generation: 0,
+    }
+}
+
+pub fn VmService.reassemble_count(vm: VmService) -> u64 {
+    vm.reassembles
+}
+
+fn version_json() -> str {
+    "{\"type\":\"Version\",\"major\":1,\"minor\":0}"
+}
+
+fn vm_json() -> str {
+    "{\"type\":\"VM\",\"name\":\"pulse\",\"isolates\":[{\"type\":\"@Isolate\",\"id\":\"isolates/1\",\"name\":\"main\"}]}"
+}
+
+fn isolate_json() -> str {
+    "{\"type\":\"Isolate\",\"id\":\"isolates/1\",\"name\":\"PulseIsolate\"}"
+}
+
+fn reload_report_json(success: bool) -> str {
+    if success {
+        "{\"type\":\"ReloadReport\",\"success\":true}"
+    } else {
+        "{\"type\":\"ReloadReport\",\"success\":false}"
+    }
+}
+
+pub fn VmService.call_extension(mut vm: VmService, name: str, params: Map<str, str>) -> RpcResult {
+    match name {
+        "ext.flutter.inspector.isWidgetTreeReady" => {
+            RpcResult { is_error: false, body: inspector_ready_json(vm.session.is_attached()) }
+        },
+        "ext.flutter.inspector.getRootWidget" => {
+            // The driver session re-indexes the mounted tree on every pump, so
+            // the cached node index already reflects the latest frame; a
+            // not-yet-attached session simply reports an empty (null) tree.
+            RpcResult { is_error: false, body: root_widget_json(vm.session.indexed_nodes()) }
+        },
+        "ext.flutter.driver" => {
+            let resp = vm.session.handle_params(params)
+            RpcResult { is_error: resp.is_error, body: resp.response_json }
+        },
+        "ext.flutter.reassemble" => {
+            let done = try { vm.session.reassemble()? } catch {
+                pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.Disposed => {
+                    return RpcResult { is_error: true, body: "reassemble failed" }
+                },
+                pulse_driver.DriverError.Message { message } | pulse_driver.DriverError.NotFound { message } | pulse_driver.DriverError.Timeout { message } | pulse_driver.DriverError.InvalidState { message } => {
+                    return RpcResult { is_error: true, body: message }
+                },
+            }
+            let _ = done
+            vm.reassembles = vm.reassembles + 1
+            RpcResult { is_error: false, body: "{\"type\":\"Success\"}" }
+        },
+        other => {
+            let m = "unknown extension "
+            m.push(other)
+            RpcResult { is_error: true, body: m }
+        },
+    }
+}
+
+pub fn VmService.handle_rpc(mut vm: VmService, text: str) -> RpcResult {
+    let req = try { decode_rpc_request(text)? } catch {
+        pulse_driver.DriverError.Message { .. } | pulse_driver.DriverError.NotFound { .. } | pulse_driver.DriverError.Timeout { .. } | pulse_driver.DriverError.InvalidState { .. } => {
+            return RpcResult { is_error: true, body: encode_rpc_error("", -32700, "parse error") }
+        },
+    }
+    match req.method {
+        "getVersion" => RpcResult { is_error: false, body: encode_rpc_result(req.id, version_json()) },
+        "getVM" => RpcResult { is_error: false, body: encode_rpc_result(req.id, vm_json()) },
+        "getIsolate" => RpcResult { is_error: false, body: encode_rpc_result(req.id, isolate_json()) },
+        "reloadSources" => {
+            vm.reload_generation = vm.reload_generation + 1
+            RpcResult { is_error: false, body: encode_rpc_result(req.id, reload_report_json(true)) }
+        },
+        "ext.flutter.driver" => {
+            let r = vm.call_extension("ext.flutter.driver", req.params)
+            if r.is_error {
+                RpcResult { is_error: true, body: encode_rpc_error(req.id, 100, r.body) }
+            } else {
+                RpcResult { is_error: false, body: encode_rpc_result(req.id, r.body) }
+            }
+        },
+        "ext.flutter.reassemble" => {
+            let r = vm.call_extension("ext.flutter.reassemble", req.params)
+            if r.is_error {
+                RpcResult { is_error: true, body: encode_rpc_error(req.id, 100, r.body) }
+            } else {
+                RpcResult { is_error: false, body: encode_rpc_result(req.id, r.body) }
+            }
+        },
+        "ext.flutter.inspector.isWidgetTreeReady" => {
+            let r = vm.call_extension("ext.flutter.inspector.isWidgetTreeReady", req.params)
+            RpcResult { is_error: r.is_error, body: encode_rpc_result(req.id, r.body) }
+        },
+        "ext.flutter.inspector.getRootWidget" => {
+            let r = vm.call_extension("ext.flutter.inspector.getRootWidget", req.params)
+            RpcResult { is_error: r.is_error, body: encode_rpc_result(req.id, r.body) }
+        },
+        other => {
+            let m = "method not found: "
+            m.push(other)
+            RpcResult { is_error: true, body: encode_rpc_error(req.id, -32601, m) }
+        },
+    }
+}

@@ -1,4 +1,19 @@
-// Pulse VM Service / Inspector protocol scaffold (T-039).
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+//
+// pulse_vm_service: Dart VM Service JSON-RPC subset plus Flutter inspector,
+// driver and reassemble service extensions.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   Dart VM Service Protocol (JSON-RPC 2.0)
+//   packages/flutter/lib/src/foundation/binding.dart  ext.flutter.reassemble
+//   packages/flutter/lib/src/widgets/widget_inspector.dart
+//   packages/flutter_driver/lib/src/extension/extension.dart  ext.flutter.driver
+//   packages/flutter_tools/lib/src/run_hot.dart
+
+namespace pulse_vm_service
+
+/// Retained from the T-039 scaffold so existing smoke checks keep working.
 pub fn vm_service_scaffold_ready() -> bool {
     true
 }
