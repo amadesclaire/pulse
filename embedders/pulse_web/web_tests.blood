@@ -28,8 +28,9 @@ test "web ABI: init, first frame, counter tap, outside tap, truncation" {
             }
             break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
         }
-        assert json0.contains("0")
+        assert json0.contains("\"value\":\"0\"")
         assert json0.contains("Increment")
+        assert json0.contains("\"role\":\"button\"")
 
         let rgba_len: u64 = 800 * 600 * 4
         let rgba0 = Vec.filled<u8>(rgba_len, 0)
@@ -69,8 +70,9 @@ test "web ABI: init, first frame, counter tap, outside tap, truncation" {
             }
             break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
         }
-        assert json1.contains("1")
+        assert json1.contains("\"value\":\"1\"")
         assert json1 != json0
+        assert !json1.contains("\"value\":\"0\"")
 
         assert pulse_web_pointer_event(0, 700.0, 550.0, 3000) == 0
         assert pulse_web_pointer_event(2, 700.0, 550.0, 4000) == 0
@@ -170,7 +172,7 @@ test "web ABI: drag away, idle clock, re-init, and repeated taps stay bounded" {
             }
             break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
         }
-        assert json0.contains("0")
+        assert json0.contains("\"value\":\"0\"")
 
         // Press on the button, drag past touch slop to (700, 550), release:
         // Flutter tap does not fire, so the counter stays 0.
@@ -231,7 +233,7 @@ test "web ABI: drag away, idle clock, re-init, and repeated taps stay bounded" {
             }
             break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
         }
-        assert json25.contains("25")
+        assert json25.contains("\"value\":\"25\"")
         let hash25 = pulse_web_surface_hash()
         assert hash25 != hash0
 
@@ -271,7 +273,132 @@ test "web ABI: drag away, idle clock, re-init, and repeated taps stay bounded" {
             }
             break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
         }
-        assert json_reset.contains("0")
+        assert json_reset.contains("\"value\":\"0\"")
         assert json_reset == json0
+    }
+}
+
+test "web ABI: hover moves do not paint; press, frame, then release still taps" {
+    provide { PulseWebSlot } {
+        assert pulse_web_init(800, 600) == 0
+        assert pulse_web_pump_frame(16000) == 1
+        let hash0 = pulse_web_surface_hash()
+
+        let json_cap: u64 = 64
+        let json0 = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json0.contains("\"value\":\"0\"")
+
+        // Browser pointermove without a button must not dirty the surface.
+        let hover: u64 = 0
+        let ts: i64 = 100
+        while hover < 32 {
+            assert pulse_web_pointer_event(1, 120.0, 80.0, ts) == 0
+            ts = ts + 100
+            hover = hover + 1
+        }
+        assert pulse_web_pump_frame(16000) == 0
+        assert pulse_web_surface_hash() == hash0
+
+        json_cap = 64
+        let json_hover = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json_hover == json0
+
+        // Hover+frame must stay cheap: a full 800x600 rebuild is ~13 ms here.
+        let t0 = std.perf.now_ns()
+        let burst: u64 = 0
+        while burst < 40 {
+            assert pulse_web_pointer_event(1, 200.0, 150.0, ts) == 0
+            ts = ts + 100
+            assert pulse_web_pump_frame(16000) == 0
+            burst = burst + 1
+        }
+        let elapsed = std.perf.now_ns() - t0
+        dbg(elapsed)
+        assert elapsed < 200000000
+        assert pulse_web_surface_hash() == hash0
+
+        // A press, a frame, then the release in the next frame still counts as a tap.
+        assert pulse_web_pointer_event(0, 400.0, 307.0, 5000) == 0
+        let _pressed = pulse_web_pump_frame(16000)
+        assert pulse_web_pointer_event(2, 400.0, 307.0, 6000) == 0
+        assert pulse_web_pump_frame(16000) == 1
+        let hash1 = pulse_web_surface_hash()
+        assert hash1 != hash0
+
+        json_cap = 64
+        let json1 = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json1.contains("\"value\":\"1\"")
+        assert json1 != json0
+    }
+}
+
+test "web ABI: non-finite pointer coordinates do not crash" {
+    provide { PulseWebSlot } {
+        assert pulse_web_init(800, 600) == 0
+        assert pulse_web_pump_frame(16000) == 1
+        let hash0 = pulse_web_surface_hash()
+        let nan = std.f64.NAN
+        let inf = std.f64.INFINITY
+        assert pulse_web_pointer_event(0, nan, 307.0, 1) == ERR_BAD_COORD
+        assert pulse_web_pointer_event(1, 400.0, nan, 2) == ERR_BAD_COORD
+        assert pulse_web_pointer_event(2, inf, inf, 3) == ERR_BAD_COORD
+        assert pulse_web_pointer_event(0, 0.0 - inf, 307.0, 4) == ERR_BAD_COORD
+        assert pulse_web_pump_frame(16000) == 0
+        assert pulse_web_surface_hash() == hash0
+        // A stray up with no prior down is dropped, like Flutter's converter.
+        assert pulse_web_pointer_event(2, 400.0, 307.0, 5) == 0
+        assert pulse_web_pump_frame(16000) == 0
+        assert pulse_web_surface_hash() == hash0
+        // A later real tap must still increment from a live host.
+        assert pulse_web_init(800, 600) == 0
+        assert pulse_web_pump_frame(16000) == 1
+        assert pulse_web_surface_hash() == hash0
+        assert pulse_web_pointer_event(0, 400.0, 307.0, 10) == 0
+        assert pulse_web_pointer_event(2, 400.0, 307.0, 20) == 0
+        assert pulse_web_pump_frame(16000) == 1
+
+        let json_cap: u64 = 64
+        let json1 = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json1.contains("\"value\":\"1\"")
     }
 }

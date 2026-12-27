@@ -53,11 +53,26 @@ priv fn current_handle() -> u64 needs { PulseWebSlot } {
     if raw == 0 {
         return ERR_NOT_INIT
     }
+    if !std.f64.is_finite(x) || !std.f64.is_finite(y) {
+        return ERR_BAD_COORD
+    }
+    // Flutter web pointer_binding.dart reports a button-less pointermove as a
+    // hover, and PointerDataPacketConverter drops up/cancel without a down.
+    // The counter has no hover handlers, so those never reach the gesture
+    // arena and must not dirty the surface.
     std.hot.with_box_mut<HostSnap, i32>(raw, { mut snap =>
-        snap.inflight.push(HostCmd.Pointer { phase, x, y, timestamp_us })
+        let tracked = phase == PHASE_DOWN || snap.pointer_down
+        if tracked {
+            snap.inflight.push(HostCmd.Pointer { phase, x, y, timestamp_us })
+            snap.gesture_dirty = true
+            if phase == PHASE_DOWN {
+                snap.pointer_down = true
+            } else if phase == PHASE_UP || phase == PHASE_CANCEL {
+                snap.pointer_down = false
+            }
+        }
         snap.last_x = x
         snap.last_y = y
-        snap.gesture_dirty = true
         0
     })
 }

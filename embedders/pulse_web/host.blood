@@ -23,6 +23,7 @@ pub const ERR_NOT_INIT: i32 = -1
 pub const ERR_INVALID_SIZE: i32 = -2
 pub const ERR_BAD_PHASE: i32 = -3
 pub const ERR_FRAME: i32 = -4
+pub const ERR_BAD_COORD: i32 = -5
 
 @derive(Copy)
 pub enum HostCmd {
@@ -37,6 +38,7 @@ pub struct HostSnap {
     pub painted_count: i64
     pub laid_out: bool
     pub gesture_dirty: bool
+    pub pointer_down: bool
     pub clock_us: i64
     pub inflight: Vec<HostCmd>
     pub last_x: f64
@@ -78,6 +80,7 @@ pub fn HostSnap.new(width: u32, height: u32) -> HostSnap {
         painted_count: 0,
         laid_out: false,
         gesture_dirty: false,
+        pointer_down: false,
         clock_us: 0,
         inflight: Vec.new<HostCmd>(),
         last_x: 0.0,
