@@ -1,0 +1,104 @@
+namespace pulse_painting
+
+// Port of the color/stop handling of `LinearGradient` and `RadialGradient` from
+// packages/flutter/lib/src/painting/gradient.dart @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Only the geometry-independent parts are ported: the uniform stop calculation
+// (`_impliedStops`) and the piecewise-linear ARGB sampling (`_sample`), which
+// clamps `t` outside `[0, 1]` to the endpoint colors and interpolates between
+// the two surrounding stops otherwise. `tileMode`, `transform`, `focal`,
+// `createShader` (Shader/MaskFilter are not ported) and gradient-to-gradient
+// `lerp` are out of scope.
+
+/// A 2D linear gradient (`LinearGradient`), reduced to its stop/color data.
+@derive(Eq, Show)
+pub struct LinearGradient {
+    pub begin: pulse_geometry.Alignment
+    pub end: pulse_geometry.Alignment
+    pub colors: Vec<pulse_display_list.Color>
+    pub stops: Option<Vec<f64>>
+}
+
+/// A 2D radial gradient (`RadialGradient`), reduced to its stop/color data.
+@derive(Eq, Show)
+pub struct RadialGradient {
+    pub center: pulse_geometry.Alignment
+    pub radius: f64
+    pub colors: Vec<pulse_display_list.Color>
+    pub stops: Option<Vec<f64>>
+}
+
+/// `LinearGradient({begin, end, colors, stops})`. `colors` must have at least
+/// two entries and `stops` (when present) the same length, as upstream requires
+/// before `createShader` (not enforced here until a shader would be created).
+pub fn LinearGradient.new(begin: pulse_geometry.Alignment, end: pulse_geometry.Alignment, move colors: Vec<pulse_display_list.Color>, move stops: Option<Vec<f64>>) -> LinearGradient {
+    LinearGradient { begin, end, colors, stops }
+}
+
+/// `RadialGradient({center, radius, colors, stops})`.
+pub fn RadialGradient.new(center: pulse_geometry.Alignment, radius: f64, move colors: Vec<pulse_display_list.Color>, move stops: Option<Vec<f64>>) -> RadialGradient {
+    RadialGradient { center, radius, colors, stops }
+}
+
+/// `_impliedStops`: returns `stops` when present, otherwise a uniformly
+/// distributed list from `0.0` to `1.0` with `separation = 1 / (n - 1)`.
+priv fn implied_stops_from(n: u64, stops: Option<Vec<f64>>) -> Vec<f64> {
+    match stops {
+        .Some(s) => s.clone(),
+        .None => {
+            let out = Vec.new<f64>()
+            if n == 0 {
+                return out
+            }
+            let separation = 1.0 / (n - 1).to_f64()
+            for i in 0..n {
+                out.push(i.to_f64() * separation)
+            }
+            out
+        },
+    }
+}
+
+/// `_sample`: the color at position `t` for the given stops. `t <= first` yields
+/// the first color, `t >= last` the last color (clamping outside `[0, 1]`), and
+/// otherwise the linear ARGB interpolation between the two surrounding stops.
+priv fn sample_color_from(colors: Vec<pulse_display_list.Color>, stops: Vec<f64>, t: f64) -> pulse_display_list.Color {
+    let n = stops.len()
+    if t <= stops[0] {
+        return colors[0]
+    }
+    if t >= stops[n - 1] {
+        return colors[n - 1]
+    }
+    let index: u64 = 0
+    for i in 0..n {
+        if stops[i] <= t {
+            index = i
+        }
+    }
+    let seg = (t - stops[index]) / (stops[index + 1] - stops[index])
+    pulse_display_list.Color.lerp(colors[index], colors[index + 1], seg)
+}
+
+/// `LinearGradient._impliedStops()`.
+pub fn LinearGradient.implied_stops(g: LinearGradient) -> Vec<f64> {
+    implied_stops_from(g.colors.len(), g.stops)
+}
+
+/// `RadialGradient._impliedStops()`.
+pub fn RadialGradient.implied_stops(g: RadialGradient) -> Vec<f64> {
+    implied_stops_from(g.colors.len(), g.stops)
+}
+
+/// Sample a `LinearGradient` at `t` using its implied stops.
+pub fn LinearGradient.sample_color(g: LinearGradient, t: f64) -> pulse_display_list.Color {
+    let stops = LinearGradient.implied_stops(g)
+    sample_color_from(g.colors, stops, t)
+}
+
+/// Sample a `RadialGradient` at `t` using its implied stops.
+pub fn RadialGradient.sample_color(g: RadialGradient, t: f64) -> pulse_display_list.Color {
+    let stops = RadialGradient.implied_stops(g)
+    sample_color_from(g.colors, stops, t)
+}

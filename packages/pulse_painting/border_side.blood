@@ -1,0 +1,123 @@
+namespace pulse_painting
+
+// Port of `BorderStyle` and `BorderSide` from
+// packages/flutter/lib/src/painting/borders.dart @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Only the subset Pulse painting needs is ported: the `none`/`solid` style,
+// `strokeInset`/`strokeOutset`/`strokeOffset` (used to resolve stroke
+// alignment), `toPaint`, `scale`, and `lerp`. `merge`/`canMerge` (compound
+// borders) and `Paint.blendMode` are out of scope.
+
+/// The style of line to draw for a `BorderSide` (`BorderStyle`).
+@derive(Copy, Eq, Show)
+pub enum BorderStyle {
+    None,
+    Solid,
+}
+
+/// `BorderSide.strokeAlignInside` (the default).
+pub const STROKE_ALIGN_INSIDE: f64 = -1.0
+/// `BorderSide.strokeAlignCenter`.
+pub const STROKE_ALIGN_CENTER: f64 = 0.0
+/// `BorderSide.strokeAlignOutside`.
+pub const STROKE_ALIGN_OUTSIDE: f64 = 1.0
+
+/// A side of a border of a box (`BorderSide`). Field defaults match
+/// `const BorderSide()`: black, 1.0 wide, solid, `strokeAlignInside`.
+@derive(Copy, Eq, Show)
+pub struct BorderSide {
+    pub color: pulse_display_list.Color = pulse_display_list.COLOR_BLACK
+    pub width: f64 = 1.0
+    pub style: BorderStyle = BorderStyle.Solid
+    pub stroke_align: f64 = STROKE_ALIGN_INSIDE
+}
+
+/// `BorderSide.none`: a hairline black border that is not rendered.
+pub const BORDER_SIDE_NONE: BorderSide = BorderSide { width: 0.0, style: BorderStyle.None }
+
+/// `BorderSide({color, width, style, strokeAlign})` with all four given.
+pub fn BorderSide.new(color: pulse_display_list.Color, width: f64, style: BorderStyle, stroke_align: f64) -> BorderSide {
+    BorderSide { color, width, style, stroke_align }
+}
+
+/// `side.strokeInset`: the amount of the stroke width that lies inside the border.
+pub fn BorderSide.stroke_inset(s: BorderSide) -> f64 {
+    s.width * (1.0 - (1.0 + s.stroke_align) / 2.0)
+}
+
+/// `side.strokeOutset`: the amount of the stroke width that lies outside the border.
+pub fn BorderSide.stroke_outset(s: BorderSide) -> f64 {
+    s.width * (1.0 + s.stroke_align) / 2.0
+}
+
+/// `side.strokeOffset`: the offset of the stroke, honoring `strokeAlign`.
+pub fn BorderSide.stroke_offset(s: BorderSide) -> f64 {
+    s.width * s.stroke_align
+}
+
+/// `side.toPaint()`: a stroking `Paint` in this side's style. A `none` side is a
+/// transparent zero-width stroke (dart:ui `toPaint` behavior).
+pub fn BorderSide.to_paint(s: BorderSide) -> pulse_display_list.Paint {
+    match s.style {
+        BorderStyle.Solid => pulse_display_list.Paint.stroke(s.color, s.width),
+        BorderStyle.None => pulse_display_list.Paint.stroke(pulse_display_list.COLOR_TRANSPARENT, 0.0),
+    }
+}
+
+/// `BorderSide.scale(t)`: scales the width (clamped at zero) and switches to
+/// `none` style when `t <= 0.0`, exactly as upstream. Upstream omits
+/// `strokeAlign` here, so the result's alignment resets to `strokeAlignInside`.
+pub fn BorderSide.scale(s: BorderSide, t: f64) -> BorderSide {
+    BorderSide {
+        color: s.color,
+        width: pulse_geometry.dart_max(0.0, s.width * t),
+        style: if t <= 0.0 { BorderStyle.None } else { s.style },
+        stroke_align: STROKE_ALIGN_INSIDE,
+    }
+}
+
+/// `BorderSide.lerp(a, b, t)` (non-null form).
+pub fn BorderSide.lerp(a: BorderSide, b: BorderSide, t: f64) -> BorderSide {
+    if a == b {
+        return a
+    }
+    if t == 0.0 {
+        return a
+    }
+    if t == 1.0 {
+        return b
+    }
+    let width: f64 = pulse_geometry.lerp_double(a.width, b.width, t)
+    if width < 0.0 {
+        return BORDER_SIDE_NONE
+    }
+    if a.style == b.style && a.stroke_align == b.stroke_align {
+        return BorderSide {
+            color: pulse_display_list.Color.lerp(a.color, b.color, t),
+            width,
+            style: a.style,
+            stroke_align: a.stroke_align,
+        }
+    }
+    let color_a = match a.style {
+        BorderStyle.Solid => a.color,
+        BorderStyle.None => a.color.with_alpha(0),
+    }
+    let color_b = match b.style {
+        BorderStyle.Solid => b.color,
+        BorderStyle.None => b.color.with_alpha(0),
+    }
+    if a.stroke_align != b.stroke_align {
+        return BorderSide {
+            color: pulse_display_list.Color.lerp(color_a, color_b, t),
+            width,
+            stroke_align: pulse_geometry.lerp_double(a.stroke_align, b.stroke_align, t),
+        }
+    }
+    BorderSide {
+        color: pulse_display_list.Color.lerp(color_a, color_b, t),
+        width,
+        stroke_align: a.stroke_align,
+    }
+}

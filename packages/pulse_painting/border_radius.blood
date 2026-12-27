@@ -1,0 +1,110 @@
+namespace pulse_painting
+
+// Port of `BorderRadius` from packages/flutter/lib/src/painting/border_radius.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see
+// THIRD_PARTY_NOTICES.md).
+//
+// `BorderRadiusDirectional` and `BorderRadiusGeometry` (the text-direction-aware
+// base) are out of scope; Pulse painting has no TextDirection yet. Getters become
+// struct fields, and the binary `+`/`-`/`*` operators become `add`/`sub`/`mul`.
+
+/// An immutable set of radii for each corner of a rectangle (`BorderRadius`).
+@derive(Copy, Eq, Show)
+pub struct BorderRadius {
+    pub top_left: pulse_geometry.Radius
+    pub top_right: pulse_geometry.Radius
+    pub bottom_left: pulse_geometry.Radius
+    pub bottom_right: pulse_geometry.Radius
+}
+
+/// `BorderRadius.zero`.
+pub const BORDER_RADIUS_ZERO: BorderRadius = BorderRadius {
+    top_left: pulse_geometry.RADIUS_ZERO,
+    top_right: pulse_geometry.RADIUS_ZERO,
+    bottom_left: pulse_geometry.RADIUS_ZERO,
+    bottom_right: pulse_geometry.RADIUS_ZERO,
+}
+
+/// `BorderRadius.all(radius)`: every corner has `radius`.
+pub fn BorderRadius.all(radius: pulse_geometry.Radius) -> BorderRadius {
+    BorderRadius { top_left: radius, top_right: radius, bottom_left: radius, bottom_right: radius }
+}
+
+/// `BorderRadius.circular(radius)`: every corner is `Radius.circular(radius)`.
+pub fn BorderRadius.circular(radius: f64) -> BorderRadius {
+    BorderRadius.all(pulse_geometry.Radius.circular(radius))
+}
+
+/// `BorderRadius.vertical({top, bottom})`.
+pub fn BorderRadius.vertical(top: pulse_geometry.Radius, bottom: pulse_geometry.Radius) -> BorderRadius {
+    BorderRadius { top_left: top, top_right: top, bottom_left: bottom, bottom_right: bottom }
+}
+
+/// `BorderRadius.horizontal({left, right})`.
+pub fn BorderRadius.horizontal(left: pulse_geometry.Radius, right: pulse_geometry.Radius) -> BorderRadius {
+    BorderRadius { top_left: left, top_right: right, bottom_left: left, bottom_right: right }
+}
+
+/// `BorderRadius.only({topLeft, topRight, bottomLeft, bottomRight})`; omitted
+/// corners are `Radius.zero`.
+pub fn BorderRadius.only(top_left: pulse_geometry.Radius, top_right: pulse_geometry.Radius, bottom_left: pulse_geometry.Radius, bottom_right: pulse_geometry.Radius) -> BorderRadius {
+    BorderRadius { top_left, top_right, bottom_left, bottom_right }
+}
+
+/// `toRRect(rect)`: clamps any negative radius component to zero (as upstream)
+/// and builds the rounded rect.
+pub fn BorderRadius.to_rrect(r: BorderRadius, rect: pulse_geometry.Rect) -> pulse_geometry.RRect {
+    let min = Option.Some(pulse_geometry.RADIUS_ZERO)
+    pulse_geometry.RRect.from_rect_and_corners(
+        rect,
+        top_left: r.top_left.clamp(min, .None),
+        top_right: r.top_right.clamp(min, .None),
+        bottom_left: r.bottom_left.clamp(min, .None),
+        bottom_right: r.bottom_right.clamp(min, .None),
+    )
+}
+
+/// `BorderRadius + BorderRadius`.
+pub fn BorderRadius.add(a: BorderRadius, b: BorderRadius) -> BorderRadius {
+    BorderRadius {
+        top_left: a.top_left.add(b.top_left),
+        top_right: a.top_right.add(b.top_right),
+        bottom_left: a.bottom_left.add(b.bottom_left),
+        bottom_right: a.bottom_right.add(b.bottom_right),
+    }
+}
+
+/// `BorderRadius - BorderRadius`.
+pub fn BorderRadius.sub(a: BorderRadius, b: BorderRadius) -> BorderRadius {
+    BorderRadius {
+        top_left: a.top_left.sub(b.top_left),
+        top_right: a.top_right.sub(b.top_right),
+        bottom_left: a.bottom_left.sub(b.bottom_left),
+        bottom_right: a.bottom_right.sub(b.bottom_right),
+    }
+}
+
+/// `BorderRadius * double`.
+pub fn BorderRadius.mul(r: BorderRadius, factor: f64) -> BorderRadius {
+    BorderRadius {
+        top_left: r.top_left.mul(factor),
+        top_right: r.top_right.mul(factor),
+        bottom_left: r.bottom_left.mul(factor),
+        bottom_right: r.bottom_right.mul(factor),
+    }
+}
+
+/// `BorderRadius.lerp(a, b, t)` (nullable form; a missing side is `BorderRadius.zero`).
+pub fn BorderRadius.lerp(a: Option<BorderRadius>, b: Option<BorderRadius>, t: f64) -> Option<BorderRadius> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => .Some(x.mul(1.0 - t)),
+        (.None, .Some(y)) => .Some(y.mul(t)),
+        (.Some(x), .Some(y)) => .Some(BorderRadius {
+            top_left: pulse_geometry.Radius.lerp(x.top_left, y.top_left, t),
+            top_right: pulse_geometry.Radius.lerp(x.top_right, y.top_right, t),
+            bottom_left: pulse_geometry.Radius.lerp(x.bottom_left, y.bottom_left, t),
+            bottom_right: pulse_geometry.Radius.lerp(x.bottom_right, y.bottom_right, t),
+        }),
+    }
+}

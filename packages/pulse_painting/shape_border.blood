@@ -1,0 +1,93 @@
+namespace pulse_painting
+
+// Port of the outline geometry of `RoundedRectangleBorder`, `CircleBorder` and
+// `StadiumBorder` from packages/flutter/lib/src/painting/{rounded_rectangle_border,
+// circle_border,stadium_border}.dart @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Upstream returns `Path`s from `getOuterPath`/`getInnerPath`; Pulse has no
+// `Path`, so these become `get_outer_rrect` / `get_inner_rrect` returning the
+// equivalent `RRect` (an oval is the `RRect` whose radii span half its box).
+// `paint` draws the outlined shape as a stroked `drawRRect`, which is exact for
+// `StadiumBorder` (upstream also uses `drawRRect`) and an approximation for
+// `CircleBorder` (upstream `drawCircle`/`drawOval`) and `RoundedRectangleBorder`
+// (upstream `drawDRRect` ring fill). Interpolation between shapes is out of scope.
+
+/// A border outline for a rounded rect, circle or stadium (`ShapeBorder`).
+@derive(Copy, Eq, Show)
+pub enum ShapeBorder {
+    RoundedRectangleBorder { side: BorderSide, border_radius: BorderRadius },
+    CircleBorder { side: BorderSide, eccentricity: f64 },
+    StadiumBorder { side: BorderSide },
+}
+
+/// The `BorderSide` common to every variant.
+pub fn ShapeBorder.side(s: ShapeBorder) -> BorderSide {
+    match s {
+        ShapeBorder.RoundedRectangleBorder { side, .. } => side,
+        ShapeBorder.CircleBorder { side, .. } => side,
+        ShapeBorder.StadiumBorder { side } => side,
+    }
+}
+
+/// `OutlinedBorder.dimensions`: `EdgeInsets.all(max(side.strokeInset, 0))`.
+pub fn ShapeBorder.dimensions(s: ShapeBorder) -> pulse_geometry.EdgeInsets {
+    pulse_geometry.EdgeInsets.all(pulse_geometry.dart_max(s.side().stroke_inset(), 0.0))
+}
+
+/// The `RRect` whose radii span half the box (an oval), i.e. Flutter's
+/// `Path()..addOval(rect)`.
+priv fn oval_rrect(rect: pulse_geometry.Rect) -> pulse_geometry.RRect {
+    pulse_geometry.RRect.from_rect_and_radius(
+        rect,
+        pulse_geometry.Radius.elliptical(rect.width() / 2.0, rect.height() / 2.0),
+    )
+}
+
+/// `CircleBorder._adjustRect`: a square (or, for `eccentricity > 0` and a
+/// non-square box, a rect nudged toward the shorter axis).
+priv fn circle_adjust_rect(rect: pulse_geometry.Rect, eccentricity: f64) -> pulse_geometry.Rect {
+    if eccentricity == 0.0 || rect.width() == rect.height() {
+        return pulse_geometry.Rect.from_circle(rect.center(), rect.shortest_side() / 2.0)
+    }
+    if rect.width() < rect.height() {
+        let delta: f64 = (1.0 - eccentricity) * (rect.height() - rect.width()) / 2.0
+        pulse_geometry.Rect.from_ltrb(rect.left, rect.top + delta, rect.right, rect.bottom - delta)
+    } else {
+        let delta: f64 = (1.0 - eccentricity) * (rect.width() - rect.height()) / 2.0
+        pulse_geometry.Rect.from_ltrb(rect.left + delta, rect.top, rect.right - delta, rect.bottom)
+    }
+}
+
+/// The outer edge of the shape (`getOuterPath`), as an `RRect`.
+pub fn ShapeBorder.get_outer_rrect(s: ShapeBorder, rect: pulse_geometry.Rect) -> pulse_geometry.RRect {
+    match s {
+        ShapeBorder.RoundedRectangleBorder { border_radius, .. } => border_radius.to_rrect(rect),
+        ShapeBorder.CircleBorder { eccentricity, .. } => oval_rrect(circle_adjust_rect(rect, eccentricity)),
+        ShapeBorder.StadiumBorder { .. } => {
+            pulse_geometry.RRect.from_rect_and_radius(
+                rect,
+                pulse_geometry.Radius.circular(rect.shortest_side() / 2.0),
+            )
+        },
+    }
+}
+
+/// The inner edge of the shape (`getInnerPath`): the outer edge deflated by the
+/// stroke inset, as an `RRect`.
+pub fn ShapeBorder.get_inner_rrect(s: ShapeBorder, rect: pulse_geometry.Rect) -> pulse_geometry.RRect {
+    ShapeBorder.get_outer_rrect(s, rect).deflate(s.side().stroke_inset())
+}
+
+/// Paints the outlined shape within `rect` (see the header for the exact
+/// `drawRRect` vs `drawCircle`/`drawDRRect` deviation).
+pub fn ShapeBorder.paint(mut canvas: pulse_display_list.Canvas, s: ShapeBorder, rect: pulse_geometry.Rect) {
+    let side = s.side()
+    match side.style {
+        BorderStyle.None => return,
+        BorderStyle.Solid => {
+            let outer = ShapeBorder.get_outer_rrect(s, rect)
+            canvas.draw_rrect(outer.inflate(side.stroke_offset() / 2.0), side.to_paint())
+        },
+    }
+}

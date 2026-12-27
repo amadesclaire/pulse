@@ -1,0 +1,58 @@
+namespace pulse_painting
+
+// Port of `BoxShadow` from packages/flutter/lib/src/painting/box_shadow.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see
+// THIRD_PARTY_NOTICES.md).
+//
+// `blurStyle`/`toPaint` (which needs `MaskFilter` and `debugDisableShadows`)
+// are out of scope; Pulse painting stores the shadow geometry (color, offset,
+// blur/spread radii) plus `scale`/`lerp` and the `shadow_rect` bounds used by
+// `_BoxDecorationPainter._paintShadows` (`rect.shift(offset).inflate(spreadRadius)`).
+
+/// A shadow cast by a box (`BoxShadow`). Defaults match `const BoxShadow()`:
+/// solid black, zero offset, zero blur and zero spread.
+@derive(Copy, Eq, Show)
+pub struct BoxShadow {
+    pub color: pulse_display_list.Color = pulse_display_list.COLOR_BLACK
+    pub offset: pulse_geometry.Offset = pulse_geometry.OFFSET_ZERO
+    pub blur_radius: f64 = 0.0
+    pub spread_radius: f64 = 0.0
+}
+
+/// `BoxShadow({color, offset, blurRadius, spreadRadius})` with all four given.
+pub fn BoxShadow.new(color: pulse_display_list.Color, offset: pulse_geometry.Offset, blur_radius: f64, spread_radius: f64) -> BoxShadow {
+    BoxShadow { color, offset, blur_radius, spread_radius }
+}
+
+/// `BoxShadow.scale(factor)`: offset, blurRadius and spreadRadius are scaled by
+/// `factor`; the color is unchanged.
+pub fn BoxShadow.scale(s: BoxShadow, factor: f64) -> BoxShadow {
+    BoxShadow {
+        color: s.color,
+        offset: s.offset.mul(factor),
+        blur_radius: s.blur_radius * factor,
+        spread_radius: s.spread_radius * factor,
+    }
+}
+
+/// `BoxShadow.lerp(a, b, t)` (nullable form). A missing side lerps from/to a
+/// shadow with the other's color but zero offset/blur/spread.
+pub fn BoxShadow.lerp(a: Option<BoxShadow>, b: Option<BoxShadow>, t: f64) -> Option<BoxShadow> {
+    match (a, b) {
+        (.None, .None) => .None,
+        (.Some(x), .None) => .Some(BoxShadow.scale(x, 1.0 - t)),
+        (.None, .Some(y)) => .Some(BoxShadow.scale(y, t)),
+        (.Some(x), .Some(y)) => .Some(BoxShadow {
+            color: pulse_display_list.Color.lerp(x.color, y.color, t),
+            offset: pulse_geometry.Offset.lerp(x.offset, y.offset, t),
+            blur_radius: pulse_geometry.lerp_double(x.blur_radius, y.blur_radius, t),
+            spread_radius: pulse_geometry.lerp_double(x.spread_radius, y.spread_radius, t),
+        }),
+    }
+}
+
+/// The rect the shadow covers before blurring: `rect.shift(offset).inflate(spreadRadius)`
+/// (the `bounds` computed in `_paintShadows`).
+pub fn BoxShadow.shadow_rect(s: BoxShadow, rect: pulse_geometry.Rect) -> pulse_geometry.Rect {
+    rect.shift(s.offset).inflate(s.spread_radius)
+}
