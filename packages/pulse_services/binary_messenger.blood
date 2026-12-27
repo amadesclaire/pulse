@@ -31,6 +31,18 @@ pub fn CapturedCall.new(move channel: str, move method: str, move arguments: Sta
     CapturedCall { channel, method, arguments }
 }
 
+/// A JSON method call captured by the router (see
+/// `JsonMethodChannel.invoke_method`).
+pub struct CapturedJsonCall {
+    pub channel: str
+    pub method: str
+    pub arguments: JsonValue
+}
+
+pub fn CapturedJsonCall.new(move channel: str, move method: str, move arguments: JsonValue) -> CapturedJsonCall {
+    CapturedJsonCall { channel, method, arguments }
+}
+
 /// A deterministic in-memory platform-channel router.
 ///
 /// Method handlers (`fn(move MethodCall) -> MethodEnvelope`) and binary message
@@ -39,16 +51,22 @@ pub fn CapturedCall.new(move channel: str, move method: str, move arguments: Sta
 /// embedder integration.
 pub struct ChannelRouter {
     priv method_handlers: Map<str, fn(move MethodCall) -> MethodEnvelope>
+    priv json_method_handlers: Map<str, fn(move JsonMethodCall) -> JsonMethodEnvelope>
     priv binary_handlers: Map<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>
+    priv basic_handlers: Map<str, BasicHandler>
     priv captured_calls: Vec<CapturedCall>
+    priv captured_json_calls: Vec<CapturedJsonCall>
     priv sent_messages: Vec<SentMessage>
 }
 
 pub fn ChannelRouter.new() -> ChannelRouter {
     ChannelRouter {
         method_handlers: Map.new<str, fn(move MethodCall) -> MethodEnvelope>(),
+        json_method_handlers: Map.new<str, fn(move JsonMethodCall) -> JsonMethodEnvelope>(),
         binary_handlers: Map.new<str, fn(move Option<Vec<u8>>) -> Option<Vec<u8>>>(),
+        basic_handlers: Map.new<str, BasicHandler>(),
         captured_calls: Vec.new<CapturedCall>(),
+        captured_json_calls: Vec.new<CapturedJsonCall>(),
         sent_messages: Vec.new<SentMessage>(),
     }
 }
@@ -111,6 +129,48 @@ pub fn ChannelRouter.captured_call_count(r: ChannelRouter) -> u64 {
 }
 
 // ---------------------------------------------------------------------------
+// JSON method-call routing.
+// ---------------------------------------------------------------------------
+
+/// Registers (or replaces) the JSON method-call handler for `channel`.
+pub fn ChannelRouter.set_json_method_call_handler(mut r: ChannelRouter, move channel: str, handler: fn(move JsonMethodCall) -> JsonMethodEnvelope) {
+    r.json_method_handlers.insert(channel, handler)
+}
+
+/// Removes the JSON method-call handler for `channel`.
+pub fn ChannelRouter.clear_json_method_call_handler(mut r: ChannelRouter, channel: str) {
+    let _ = r.json_method_handlers.remove(channel)
+}
+
+/// Whether a JSON method-call handler is registered for `channel`.
+pub fn ChannelRouter.has_json_method_call_handler(r: ChannelRouter, channel: str) -> bool {
+    r.json_method_handlers.contains(channel)
+}
+
+/// Dispatches a JSON method call on `channel`, recording it and returning the
+/// handler's envelope (or `None` when no handler is registered).
+pub fn ChannelRouter.dispatch_json_method_call(mut r: ChannelRouter, channel: str, move call: JsonMethodCall) -> Option<JsonMethodEnvelope> {
+    r.captured_json_calls.push(CapturedJsonCall.new(channel.clone(), call.method.clone(), call.arguments.clone()))
+    match r.json_method_handlers.lookup(channel) {
+        .None => Option.None,
+        .Some(h) => {
+            let f = h
+            Option.Some(f(call))
+        },
+    }
+}
+
+/// A snapshot of every JSON method call dispatched so far, in order.
+pub fn ChannelRouter.captured_json_calls(r: ChannelRouter) -> Vec<CapturedJsonCall> {
+    r.captured_json_calls.clone()
+}
+
+/// Number of JSON method calls dispatched so far.
+pub fn ChannelRouter.captured_json_call_count(r: ChannelRouter) -> u64 {
+    r.captured_json_calls.len()
+}
+
+// ---------------------------------------------------------------------------
 // Binary message routing.
 // ---------------------------------------------------------------------------
 
@@ -122,6 +182,11 @@ pub fn ChannelRouter.set_binary_message_handler(mut r: ChannelRouter, move chann
 /// Removes the binary message handler for `channel`.
 pub fn ChannelRouter.clear_binary_message_handler(mut r: ChannelRouter, channel: str) {
     let _ = r.binary_handlers.remove(channel)
+}
+
+/// Whether a binary message handler is registered for `channel`.
+pub fn ChannelRouter.has_binary_message_handler(r: ChannelRouter, channel: str) -> bool {
+    r.binary_handlers.contains(channel)
 }
 
 /// Sends a binary message on `channel`, recording it and returning the reply
@@ -148,6 +213,46 @@ pub fn ChannelRouter.sent_messages(r: ChannelRouter) -> Vec<SentMessage> {
 /// Number of binary messages sent so far.
 pub fn ChannelRouter.sent_message_count(r: ChannelRouter) -> u64 {
     r.sent_messages.len()
+}
+
+// ---------------------------------------------------------------------------
+// Basic message (typed) routing.
+// ---------------------------------------------------------------------------
+
+/// Registers (or replaces) the `BasicMessageChannel` handler for `channel`.
+pub fn ChannelRouter.set_basic_message_handler(mut r: ChannelRouter, move channel: str, codec: BasicCodec, handler: Option<fn(move Option<JsonValue>) -> Option<JsonValue>>) {
+    match handler {
+        .None => {
+            let _ = r.basic_handlers.remove(channel)
+        },
+        .Some(h) => r.basic_handlers.insert(channel, BasicHandler.new(codec, h)),
+    }
+}
+
+/// Removes the `BasicMessageChannel` handler for `channel`.
+pub fn ChannelRouter.clear_basic_message_handler(mut r: ChannelRouter, channel: str) {
+    let _ = r.basic_handlers.remove(channel)
+}
+
+/// Whether a `BasicMessageChannel` handler is registered for `channel`.
+pub fn ChannelRouter.has_basic_message_handler(r: ChannelRouter, channel: str) -> bool {
+    r.basic_handlers.contains(channel)
+}
+
+/// Dispatches an incoming typed message on `channel` to its registered
+/// `BasicMessageChannel` handler: decodes `data` per the channel's codec, calls
+/// the handler, and encodes the reply.
+pub fn ChannelRouter.handle_basic_message(mut r: ChannelRouter, channel: str, data: Option<Vec<u8>>) -> Option<Vec<u8>> fails { JsonError } {
+    match r.basic_handlers.lookup(channel) {
+        .None => Option.None,
+        .Some(bh) => {
+            let codec = bh.codec
+            let f = bh.handler
+            let decoded = BasicCodec.decode_message(codec, data)?
+            let reply = f(decoded)
+            BasicCodec.encode_message(codec, reply)?
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------

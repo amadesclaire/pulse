@@ -1,0 +1,94 @@
+namespace pulse_services
+
+// Port of `Clipboard` from
+// packages/flutter/lib/src/services/clipboard.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// All methods are outgoing method calls on `SystemChannels.platform` (the JSON
+// method channel), so each takes a `ChannelRouter` and returns a
+// `JsonMethodInvocationResult` (or a decoded value).
+
+/// Data stored on the system clipboard. Only plain text is supported.
+pub struct ClipboardData {
+    pub text: str
+}
+
+pub fn ClipboardData.new(move text: str) -> ClipboardData {
+    ClipboardData { text }
+}
+
+/// Errors raised when the platform clipboard reply is malformed.
+@derive(Copy, Eq, Show)
+pub enum ClipboardError {
+    /// `getData` returned a map without a string `text` entry.
+    MissingText,
+    /// `hasStrings` returned a map without a boolean `value` entry.
+    MissingHasStringsValue,
+}
+
+pub fn ClipboardError.message(e: ClipboardError) -> str {
+    match e {
+        .MissingText => "Clipboard text is missing",
+        .MissingHasStringsValue => "Clipboard hasStrings value is missing",
+    }
+}
+
+/// Plain text data format string (`Clipboard.kTextPlain`).
+pub fn Clipboard.k_text_plain() -> str {
+    "text/plain"
+}
+
+/// Stores the given clipboard data on the clipboard
+/// (`Clipboard.setData` -> `Clipboard.setData` with `{"text": ...}`).
+pub fn Clipboard.set_data(mut r: ChannelRouter, move data: ClipboardData) -> JsonMethodInvocationResult {
+    let members = Vec.new<(str, JsonValue)>()
+    members.push(("text", JsonValue.String(data.text)))
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "Clipboard.setData", JsonValue.Object(members))
+}
+
+/// Retrieves clipboard data matching `format` (`Clipboard.getData`).
+///
+/// Returns `None` when the platform returned null. A map without a string
+/// `text` entry fails `ClipboardError.MissingText`, matching Flutter's
+/// `TypeError` on `result['text'] as String`.
+pub fn Clipboard.get_data(mut r: ChannelRouter, move format: str) -> Option<ClipboardData> fails { ClipboardError } {
+    match JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "Clipboard.getData", JsonValue.String(format)) {
+        .Success(.Null) => Option.None,
+        .Success(.Object(members)) => {
+            for (k, v) in move members {
+                if k == "text" {
+                    match v {
+                        .String(text) => return Option.Some(ClipboardData.new(text)),
+                        _ => fail ClipboardError.MissingText,
+                    }
+                }
+            }
+            fail ClipboardError.MissingText
+        },
+        .MissingPlugin => Option.None,
+        _ => fail ClipboardError.MissingText,
+    }
+}
+
+/// Whether the clipboard contains string data (`Clipboard.hasStrings`).
+///
+/// Returns false when the platform returned null. A map without a boolean
+/// `value` entry fails `ClipboardError.MissingHasStringsValue`.
+pub fn Clipboard.has_strings(mut r: ChannelRouter) -> bool fails { ClipboardError } {
+    match JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "Clipboard.hasStrings", JsonValue.String(Clipboard.k_text_plain())) {
+        .Success(.Null) => false,
+        .Success(.Object(members)) => {
+            for (k, v) in members {
+                if k == "value" {
+                    match v {
+                        .Bool(b) => return b,
+                        _ => fail ClipboardError.MissingHasStringsValue,
+                    }
+                }
+            }
+            fail ClipboardError.MissingHasStringsValue
+        },
+        .MissingPlugin => false,
+        _ => fail ClipboardError.MissingHasStringsValue,
+    }
+}

@@ -14,6 +14,14 @@ namespace pulse_services
 //   engine/src/flutter/lib/ui/text.dart (TextPosition/TextRange/TextAffinity) -> text_editing.blood
 //   packages/flutter/lib/src/services/hardware_keyboard.dart -> keyboard.blood
 //   packages/flutter/lib/src/services/keyboard_key.g.dart    -> keyboard.blood
+//   packages/flutter/lib/src/services/message_codecs.dart    -> json.blood, json_codec.blood
+//   packages/flutter/lib/src/services/platform_channel.dart  -> basic_message_channel.blood
+//   packages/flutter/lib/src/services/system_channels.dart   -> system_channels.blood
+//   packages/flutter/lib/src/services/clipboard.dart         -> clipboard.blood
+//   packages/flutter/lib/src/services/haptic_feedback.dart   -> haptic_feedback.blood
+//   packages/flutter/lib/src/services/system_chrome.dart     -> system_chrome.blood
+//   packages/flutter/lib/src/services/asset_bundle.dart      -> asset_bundle.blood
+//   packages/flutter/lib/src/services/restoration.dart       -> restoration.blood
 //
 // API mapping notes:
 //   - StandardMessageCodec values use an exhaustive `StandardValue` enum whose
@@ -24,6 +32,9 @@ namespace pulse_services
 //     units; see text_editing.blood for the documented deviation.
 //   - Platform-channel callbacks are non-capturing `fn` pointers keyed by
 //     channel name in `ChannelRouter`.
+//   - JSON method calls use `JsonValue` and `JsonMethodChannel` on
+//     `flutter/platform`. Restoration buckets are integer ids owned by
+//     `RestorationManager`. Asset loads are synchronous.
 
 /// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {

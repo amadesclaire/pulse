@@ -1,0 +1,150 @@
+namespace pulse_services
+
+// Port of `BasicMessageChannel` and `EventChannel` from
+// packages/flutter/lib/src/services/platform_channel.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// API mapping:
+//   - `BasicMessageChannel<T>` is synchronous and deterministic (Pulse has no
+//     `Future`/`Stream`), so `send` returns the decoded reply directly and
+//     `setMessageHandler` registers a non-capturing `fn` pointer.
+//   - The message type `T` is unified under `JsonValue`: the String codec's
+//     message is represented as `JsonValue.String` (and a null message is
+//     `Option.None`). This is a documented simplification of the generic
+//     `MessageCodec<T>` parameter.
+//   - `EventChannel` exposes `activate`/`deactivate` (the `listen`/`cancel`
+//     method calls made on stream listen/cancel) and `decode_event` (the
+//     envelope decoding that turns a reply into a data or error event). The
+//     default (and only, here) codec is the standard method codec.
+
+/// The message codec selected by a `BasicMessageChannel`.
+@derive(Copy, Eq, Show)
+pub enum BasicCodec {
+    String,
+    Json,
+}
+
+/// A stored `BasicMessageChannel` handler: the codec plus a non-capturing
+/// message handler.
+@derive(Copy)
+pub struct BasicHandler {
+    pub codec: BasicCodec
+    pub handler: fn(move Option<JsonValue>) -> Option<JsonValue>
+}
+
+pub fn BasicHandler.new(codec: BasicCodec, handler: fn(move Option<JsonValue>) -> Option<JsonValue>) -> BasicHandler {
+    BasicHandler { codec, handler }
+}
+
+/// Encodes a message to binary using `codec`. A null message stays null.
+pub fn BasicCodec.encode_message(codec: BasicCodec, message: Option<JsonValue>) -> Option<Vec<u8>> fails { JsonError } {
+    match message {
+        .None => Option.None,
+        .Some(v) => {
+            match codec {
+                .String => match v {
+                    .String(s) => Option.Some(std.bytes.of_str(s)),
+                    .Null => Option.None,
+                    _ => fail JsonError.Unsupported,
+                },
+                .Json => Option.Some(std.bytes.of_str(json_encode(v)?)),
+            }
+        },
+    }
+}
+
+/// Decodes a binary message using `codec`. A null message stays null.
+pub fn BasicCodec.decode_message(codec: BasicCodec, message: Option<Vec<u8>>) -> Option<JsonValue> fails { JsonError } {
+    match message {
+        .None => Option.None,
+        .Some(bytes) => {
+            match codec {
+                .String => {
+                    let s = try { std.text.from_utf8(bytes)? } catch { _ => fail JsonError.Syntax }
+                    Option.Some(JsonValue.String(s))
+                },
+                .Json => {
+                    let s = try { std.text.from_utf8(bytes)? } catch { _ => fail JsonError.Syntax }
+                    Option.Some(json_decode(s)?)
+                },
+            }
+        },
+    }
+}
+
+/// A named channel for communicating with platform plugins using asynchronous
+/// message passing, here synchronous and deterministic.
+pub struct BasicMessageChannel {
+    pub name: str
+    pub codec: BasicCodec
+}
+
+pub fn BasicMessageChannel.new(move name: str, codec: BasicCodec) -> BasicMessageChannel {
+    BasicMessageChannel { name, codec }
+}
+
+/// Sends `message` on this channel and returns the decoded reply (or `None`
+/// when the platform plugin produced no reply). Malformed replies fail
+/// `JsonError`.
+pub fn BasicMessageChannel.send(ch: BasicMessageChannel, mut r: ChannelRouter, message: Option<JsonValue>) -> Option<JsonValue> fails { JsonError } {
+    let encoded = BasicCodec.encode_message(ch.codec, message)?
+    let reply = r.send(ch.name, encoded)
+    BasicCodec.decode_message(ch.codec, reply)?
+}
+
+/// Registers (or replaces, or removes when `handler` is `None`) the handler for
+/// incoming messages on this channel. The handler receives a decoded message
+/// and its (decoded) return value is sent back as the reply.
+pub fn BasicMessageChannel.set_message_handler(ch: BasicMessageChannel, mut r: ChannelRouter, handler: Option<fn(move Option<JsonValue>) -> Option<JsonValue>>) {
+    r.set_basic_message_handler(ch.name.clone(), ch.codec, handler)
+}
+
+// ---------------------------------------------------------------------------
+// Event channel.
+// ---------------------------------------------------------------------------
+
+/// A decoded event received on an `EventChannel`: either data or a platform
+/// error.
+pub enum EventResult {
+    Data(StandardValue),
+    Error {
+        code: str
+        message: Option<str>
+        details: StandardValue
+    },
+}
+
+/// A named channel for communicating with platform plugins using event
+/// streams, here reduced to the observable `listen`/`cancel` method calls and
+/// envelope decoding (Pulse has no `Stream`).
+pub struct EventChannel {
+    pub name: str
+}
+
+pub fn EventChannel.new(move name: str) -> EventChannel {
+    EventChannel { name }
+}
+
+/// Activates the event stream, invoking the channel's `listen` method with
+/// `arguments` (upstream `onListen`). Returns the method invocation result.
+pub fn EventChannel.activate(ch: EventChannel, mut r: ChannelRouter, move arguments: StandardValue) -> MethodInvocationResult {
+    let mc = MethodChannel.new(ch.name.clone())
+    mc.invoke_method(mut r, "listen", arguments)
+}
+
+/// Deactivates the event stream, invoking the channel's `cancel` method with
+/// `arguments` (upstream `onCancel`). Returns the method invocation result.
+pub fn EventChannel.deactivate(ch: EventChannel, mut r: ChannelRouter, move arguments: StandardValue) -> MethodInvocationResult {
+    let mc = MethodChannel.new(ch.name.clone())
+    mc.invoke_method(mut r, "cancel", arguments)
+}
+
+/// Decodes a reply envelope into an `EventResult`: a success envelope is a data
+/// event, an error envelope is an error event.
+pub fn EventChannel.decode_event(_ch: EventChannel, data: [u8]) -> EventResult fails { CodecError } {
+    let codec = StandardMethodCodec.new()
+    match codec.decode_envelope(data)? {
+        .Success(v) => EventResult.Data(v),
+        .Error { code, message, details } => EventResult.Error { code, message, details },
+    }
+}

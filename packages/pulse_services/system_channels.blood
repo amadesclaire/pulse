@@ -1,0 +1,46 @@
+namespace pulse_services
+
+// Port of the Flutter system platform channels
+// (packages/flutter/lib/src/services/system_channels.dart
+//  @ 6655482ec06e547f90abf8ae7590466f4415978d).
+//
+// Each `static const` channel becomes a zero-argument constructor function
+// returning a fresh, identically-named channel value. Only the channels used
+// by this ticket's services (and their natural neighbors) are provided; the
+// remaining system channels are a follow-up.
+
+/// The JSON `MethodChannel` for invoking miscellaneous platform methods
+/// (`OptionalMethodChannel('flutter/platform', JSONMethodCodec())` upstream).
+pub fn SystemChannels.platform() -> JsonMethodChannel {
+    JsonMethodChannel.new("flutter/platform")
+}
+
+/// The standard `MethodChannel` for synchronizing restoration data
+/// (`OptionalMethodChannel('flutter/restoration')` upstream).
+pub fn SystemChannels.restoration() -> MethodChannel {
+    MethodChannel.new("flutter/restoration")
+}
+
+/// The JSON `MethodChannel` for navigation
+/// (`OptionalMethodChannel('flutter/navigation', JSONMethodCodec())` upstream).
+pub fn SystemChannels.navigation() -> JsonMethodChannel {
+    JsonMethodChannel.new("flutter/navigation")
+}
+
+/// The String `BasicMessageChannel` for lifecycle events
+/// (`BasicMessageChannel('flutter/lifecycle', StringCodec())` upstream).
+pub fn SystemChannels.lifecycle() -> BasicMessageChannel {
+    BasicMessageChannel.new("flutter/lifecycle", .String)
+}
+
+/// The JSON `BasicMessageChannel` for keyboard events
+/// (`BasicMessageChannel('flutter/keyevent', JSONMessageCodec())` upstream).
+pub fn SystemChannels.key_event() -> BasicMessageChannel {
+    BasicMessageChannel.new("flutter/keyevent", .Json)
+}
+
+/// The JSON `BasicMessageChannel` for system events
+/// (`BasicMessageChannel('flutter/system', JSONMessageCodec())` upstream).
+pub fn SystemChannels.system() -> BasicMessageChannel {
+    BasicMessageChannel.new("flutter/system", .Json)
+}

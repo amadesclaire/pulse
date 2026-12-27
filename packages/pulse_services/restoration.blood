@@ -1,0 +1,408 @@
+namespace pulse_services
+
+// Port of `RestorationManager` and `RestorationBucket` from
+// packages/flutter/lib/src/services/restoration.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// API mapping:
+//   - Buckets are identified by integer ids owned by `RestorationManager`.
+//     Pulse has no object identity, so `claim_child` returns the child id.
+//   - Engine I/O is synchronous through `ChannelRouter` on
+//     `flutter/restoration` (`get` / `put` / incoming `push`).
+//   - Serialization uses `StandardMessageCodec` with the upstream `'v'` /
+//     `'c'` maps.
+//
+// DEVIATIONS:
+//   - There is no `SchedulerBinding`. `flush_data` always sends immediately;
+//     `is_replacing` stays true until `clear_is_replacing`.
+//   - Duplicate `claim_child` IDs fail immediately instead of waiting until
+//     the end of the frame.
+//   - Incoming `push` is delivered by calling `handle_push`; handlers cannot
+//     capture the manager.
+
+/// Errors raised by restoration serialization or engine replies.
+@derive(Copy, Eq, Show)
+pub enum RestorationError {
+    InvalidData,
+    MissingBucket,
+    DuplicateChild,
+    Engine,
+    Codec(CodecError),
+}
+
+pub fn RestorationError.message(e: RestorationError) -> str {
+    match e {
+        .InvalidData => "Invalid restoration data",
+        .MissingBucket => "Restoration bucket is missing",
+        .DuplicateChild => "Restoration child id is already claimed",
+        .Engine => "Restoration engine call failed",
+        .Codec(c) => c.message(),
+    }
+}
+
+struct BucketRecord {
+    restoration_id: str
+    parent: Option<u64>
+    values: Map<str, StandardValue>
+    children_data: Map<str, StandardValue>
+    claimed: Map<str, u64>
+    disposed: bool
+}
+
+fn BucketRecord.empty(move restoration_id: str, parent: Option<u64>) -> BucketRecord {
+    BucketRecord {
+        restoration_id,
+        parent,
+        values: Map.new<str, StandardValue>(),
+        children_data: Map.new<str, StandardValue>(),
+        claimed: Map.new<str, u64>(),
+        disposed: false,
+    }
+}
+
+/// Manages restoration buckets and synchronizes them with the engine.
+pub struct RestorationManager {
+    buckets: Map<u64, BucketRecord>
+    next_id: u64
+    root: Option<u64>
+    root_valid: bool
+    is_replacing: bool
+    needs_serialization: bool
+}
+
+pub fn RestorationManager.new() -> RestorationManager {
+    RestorationManager {
+        buckets: Map.new<u64, BucketRecord>(),
+        next_id: 1,
+        root: Option.None,
+        root_valid: false,
+        is_replacing: false,
+        needs_serialization: false,
+    }
+}
+
+fn map_lookup_string(pairs: Vec<(StandardValue, StandardValue)>, key: str) -> Option<StandardValue> {
+    for (k, v) in pairs {
+        match k {
+            .String(s) => if s == key { return Option.Some(v.clone()) },
+            _ => {},
+        }
+    }
+    Option.None
+}
+
+fn parse_bucket_tree(raw: StandardValue, move restoration_id: str, parent: Option<u64>) -> BucketRecord fails { RestorationError } {
+    let rec = BucketRecord.empty(restoration_id, parent)
+    match raw {
+        .Map(pairs) => {
+            match map_lookup_string(pairs, "v") {
+                .Some(.Map(values)) => {
+                    for (k, v) in values {
+                        match k {
+                            .String(id) => rec.values.insert(id.clone(), v.clone()),
+                            _ => fail RestorationError.InvalidData,
+                        }
+                    }
+                },
+                .Some(_) => fail RestorationError.InvalidData,
+                .None => {},
+            }
+            match map_lookup_string(pairs, "c") {
+                .Some(.Map(children)) => {
+                    for (k, v) in children {
+                        match k {
+                            .String(id) => rec.children_data.insert(id.clone(), v.clone()),
+                            _ => fail RestorationError.InvalidData,
+                        }
+                    }
+                },
+                .Some(_) => fail RestorationError.InvalidData,
+                .None => {},
+            }
+            rec
+        },
+        _ => fail RestorationError.InvalidData,
+    }
+}
+
+fn alloc_id(mut m: RestorationManager) -> u64 {
+    let id = m.next_id
+    m.next_id = m.next_id + 1
+    id
+}
+
+fn store_tree(mut m: RestorationManager, move rec: BucketRecord) -> u64 {
+    let id = alloc_id(mut m)
+    m.buckets.insert(id, rec)
+    id
+}
+
+fn install_root(mut m: RestorationManager, move raw: Option<StandardValue>) fails { RestorationError } {
+    let rec = match raw {
+        .None => BucketRecord.empty("root", Option.None),
+        .Some(data) => parse_bucket_tree(data, "root", Option.None)?,
+    }
+    let id = store_tree(mut m, rec)
+    m.root = Option.Some(id)
+    m.root_valid = true
+}
+
+/// Builds a manager whose root is already restored from decoded raw data.
+pub fn RestorationManager.from_raw(move raw: StandardValue) -> RestorationManager {
+    let m = RestorationManager.new()
+    try { install_root(mut m, Option.Some(raw))? } catch {
+        RestorationError.InvalidData | RestorationError.MissingBucket | RestorationError.DuplicateChild | RestorationError.Engine | RestorationError.Codec(_) => {
+            let rec = BucketRecord.empty("root", Option.None)
+            let id = store_tree(mut m, rec)
+            m.root = Option.Some(id)
+            m.root_valid = true
+        },
+    }
+    m
+}
+
+fn require_live(m: RestorationManager, id: u64) -> BucketRecord fails { RestorationError } {
+    match m.buckets.lookup(id) {
+        .None => fail RestorationError.MissingBucket,
+        .Some(rec) => {
+            if rec.disposed {
+                fail RestorationError.MissingBucket
+            }
+            rec
+        },
+    }
+}
+
+fn bucket_to_raw(m: RestorationManager, id: u64) -> StandardValue fails { RestorationError } {
+    let rec = require_live(m, id)?
+    let raw = Vec.new<(StandardValue, StandardValue)>()
+    if rec.values.len() > 0 {
+        let values = Vec.new<(StandardValue, StandardValue)>()
+        for key in rec.values.keys_view() {
+            match rec.values.lookup(key) {
+                .Some(v) => values.push((StandardValue.String(key.clone()), v)),
+                .None => {},
+            }
+        }
+        raw.push((StandardValue.String("v"), StandardValue.Map(values)))
+    }
+    let children = Vec.new<(StandardValue, StandardValue)>()
+    for key in rec.claimed.keys_view() {
+        match rec.claimed.lookup(key) {
+            .Some(child_id) => children.push((StandardValue.String(key.clone()), bucket_to_raw(m, child_id)?)),
+            .None => {},
+        }
+    }
+    for key in rec.children_data.keys_view() {
+        if !rec.claimed.contains(key) {
+            match rec.children_data.lookup(key) {
+                .Some(v) => children.push((StandardValue.String(key.clone()), v)),
+                .None => {},
+            }
+        }
+    }
+    if children.len() > 0 {
+        raw.push((StandardValue.String("c"), StandardValue.Map(children)))
+    }
+    StandardValue.Map(raw)
+}
+
+fn decode_engine_data(data: StandardValue) -> Option<StandardValue> fails { RestorationError } {
+    match data {
+        .Null => Option.None,
+        .Uint8List(bytes) => {
+            let decoded = try { StandardMessageCodec.new().decode(bytes)? } catch { e => fail RestorationError.Codec(e) }
+            Option.Some(decoded)
+        },
+        _ => fail RestorationError.InvalidData,
+    }
+}
+
+fn parse_engine_update(update: StandardValue) -> (bool, Option<StandardValue>) fails { RestorationError } {
+    match update {
+        .Null => (false, Option.None),
+        .Map(pairs) => {
+            let enabled = match map_lookup_string(pairs, "enabled") {
+                .Some(.True) => true,
+                .Some(.False) => false,
+                _ => fail RestorationError.InvalidData,
+            }
+            let data: Option<StandardValue> = match map_lookup_string(pairs, "data") {
+                .None => Option.None,
+                .Some(v) => decode_engine_data(v)?,
+            }
+            (enabled, data)
+        },
+        _ => fail RestorationError.InvalidData,
+    }
+}
+
+/// Root bucket id. Returns 0 when restoration is disabled or not yet loaded.
+pub fn RestorationManager.root_id(m: RestorationManager) -> u64 {
+    match m.root {
+        .Some(id) => id,
+        .None => 0,
+    }
+}
+
+pub fn RestorationManager.is_replacing(m: RestorationManager) -> bool {
+    m.is_replacing
+}
+
+pub fn RestorationManager.clear_is_replacing(mut m: RestorationManager) {
+    m.is_replacing = false
+}
+
+pub fn RestorationManager.update_scheduled(m: RestorationManager) -> bool {
+    m.needs_serialization
+}
+
+pub fn RestorationManager.do_serialization(mut m: RestorationManager) {
+    m.needs_serialization = false
+}
+
+pub fn RestorationManager.restoration_id(m: RestorationManager, id: u64) -> str {
+    match m.buckets.lookup(id) {
+        .Some(rec) => rec.restoration_id.clone(),
+        .None => "",
+    }
+}
+
+pub fn RestorationManager.contains(m: RestorationManager, id: u64, key: str) -> bool {
+    match m.buckets.lookup(id) {
+        .None => false,
+        .Some(rec) => rec.values.contains(key),
+    }
+}
+
+pub fn RestorationManager.read(m: RestorationManager, id: u64, key: str) -> Option<StandardValue> {
+    match m.buckets.lookup(id) {
+        .None => Option.None,
+        .Some(rec) => rec.values.lookup(key),
+    }
+}
+
+pub fn RestorationManager.write(mut m: RestorationManager, id: u64, move key: str, move value: StandardValue) {
+    match m.buckets.lookup(id) {
+        .None => {},
+        .Some(rec) => {
+            if rec.disposed {
+                return
+            }
+            let changed = match rec.values.lookup(key) {
+                .None => true,
+                .Some(existing) => !standard_value_eq(existing, value),
+            }
+            if changed {
+                rec.values.insert(key, value)
+                m.buckets.insert(id, rec)
+                m.needs_serialization = true
+            }
+        },
+    }
+}
+
+pub fn RestorationManager.remove(mut m: RestorationManager, id: u64, key: str) -> Option<StandardValue> {
+    match m.buckets.lookup(id) {
+        .None => Option.None,
+        .Some(rec) => {
+            if rec.disposed {
+                return Option.None
+            }
+            match rec.values.remove(key) {
+                .None => Option.None,
+                .Some(v) => {
+                    m.buckets.insert(id, rec)
+                    m.needs_serialization = true
+                    Option.Some(v)
+                },
+            }
+        },
+    }
+}
+
+/// Claims a child bucket. Restored child data is reused when present.
+pub fn RestorationManager.claim_child(mut m: RestorationManager, parent: u64, move restoration_id: str) -> u64 fails { RestorationError } {
+    let rec = require_live(m, parent)?
+    if rec.claimed.contains(restoration_id) {
+        fail RestorationError.DuplicateChild
+    }
+    let child = match rec.children_data.lookup(restoration_id) {
+        .Some(raw) => parse_bucket_tree(raw, restoration_id.clone(), Option.Some(parent))?,
+        .None => BucketRecord.empty(restoration_id.clone(), Option.Some(parent)),
+    }
+    let child_id = store_tree(mut m, child)
+    rec.claimed.insert(restoration_id.clone(), child_id)
+    let _ = rec.children_data.remove(restoration_id)
+    m.buckets.insert(parent, rec)
+    m.needs_serialization = true
+    child_id
+}
+
+fn apply_update(mut m: RestorationManager, enabled: bool, move data: Option<StandardValue>) fails { RestorationError } {
+    let was_valid = m.root_valid
+    m.is_replacing = was_valid && enabled
+    if enabled {
+        install_root(mut m, data)?
+    } else {
+        m.root = Option.None
+        m.root_valid = true
+    }
+}
+
+/// Applies an engine `push` payload (`{enabled, data}`).
+pub fn RestorationManager.handle_push(mut m: RestorationManager, move update: StandardValue) fails { RestorationError } {
+    let (enabled, data) = parse_engine_update(update)?
+    apply_update(mut m, enabled, data)?
+}
+
+/// Returns the root bucket id, fetching it from the engine on first access.
+pub fn RestorationManager.root_bucket(mut m: RestorationManager, mut r: ChannelRouter) -> Option<u64> fails { RestorationError } {
+    if m.root_valid {
+        return m.root
+    }
+    let ch = SystemChannels.restoration()
+    match ch.invoke_method(mut r, "get", StandardValue.Null) {
+        .Success(value) => {
+            let (enabled, data) = parse_engine_update(value)?
+            apply_update(mut m, enabled, data)?
+            m.root
+        },
+        .MissingPlugin => {
+            apply_update(mut m, false, Option.None)?
+            Option.None
+        },
+        _ => fail RestorationError.Engine,
+    }
+}
+
+/// Serializes the current root and sends `put` to the engine.
+pub fn RestorationManager.flush_data(mut m: RestorationManager, mut r: ChannelRouter) fails { RestorationError } {
+    match m.root {
+        .None => {
+            m.needs_serialization = false
+        },
+        .Some(id) => {
+            let raw = bucket_to_raw(m, id)?
+            let bytes = StandardMessageCodec.new().encode(raw)
+            let ch = SystemChannels.restoration()
+            match ch.invoke_method(mut r, "put", StandardValue.Uint8List(bytes)) {
+                .Success(_) => m.needs_serialization = false,
+                .MissingPlugin => m.needs_serialization = false,
+                _ => fail RestorationError.Engine,
+            }
+        },
+    }
+}
+
+/// Handles an incoming `flutter/restoration` platform message.
+pub fn RestorationManager.handle_platform_message(mut m: RestorationManager, data: [u8]) -> Option<Vec<u8>> fails { RestorationError } {
+    let codec = StandardMethodCodec.new()
+    let call = try { codec.decode_method_call(data)? } catch { e => fail RestorationError.Codec(e) }
+    if call.method == "push" {
+        m.handle_push(call.arguments)?
+        Option.Some(codec.encode_success_envelope(StandardValue.Null))
+    } else {
+        fail RestorationError.InvalidData
+    }
+}

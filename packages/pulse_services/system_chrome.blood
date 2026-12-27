@@ -1,0 +1,306 @@
+namespace pulse_services
+
+// Port of `SystemChrome`, `DeviceOrientation`, `SystemUiOverlay`,
+// `SystemUiMode`, `SystemUiOverlayStyle`, and `ApplicationSwitcherDescription`
+// from packages/flutter/lib/src/services/system_chrome.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// API mapping:
+//   - Each `SystemChrome` method is an outgoing method call on
+//     `SystemChannels.platform` (the JSON method channel), so each takes a
+//     `ChannelRouter` and returns a `JsonMethodInvocationResult`.
+//   - `Color` is represented as its 32-bit ARGB `Color.value` integer (exactly
+//     what upstream `_toMap` serializes), so this package has no `Color`
+//     dependency. `Brightness` is modeled as a local enum whose `to_string`
+//     matches Dart's `Brightness.toString()`.
+//   - Dart enum `.toString()` values ("DeviceOrientation.portraitUp", ...) are
+//     produced by each enum's `to_string`.
+//
+// DEVIATION (documented): upstream `setSystemUIOverlayStyle` coalesces
+// successive calls in a single event-loop turn via a pending/latest-style
+// microtask. Pulse is synchronous, so each call invokes the platform method
+// immediately; `latestStyle` and `handleAppLifecycleStateChanged` are deferred.
+
+/// The platform brightness of the system (dart:ui `Brightness`).
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum Brightness {
+    Light,
+    Dark,
+}
+
+/// `Brightness.toString()` ("Brightness.light" / "Brightness.dark").
+pub fn Brightness.to_string(b: Brightness) -> str {
+    match b {
+        .Light => "Brightness.light",
+        .Dark => "Brightness.dark",
+    }
+}
+
+/// A particular device orientation.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum DeviceOrientation {
+    PortraitUp,
+    LandscapeLeft,
+    PortraitDown,
+    LandscapeRight,
+}
+
+/// `DeviceOrientation.toString()`.
+pub fn DeviceOrientation.to_string(o: DeviceOrientation) -> str {
+    match o {
+        .PortraitUp => "DeviceOrientation.portraitUp",
+        .LandscapeLeft => "DeviceOrientation.landscapeLeft",
+        .PortraitDown => "DeviceOrientation.portraitDown",
+        .LandscapeRight => "DeviceOrientation.landscapeRight",
+    }
+}
+
+/// A system overlay location.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SystemUiOverlay {
+    Top,
+    Bottom,
+}
+
+/// `SystemUiOverlay.toString()`.
+pub fn SystemUiOverlay.to_string(o: SystemUiOverlay) -> str {
+    match o {
+        .Top => "SystemUiOverlay.top",
+        .Bottom => "SystemUiOverlay.bottom",
+    }
+}
+
+/// Display configurations for the system UI.
+@derive(Copy, Eq, Ord, Hash, Show)
+pub enum SystemUiMode {
+    LeanBack,
+    Immersive,
+    ImmersiveSticky,
+    EdgeToEdge,
+    Manual,
+}
+
+/// `SystemUiMode.toString()`.
+pub fn SystemUiMode.to_string(m: SystemUiMode) -> str {
+    match m {
+        .LeanBack => "SystemUiMode.leanBack",
+        .Immersive => "SystemUiMode.immersive",
+        .ImmersiveSticky => "SystemUiMode.immersiveSticky",
+        .EdgeToEdge => "SystemUiMode.edgeToEdge",
+        .Manual => "SystemUiMode.manual",
+    }
+}
+
+/// A description of the application for the application switcher.
+pub struct ApplicationSwitcherDescription {
+    pub label: Option<str>
+    pub primary_color: Option<i64>
+}
+
+/// `ApplicationSwitcherDescription(label: ..., primaryColor: ...)`.
+pub fn ApplicationSwitcherDescription.new(move label: Option<str>, primary_color: Option<i64>) -> ApplicationSwitcherDescription {
+    ApplicationSwitcherDescription { label, primary_color }
+}
+
+/// A preference for the style of the system overlays.
+///
+/// Colors are 32-bit ARGB values (the `Color.value` integer).
+@derive(Copy, Eq, Show)
+pub struct SystemUiOverlayStyle {
+    pub system_navigation_bar_color: Option<u64>
+    pub system_navigation_bar_divider_color: Option<u64>
+    pub system_navigation_bar_icon_brightness: Option<Brightness>
+    pub system_navigation_bar_contrast_enforced: Option<bool>
+    pub status_bar_color: Option<u64>
+    pub status_bar_brightness: Option<Brightness>
+    pub status_bar_icon_brightness: Option<Brightness>
+    pub system_status_bar_contrast_enforced: Option<bool>
+}
+
+/// `SystemUiOverlayStyle(...)` with all fields optional.
+pub fn SystemUiOverlayStyle.new(
+    system_navigation_bar_color: Option<u64>,
+    system_navigation_bar_divider_color: Option<u64>,
+    system_navigation_bar_icon_brightness: Option<Brightness>,
+    system_navigation_bar_contrast_enforced: Option<bool>,
+    status_bar_color: Option<u64>,
+    status_bar_brightness: Option<Brightness>,
+    status_bar_icon_brightness: Option<Brightness>,
+    system_status_bar_contrast_enforced: Option<bool>,
+) -> SystemUiOverlayStyle {
+    SystemUiOverlayStyle {
+        system_navigation_bar_color,
+        system_navigation_bar_divider_color,
+        system_navigation_bar_icon_brightness,
+        system_navigation_bar_contrast_enforced,
+        status_bar_color,
+        status_bar_brightness,
+        status_bar_icon_brightness,
+        system_status_bar_contrast_enforced,
+    }
+}
+
+/// The empty (all-null) overlay style.
+pub fn SystemUiOverlayStyle.empty() -> SystemUiOverlayStyle {
+    SystemUiOverlayStyle.new(.None, .None, .None, .None, .None, .None, .None, .None)
+}
+
+/// `SystemUiOverlayStyle.light`: light system overlays for a dark background.
+pub fn SystemUiOverlayStyle.light() -> SystemUiOverlayStyle {
+    SystemUiOverlayStyle.new(
+        Option.Some(0xFF000000),
+        Option.None,
+        Option.Some(.Light),
+        Option.None,
+        Option.None,
+        Option.Some(.Dark),
+        Option.Some(.Light),
+        Option.None,
+    )
+}
+
+/// `SystemUiOverlayStyle.dark`: dark system overlays for a light background.
+pub fn SystemUiOverlayStyle.dark() -> SystemUiOverlayStyle {
+    SystemUiOverlayStyle.new(
+        Option.Some(0xFF000000),
+        Option.None,
+        Option.Some(.Light),
+        Option.None,
+        Option.None,
+        Option.Some(.Light),
+        Option.Some(.Dark),
+        Option.None,
+    )
+}
+
+/// `copyWith`: a copy with the given fields replaced (all parameters required,
+/// passing `None` keeps the existing value).
+pub fn SystemUiOverlayStyle.copy_with(
+    s: SystemUiOverlayStyle,
+    system_navigation_bar_color: Option<u64>,
+    system_navigation_bar_divider_color: Option<u64>,
+    system_navigation_bar_icon_brightness: Option<Brightness>,
+    system_navigation_bar_contrast_enforced: Option<bool>,
+    status_bar_color: Option<u64>,
+    status_bar_brightness: Option<Brightness>,
+    status_bar_icon_brightness: Option<Brightness>,
+    system_status_bar_contrast_enforced: Option<bool>,
+) -> SystemUiOverlayStyle {
+    SystemUiOverlayStyle {
+        system_navigation_bar_color: match system_navigation_bar_color { .Some(_) => system_navigation_bar_color, .None => s.system_navigation_bar_color },
+        system_navigation_bar_divider_color: match system_navigation_bar_divider_color { .Some(_) => system_navigation_bar_divider_color, .None => s.system_navigation_bar_divider_color },
+        system_navigation_bar_icon_brightness: match system_navigation_bar_icon_brightness { .Some(_) => system_navigation_bar_icon_brightness, .None => s.system_navigation_bar_icon_brightness },
+        system_navigation_bar_contrast_enforced: match system_navigation_bar_contrast_enforced { .Some(_) => system_navigation_bar_contrast_enforced, .None => s.system_navigation_bar_contrast_enforced },
+        status_bar_color: match status_bar_color { .Some(_) => status_bar_color, .None => s.status_bar_color },
+        status_bar_brightness: match status_bar_brightness { .Some(_) => status_bar_brightness, .None => s.status_bar_brightness },
+        status_bar_icon_brightness: match status_bar_icon_brightness { .Some(_) => status_bar_icon_brightness, .None => s.status_bar_icon_brightness },
+        system_status_bar_contrast_enforced: match system_status_bar_contrast_enforced { .Some(_) => system_status_bar_contrast_enforced, .None => s.system_status_bar_contrast_enforced },
+    }
+}
+
+/// `_toMap`: serializes the style for `SystemChrome.setSystemUIOverlayStyle`.
+pub fn SystemUiOverlayStyle.to_map(s: SystemUiOverlayStyle) -> JsonValue {
+    let members = Vec.new<(str, JsonValue)>()
+    members.push(("systemNavigationBarColor", opt_u64_to_json(s.system_navigation_bar_color)))
+    members.push(("systemNavigationBarDividerColor", opt_u64_to_json(s.system_navigation_bar_divider_color)))
+    members.push(("systemStatusBarContrastEnforced", opt_bool_to_json(s.system_status_bar_contrast_enforced)))
+    members.push(("statusBarColor", opt_u64_to_json(s.status_bar_color)))
+    members.push(("statusBarBrightness", opt_brightness_to_json(s.status_bar_brightness)))
+    members.push(("statusBarIconBrightness", opt_brightness_to_json(s.status_bar_icon_brightness)))
+    members.push(("systemNavigationBarIconBrightness", opt_brightness_to_json(s.system_navigation_bar_icon_brightness)))
+    members.push(("systemNavigationBarContrastEnforced", opt_bool_to_json(s.system_navigation_bar_contrast_enforced)))
+    JsonValue.Object(members)
+}
+
+fn opt_u64_to_json(o: Option<u64>) -> JsonValue {
+    match o {
+        .None => JsonValue.Null,
+        .Some(v) => JsonValue.Int(v.to_i64()),
+    }
+}
+
+fn opt_bool_to_json(o: Option<bool>) -> JsonValue {
+    match o {
+        .None => JsonValue.Null,
+        .Some(v) => JsonValue.Bool(v),
+    }
+}
+
+fn opt_brightness_to_json(o: Option<Brightness>) -> JsonValue {
+    match o {
+        .None => JsonValue.Null,
+        .Some(b) => JsonValue.String(b.to_string()),
+    }
+}
+
+/// Controls specific aspects of the operating system's graphical interface.
+@derive(Copy, Eq, Show)
+pub struct SystemChrome {}
+
+/// `SystemChrome.setPreferredOrientations`: informs the OS of the desired
+/// orientations. The argument is the list of `DeviceOrientation.toString()`
+/// strings.
+pub fn SystemChrome.set_preferred_orientations(mut r: ChannelRouter, orientations: Vec<DeviceOrientation>) -> JsonMethodInvocationResult {
+    let items = Vec.new<JsonValue>()
+    for o in orientations {
+        items.push(JsonValue.String(o.to_string()))
+    }
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "SystemChrome.setPreferredOrientations", JsonValue.List(items))
+}
+
+/// `SystemChrome.setApplicationSwitcherDescription`: informs the OS of the
+/// application-switcher label and color.
+pub fn SystemChrome.set_application_switcher_description(mut r: ChannelRouter, move description: ApplicationSwitcherDescription) -> JsonMethodInvocationResult {
+    let members = Vec.new<(str, JsonValue)>()
+    match description.label {
+        .None => members.push(("label", JsonValue.Null)),
+        .Some(l) => members.push(("label", JsonValue.String(l))),
+    }
+    match description.primary_color {
+        .None => members.push(("primaryColor", JsonValue.Null)),
+        .Some(c) => members.push(("primaryColor", JsonValue.Int(c))),
+    }
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "SystemChrome.setApplicationSwitcherDescription", JsonValue.Object(members))
+}
+
+/// Errors raised by `SystemChrome` argument checks.
+@derive(Copy, Eq, Show)
+pub enum SystemChromeError {
+    /// `SystemUiMode.manual` requires a non-null overlays list.
+    ManualRequiresOverlays,
+}
+
+pub fn SystemChromeError.message(e: SystemChromeError) -> str {
+    match e {
+        .ManualRequiresOverlays => "mode == SystemUiMode.manual && overlays != null",
+    }
+}
+
+/// `SystemChrome.setEnabledSystemUIMode`: sets the system UI mode, or (in
+/// `manual` mode with an `overlays` list) the set of enabled overlays.
+pub fn SystemChrome.set_enabled_system_ui_mode(mut r: ChannelRouter, mode: SystemUiMode, overlays: Option<Vec<SystemUiOverlay>>) -> JsonMethodInvocationResult fails { SystemChromeError } {
+    if mode != SystemUiMode.Manual {
+        return JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "SystemChrome.setEnabledSystemUIMode", JsonValue.String(mode.to_string()))
+    }
+    match overlays {
+        .None => fail SystemChromeError.ManualRequiresOverlays,
+        .Some(list) => {
+            let items = Vec.new<JsonValue>()
+            for o in list {
+                items.push(JsonValue.String(o.to_string()))
+            }
+            JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "SystemChrome.setEnabledSystemUIOverlays", JsonValue.List(items))
+        },
+    }
+}
+
+/// `SystemChrome.restoreSystemUIOverlays`: restores the overlays to the last
+/// configured settings.
+pub fn SystemChrome.restore_system_ui_overlays(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "SystemChrome.restoreSystemUIOverlays", JsonValue.Null)
+}
+
+/// `SystemChrome.setSystemUIOverlayStyle`: sets the system overlay style.
+pub fn SystemChrome.set_system_ui_overlay_style(mut r: ChannelRouter, style: SystemUiOverlayStyle) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "SystemChrome.setSystemUIOverlayStyle", style.to_map())
+}

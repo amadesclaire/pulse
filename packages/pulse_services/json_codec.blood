@@ -1,0 +1,281 @@
+namespace pulse_services
+
+// Port of the non-standard codecs and the JSON method channel from
+// packages/flutter/lib/src/services/message_codecs.dart and
+// platform_channel.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+//   - `StringCodec`    -> UTF-8 encoded String messages.
+//   - `BinaryCodec`    -> unencoded binary messages (identity).
+//   - `JSONMessageCodec` -> UTF-8 encoded JSON messages.
+//   - `JSONMethodCodec`  -> UTF-8 encoded JSON method calls and envelopes.
+//   - `JsonMethodChannel`-> a MethodChannel using the JSON method codec, plus
+//     its `JsonMethodInvocationResult` (Success / PlatformError / MissingPlugin
+//     / JsonError).
+
+/// UTF-8 String codec. A null message stays null (no bytes).
+@derive(Copy, Eq, Show)
+pub struct StringCodec {}
+
+pub fn StringCodec.new() -> StringCodec {
+    StringCodec {}
+}
+
+/// Encodes `Option.Some(s)` as its UTF-8 bytes; `Option.None` stays null.
+pub fn StringCodec.encode(_c: StringCodec, message: Option<str>) -> Option<Vec<u8>> {
+    match message {
+        .None => Option.None,
+        .Some(s) => Option.Some(std.bytes.of_str(s)),
+    }
+}
+
+/// Decodes UTF-8 bytes to a string; malformed UTF-8 fails `CodecError`.
+pub fn StringCodec.decode(_c: StringCodec, message: Option<Vec<u8>>) -> Option<str> fails { CodecError } {
+    match message {
+        .None => Option.None,
+        .Some(bytes) => {
+            let s = try { std.text.from_utf8(bytes)? } catch { _ => fail CodecError.MessageCorrupted }
+            Option.Some(s)
+        },
+    }
+}
+
+/// Identity codec for unencoded binary messages.
+@derive(Copy, Eq, Show)
+pub struct BinaryCodec {}
+
+pub fn BinaryCodec.new() -> BinaryCodec {
+    BinaryCodec {}
+}
+
+pub fn BinaryCodec.encode(_c: BinaryCodec, move message: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    message
+}
+
+pub fn BinaryCodec.decode(_c: BinaryCodec, move message: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    message
+}
+
+/// JSON message codec: encodes a JSON value as a UTF-8 JSON string and decodes
+/// the reverse.
+@derive(Copy, Eq, Show)
+pub struct JSONMessageCodec {}
+
+pub fn JSONMessageCodec.new() -> JSONMessageCodec {
+    JSONMessageCodec {}
+}
+
+/// Encodes `Option.Some(v)` as JSON; `Option.None` stays null.
+pub fn JSONMessageCodec.encode(_c: JSONMessageCodec, message: Option<JsonValue>) -> Option<Vec<u8>> fails { JsonError } {
+    match message {
+        .None => Option.None,
+        .Some(v) => Option.Some(std.bytes.of_str(json_encode(v)?)),
+    }
+}
+
+/// Decodes a JSON message; malformed JSON fails `JsonError`.
+pub fn JSONMessageCodec.decode(_c: JSONMessageCodec, message: Option<Vec<u8>>) -> Option<JsonValue> fails { JsonError } {
+    match message {
+        .None => Option.None,
+        .Some(bytes) => {
+            let s = try { std.text.from_utf8(bytes)? } catch { _ => fail JsonError.Syntax }
+            Option.Some(json_decode(s)?)
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON method codec.
+// ---------------------------------------------------------------------------
+
+/// A JSON method call: a method name and JSON arguments.
+pub struct JsonMethodCall {
+    pub method: str
+    pub arguments: JsonValue
+}
+
+pub fn JsonMethodCall.new(move method: str, move arguments: JsonValue) -> JsonMethodCall {
+    JsonMethodCall { method, arguments }
+}
+
+/// A decoded JSON reply envelope.
+pub enum JsonMethodEnvelope {
+    Success(JsonValue),
+    Error {
+        code: str
+        message: Option<str>
+        details: JsonValue
+    },
+}
+
+/// JSON method codec. Method calls are two-key objects (`method`, `args`);
+/// envelopes are one-element (success) or three/four-element (error) lists.
+@derive(Copy, Eq, Show)
+pub struct JSONMethodCodec {}
+
+pub fn JSONMethodCodec.new() -> JSONMethodCodec {
+    JSONMethodCodec {}
+}
+
+/// Encodes a method call as `{"method":"<m>","args":<args>}`.
+pub fn JSONMethodCodec.encode_method_call(_c: JSONMethodCodec, move call: JsonMethodCall) -> Vec<u8> fails { JsonError } {
+    let members = Vec.new<(str, JsonValue)>()
+    members.push(("method", JsonValue.String(call.method)))
+    members.push(("args", call.arguments))
+    std.bytes.of_str(json_encode(JsonValue.Object(members))?)
+}
+
+/// Decodes a method call; the payload must be an object with a string `method`.
+pub fn JSONMethodCodec.decode_method_call(_c: JSONMethodCodec, data: [u8]) -> JsonMethodCall fails { JsonError } {
+    let s = try { std.text.from_utf8_slice(data)? } catch { _ => fail JsonError.Syntax }
+    match json_decode(s)? {
+        .Object(members) => {
+            let method: Option<str> = Option.None
+            let args: Option<JsonValue> = Option.None
+            for (k, v) in move members {
+                if k == "method" {
+                    match v {
+                        .String(m) => method = .Some(m),
+                        _ => fail JsonError.Syntax,
+                    }
+                } else if k == "args" {
+                    args = .Some(v)
+                }
+            }
+            match method {
+                .Some(m) => {
+                    let a = match args { .Some(x) => x, .None => JsonValue.Null }
+                    JsonMethodCall.new(m, a)
+                },
+                .None => fail JsonError.Syntax,
+            }
+        },
+        _ => fail JsonError.Syntax,
+    }
+}
+
+/// Encodes a success envelope: a one-element list holding the result.
+pub fn JSONMethodCodec.encode_success_envelope(_c: JSONMethodCodec, move result: JsonValue) -> Vec<u8> fails { JsonError } {
+    let items = Vec.new<JsonValue>()
+    items.push(result)
+    std.bytes.of_str(json_encode(JsonValue.List(items))?)
+}
+
+/// Encodes an error envelope: a three-element list `[code, message, details]`.
+pub fn JSONMethodCodec.encode_error_envelope(_c: JSONMethodCodec, move code: str, move message: Option<str>, move details: JsonValue) -> Vec<u8> fails { JsonError } {
+    let items = Vec.new<JsonValue>()
+    items.push(JsonValue.String(code))
+    match message {
+        .None => items.push(JsonValue.Null),
+        .Some(m) => items.push(JsonValue.String(m)),
+    }
+    items.push(details)
+    std.bytes.of_str(json_encode(JsonValue.List(items))?)
+}
+
+/// Decodes a reply envelope: a one-element list is success; a three- or
+/// four-element list whose first element is a string and second is null or a
+/// string is an error (the optional fourth element is a discarded stacktrace).
+pub fn JSONMethodCodec.decode_envelope(_c: JSONMethodCodec, data: [u8]) -> JsonMethodEnvelope fails { JsonError } {
+    let s = try { std.text.from_utf8_slice(data)? } catch { _ => fail JsonError.Syntax }
+    match json_decode(s)? {
+        .List(items) => {
+            if items.len() == 1 {
+                return JsonMethodEnvelope.Success(items[0].clone())
+            }
+            let is_error = (items.len() == 3 || items.len() == 4)
+                && json_is_string(items[0].clone())
+                && (json_is_null(items[1].clone()) || json_is_string(items[1].clone()))
+                && (items.len() == 3 || json_is_null(items[3].clone()) || json_is_string(items[3].clone()))
+            if is_error {
+                let code = match items[0].clone() {
+                    .String(c) => c,
+                    _ => fail JsonError.Syntax,
+                }
+                let message: Option<str> = match items[1].clone() {
+                    .Null => Option.None,
+                    .String(m) => Option.Some(m),
+                    _ => fail JsonError.Syntax,
+                }
+                JsonMethodEnvelope.Error { code, message, details: items[2].clone() }
+            } else {
+                fail JsonError.Syntax
+            }
+        },
+        _ => fail JsonError.Syntax,
+    }
+}
+
+fn json_is_string(v: JsonValue) -> bool {
+    match v {
+        .String(_) => true,
+        _ => false,
+    }
+}
+
+fn json_is_null(v: JsonValue) -> bool {
+    match v {
+        .Null => true,
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON method channel.
+// ---------------------------------------------------------------------------
+
+/// The result of invoking a method on a `JsonMethodChannel`.
+pub enum JsonMethodInvocationResult {
+    Success(JsonValue),
+    PlatformError {
+        code: str
+        message: Option<str>
+        details: JsonValue
+    },
+    MissingPlugin,
+    JsonError(JsonError),
+}
+
+/// A named method channel using the JSON method codec.
+pub struct JsonMethodChannel {
+    pub name: str
+}
+
+pub fn JsonMethodChannel.new(move name: str) -> JsonMethodChannel {
+    JsonMethodChannel { name }
+}
+
+/// Invokes `method` with JSON `arguments`.
+///
+/// A binary platform handler takes precedence over a local JSON method mock.
+/// Missing replies yield MissingPlugin. Malformed replies yield JsonError.
+pub fn JsonMethodChannel.invoke_method(ch: JsonMethodChannel, mut r: ChannelRouter, move method: str, move arguments: JsonValue) -> JsonMethodInvocationResult {
+    let codec = JSONMethodCodec.new()
+    let call = JsonMethodCall.new(method, arguments)
+    let bytes = try { codec.encode_method_call(call.clone())? } catch { e => return JsonMethodInvocationResult.JsonError(e) }
+    let reply = if r.has_binary_message_handler(ch.name) {
+        match r.send(ch.name, Option.Some(bytes)) {
+            .None => return JsonMethodInvocationResult.MissingPlugin,
+            .Some(data) => try { codec.decode_envelope(data)? } catch {
+                e => return JsonMethodInvocationResult.JsonError(e),
+            },
+        }
+    } else {
+        r.sent_messages.push(SentMessage.new(ch.name.clone(), bytes))
+        match r.dispatch_json_method_call(ch.name, move call) {
+            .None => return JsonMethodInvocationResult.MissingPlugin,
+            .Some(envelope) => envelope,
+        }
+    }
+    match reply {
+        .Success(v) => JsonMethodInvocationResult.Success(v),
+        .Error { code, message, details } => JsonMethodInvocationResult.PlatformError { code, message, details },
+    }
+}
+
+/// Registers (or removes) a JSON method-call handler on this channel.
+pub fn JsonMethodChannel.set_method_call_handler(ch: JsonMethodChannel, mut r: ChannelRouter, move handler: Option<fn(move JsonMethodCall) -> JsonMethodEnvelope>) {
+    match handler {
+        .None => r.clear_json_method_call_handler(ch.name),
+        .Some(h) => r.set_json_method_call_handler(ch.name.clone(), h),
+    }
+}

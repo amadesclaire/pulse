@@ -1,0 +1,302 @@
+namespace pulse_services
+
+// Port of `AssetBundle`, `CachingAssetBundle`, and `PlatformAssetBundle` from
+// packages/flutter/lib/src/services/asset_bundle.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// API mapping:
+//   - Loads are synchronous. `load` returns the asset bytes or fails
+//     `AssetError`.
+//   - `CachingAssetBundle` caches decoded strings and structured JSON results.
+//     Binary `load` is not cached, matching upstream.
+//   - `MemoryAssetBundle` is the in-memory stand-in used by tests (Flutter's
+//     `TestAssetBundle`).
+//   - `PlatformAssetBundle.load` sends the Dart
+//     `Uri(path: Uri.encodeFull(key)).path` UTF-8 bytes on `flutter/assets`.
+//
+// DEVIATIONS:
+//   - `NetworkAssetBundle` needs an HTTP client and is deferred.
+//   - Strings larger than 50 KB are decoded on the calling thread; Pulse has
+//     no isolate hop here.
+//   - `loadBuffer` / `ImmutableBuffer` are deferred to the dart:ui ticket.
+
+/// Errors raised when an asset cannot be loaded or decoded.
+@derive(Copy, Eq, Show)
+pub enum AssetError {
+    /// The asset does not exist or has empty data.
+    /// Flutter: `Unable to load asset: "$key".`
+    UnableToLoad,
+    /// The asset bytes were not valid UTF-8.
+    InvalidUtf8,
+    /// Structured JSON parsing failed.
+    InvalidJson,
+}
+
+pub fn AssetError.message(e: AssetError) -> str {
+    match e {
+        .UnableToLoad => "Unable to load asset",
+        .InvalidUtf8 => "Asset is not valid UTF-8",
+        .InvalidJson => "Asset is not valid JSON",
+    }
+}
+
+pub fn AssetError.message_for_key(e: AssetError, key: str) -> str {
+    match e {
+        .UnableToLoad => "Unable to load asset: \"${key}\".",
+        .InvalidUtf8 => "Unable to load asset: \"${key}\".",
+        .InvalidJson => "Unable to load asset: \"${key}\".",
+    }
+}
+
+/// In-memory caching asset bundle used by tests and local fixtures.
+pub struct MemoryAssetBundle {
+    assets: Map<str, Vec<u8>>
+    load_counts: Map<str, u64>
+    string_cache: Map<str, str>
+    structured_cache: Map<str, JsonValue>
+    structured_counts: Map<str, u64>
+}
+
+pub fn MemoryAssetBundle.new() -> MemoryAssetBundle {
+    MemoryAssetBundle {
+        assets: Map.new<str, Vec<u8>>(),
+        load_counts: Map.new<str, u64>(),
+        string_cache: Map.new<str, str>(),
+        structured_cache: Map.new<str, JsonValue>(),
+        structured_counts: Map.new<str, u64>(),
+    }
+}
+
+/// Inserts or replaces the bytes stored under `key`.
+pub fn MemoryAssetBundle.put(mut b: MemoryAssetBundle, move key: str, move bytes: Vec<u8>) {
+    b.assets.insert(key, bytes)
+}
+
+/// Number of times `load` has been called for `key`.
+pub fn MemoryAssetBundle.load_call_count(b: MemoryAssetBundle, key: str) -> u64 {
+    match b.load_counts.lookup(key) {
+        .None => 0,
+        .Some(n) => n,
+    }
+}
+
+/// Number of times structured JSON parsing has run for `key`.
+pub fn MemoryAssetBundle.structured_parse_count(b: MemoryAssetBundle, key: str) -> u64 {
+    match b.structured_counts.lookup(key) {
+        .None => 0,
+        .Some(n) => n,
+    }
+}
+
+fn bump_count(mut counts: Map<str, u64>, key: str) {
+    let next = match counts.lookup(key) {
+        .None => 1,
+        .Some(n) => n + 1,
+    }
+    counts.insert(key.clone(), next)
+}
+
+/// Retrieve a binary resource. Binary loads are not cached.
+pub fn MemoryAssetBundle.load(mut b: MemoryAssetBundle, key: str) -> Vec<u8> fails { AssetError } {
+    bump_count(mut b.load_counts, key)
+    match b.assets.lookup(key) {
+        .None => fail AssetError.UnableToLoad,
+        .Some(bytes) => bytes.clone(),
+    }
+}
+
+/// Retrieve a UTF-8 string. When `cache` is true the decoded string is reused.
+pub fn MemoryAssetBundle.load_string(mut b: MemoryAssetBundle, key: str, cache: bool) -> str fails { AssetError } {
+    if cache {
+        match b.string_cache.lookup(key) {
+            .Some(s) => return s.clone(),
+            .None => {},
+        }
+    }
+    let bytes = b.load(key)?
+    let text = try { std.text.from_utf8(bytes)? } catch { _ => fail AssetError.InvalidUtf8 }
+    if cache {
+        b.string_cache.insert(key.clone(), text.clone())
+    }
+    text
+}
+
+/// Parse the asset as JSON and cache the parsed value. Failures are not cached.
+pub fn MemoryAssetBundle.load_structured_json(mut b: MemoryAssetBundle, key: str) -> JsonValue fails { AssetError } {
+    match b.structured_cache.lookup(key) {
+        .Some(v) => return v.clone(),
+        .None => {},
+    }
+    let text = b.load_string(key, false)?
+    bump_count(mut b.structured_counts, key)
+    let parsed = try { json_decode(text)? } catch { _ => fail AssetError.InvalidJson }
+    b.structured_cache.insert(key.clone(), parsed.clone())
+    parsed
+}
+
+/// Drop cached string and structured values for `key`.
+pub fn MemoryAssetBundle.evict(mut b: MemoryAssetBundle, key: str) {
+    let _ = b.string_cache.remove(key)
+    let _ = b.structured_cache.remove(key)
+}
+
+/// Drop every cached string and structured value.
+pub fn MemoryAssetBundle.clear(mut b: MemoryAssetBundle) {
+    b.string_cache.clear()
+    b.structured_cache.clear()
+}
+
+/// An asset bundle that loads resources using platform messages.
+pub struct PlatformAssetBundle {
+    string_cache: Map<str, str>
+    structured_cache: Map<str, JsonValue>
+}
+
+pub fn PlatformAssetBundle.new() -> PlatformAssetBundle {
+    PlatformAssetBundle {
+        string_cache: Map.new<str, str>(),
+        structured_cache: Map.new<str, JsonValue>(),
+    }
+}
+
+fn is_unreserved(b: u8) -> bool {
+    (b >= 0x41 && b <= 0x5a)
+        || (b >= 0x61 && b <= 0x7a)
+        || (b >= 0x30 && b <= 0x39)
+        || b == 0x2d
+        || b == 0x5f
+        || b == 0x2e
+        || b == 0x7e
+}
+
+fn is_encode_full_passthrough(b: u8) -> bool {
+    is_unreserved(b)
+        || b == 0x3a
+        || b == 0x2f
+        || b == 0x3f
+        || b == 0x23
+        || b == 0x5b
+        || b == 0x5d
+        || b == 0x40
+        || b == 0x21
+        || b == 0x24
+        || b == 0x26
+        || b == 0x27
+        || b == 0x28
+        || b == 0x29
+        || b == 0x2a
+        || b == 0x2b
+        || b == 0x2c
+        || b == 0x3b
+        || b == 0x3d
+}
+
+fn is_path_passthrough(b: u8) -> bool {
+    is_unreserved(b)
+        || b == 0x2f
+        || b == 0x40
+        || b == 0x21
+        || b == 0x24
+        || b == 0x26
+        || b == 0x27
+        || b == 0x28
+        || b == 0x29
+        || b == 0x2a
+        || b == 0x2b
+        || b == 0x2c
+        || b == 0x3b
+        || b == 0x3d
+}
+
+fn hex_digit(n: u8) -> u8 {
+    if n < 10 {
+        0x30 + n
+    } else {
+        0x41 + (n - 10)
+    }
+}
+
+fn push_percent(mut out: std.bytes.Bytes, b: u8) {
+    out.push_byte(0x25)
+    out.push_byte(hex_digit(b / 16))
+    out.push_byte(hex_digit(b % 16))
+}
+
+/// Dart `Uri.encodeFull(key)`.
+pub fn encode_asset_key_full(key: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if is_encode_full_passthrough(b) {
+            out.push_byte(b)
+        } else {
+            push_percent(mut out, b)
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Dart `Uri(path: Uri.encodeFull(key)).path`, the bytes sent on `flutter/assets`.
+pub fn encode_asset_key(key: str) -> str {
+    let full = encode_asset_key_full(key)
+    let out = std.bytes.Bytes.new()
+    let i = 0
+    while i < full.len() {
+        let b = full.byte(i)
+        if b == 0x25 && i + 2 < full.len() {
+            out.push_byte(b)
+            out.push_byte(full.byte(i + 1))
+            out.push_byte(full.byte(i + 2))
+            i = i + 3
+        } else if is_path_passthrough(b) {
+            out.push_byte(b)
+            i = i + 1
+        } else {
+            push_percent(mut out, b)
+            i = i + 1
+        }
+    }
+    out.into_str_lossy()
+}
+
+/// Retrieve a binary resource from `flutter/assets`.
+pub fn PlatformAssetBundle.load(mut b: PlatformAssetBundle, mut r: ChannelRouter, key: str) -> Vec<u8> fails { AssetError } {
+    let encoded = encode_asset_key(key)
+    match r.send("flutter/assets", Option.Some(std.bytes.of_str(encoded))) {
+        .None => fail AssetError.UnableToLoad,
+        .Some(bytes) => {
+            if bytes.len() == 0 {
+                fail AssetError.UnableToLoad
+            }
+            bytes
+        },
+    }
+}
+
+/// Retrieve a UTF-8 string from the platform bundle, using the string cache.
+pub fn PlatformAssetBundle.load_string(mut b: PlatformAssetBundle, mut r: ChannelRouter, key: str, cache: bool) -> str fails { AssetError } {
+    if cache {
+        match b.string_cache.lookup(key) {
+            .Some(s) => return s.clone(),
+            .None => {},
+        }
+    }
+    let bytes = b.load(mut r, key)?
+    let text = try { std.text.from_utf8(bytes)? } catch { _ => fail AssetError.InvalidUtf8 }
+    if cache {
+        b.string_cache.insert(key.clone(), text.clone())
+    }
+    text
+}
+
+/// Drop cached string and structured values for `key`.
+pub fn PlatformAssetBundle.evict(mut b: PlatformAssetBundle, key: str) {
+    let _ = b.string_cache.remove(key)
+    let _ = b.structured_cache.remove(key)
+}
+
+/// Drop every cached string and structured value.
+pub fn PlatformAssetBundle.clear(mut b: PlatformAssetBundle) {
+    b.string_cache.clear()
+    b.structured_cache.clear()
+}
