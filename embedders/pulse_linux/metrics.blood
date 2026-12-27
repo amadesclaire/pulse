@@ -37,12 +37,18 @@ pub fn DisplayMetrics.logical_size(m: DisplayMetrics) -> pulse_geometry.Size {
     pulse_geometry.Size.new(m.width_px / m.scale_factor, m.height_px / m.scale_factor)
 }
 
-/// True when the metrics are valid (finite positive scale factor and finite
-/// non-negative physical extents), the analogue of `metrics_valid` in pulse_engine.
+/// True when the metrics are valid: finite positive scale factor, finite
+/// positive physical extents, and a logical size (physical / scale) strictly
+/// below `pulse_engine.MAX_VIEWPORT_EXTENT`. This is the exact analogue of
+/// `pulse_engine.metrics_valid` (which the engine clamps to an empty viewport
+/// when violated); `LinuxEmbedderHost.new` and `apply_metrics` both reject such
+/// metrics instead of mounting a 0x0 engine.
 pub fn DisplayMetrics.is_valid(m: DisplayMetrics) -> bool {
     std.f64.is_finite(m.scale_factor) && m.scale_factor > 0.0
         && std.f64.is_finite(m.width_px) && std.f64.is_finite(m.height_px)
         && m.width_px > 0.0 && m.height_px > 0.0
+        && m.width_px / m.scale_factor < pulse_engine.MAX_VIEWPORT_EXTENT
+        && m.height_px / m.scale_factor < pulse_engine.MAX_VIEWPORT_EXTENT
 }
 
 /// Convert display metrics into the `pulse_engine.ViewConfiguration` the engine

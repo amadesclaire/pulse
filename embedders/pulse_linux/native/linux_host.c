@@ -23,6 +23,24 @@
  *     presents the RGBA surface through Cairo and forwards GDK pointer events.
  *     Live GTK3 execution is UNTESTED on the macOS host (no GTK3/Cairo
  *     installed); it is compiled and run on a Linux machine via CMake.
+ *
+ * GTK window limitations (see docs/evidence/T-029.md):
+ *
+ *   - KEY EVENTS ARE NOT FORWARDED. The pulse_embedder_abi exposes only
+ *     pulse_embedder_send_pointer; it has no key entry point, so the GTK window
+ *     cannot route GDK key events into the engine. The keysym -> logical key /
+ *     character translation is instead exercised by the pure-Blood
+ *     pulse_linux host (gdk_keysym_to_logical_key in keysyms.blood, tested in
+ *     linux_tests.blood). Named replacement task: add pulse_embedder_send_key
+ *     to the ABI and connect GtkWidget::key-press-event / key-release-event.
+ *
+ *   - NO NATIVE ATK OBJECTS ARE PUBLISHED. The ATK role/state mapping
+ *     (atk.blood) runs in pure Blood and is driven by the simulated
+ *     LinuxEmbedderHost; the GTK window reads the engine's semantics JSON only
+ *     through pulse_embedder_copy_semantics_json in the headless driver and
+ *     does not register AtkObject implementations with the accessibility bus.
+ *     Named replacement task: wrap each semantics node in an AtkObject and
+ *     expose it via gtk_widget_get_accessible.
  */
 
 #include <stdint.h>
@@ -235,6 +253,11 @@ static void present_frame(Host *host, cairo_t *cr) {
   if (host->frame_surface == NULL) {
     return;
   }
+  /* The retained surface is at physical resolution; scale it to the logical
+   * drawing area (fl_compositor_software.cc sets device_scale before
+   * cairo_set_source_surface / cairo_paint). */
+  gint scale = gtk_widget_get_scale_factor(host->drawing_area);
+  cairo_surface_set_device_scale(host->frame_surface, scale, scale);
   cairo_set_source_surface(cr, host->frame_surface, 0.0, 0.0);
   cairo_paint(cr);
 }
@@ -247,11 +270,23 @@ static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
 
 static gboolean on_button(GtkWidget *widget, GdkEventButton *event,
                           gpointer data) {
-  (void)widget;
   Host *host = (Host *)data;
-  int phase = event->type == GDK_BUTTON_PRESS ? PHASE_DOWN : PHASE_UP;
-  pulse_embedder_send_pointer(host->engine_handle, phase, event->x, event->y,
-                              (int64_t)event->time * 1000);
+  int phase;
+  if (event->type == GDK_BUTTON_PRESS) {
+    phase = PHASE_DOWN;
+  } else if (event->type == GDK_BUTTON_RELEASE) {
+    phase = PHASE_UP;
+  } else {
+    /* Flutter ignores double and triple click events
+     * (fl_view.cc button_press_event_cb: returns FALSE for
+     * GDK_DOUBLE_BUTTON_PRESS / GDK_TRIPLE_BUTTON_PRESS). */
+    return TRUE;
+  }
+  /* Pointer coordinates are physical pixels (fl_view.cc multiplies by
+   * gtk_widget_get_scale_factor before dispatching). */
+  gint scale = gtk_widget_get_scale_factor(widget);
+  pulse_embedder_send_pointer(host->engine_handle, phase, event->x * scale,
+                              event->y * scale, (int64_t)event->time * 1000);
   gtk_widget_queue_draw(host->drawing_area);
   return TRUE;
 }
@@ -277,10 +312,13 @@ static void host_resize(Host *host, uint32_t width, uint32_t height) {
 
 static gboolean on_configure(GtkWidget *widget, GdkEventConfigure *event,
                              gpointer data) {
-  (void)widget;
   Host *host = (Host *)data;
-  uint32_t width = (uint32_t)event->width;
-  uint32_t height = (uint32_t)event->height;
+  /* The engine viewport is physical pixels; GTK's allocation is logical, so
+   * multiply by the scale factor (fl_view.cc handle_geometry_changed sends
+   * width/height * gtk_widget_get_scale_factor). */
+  gint scale = gtk_widget_get_scale_factor(widget);
+  uint32_t width = (uint32_t)event->width * (uint32_t)scale;
+  uint32_t height = (uint32_t)event->height * (uint32_t)scale;
   if (width == 0 || height == 0) {
     return TRUE;
   }

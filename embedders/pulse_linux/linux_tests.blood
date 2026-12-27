@@ -275,6 +275,20 @@ test "DisplayMetrics validity rejects zero or non-finite metrics" {
     assert !DisplayMetrics.new(800.0, 600.0, -1.0).is_valid()
     assert !DisplayMetrics.new(-1.0, 600.0, 1.0).is_valid()
     assert !DisplayMetrics.new(800.0, std.f64.NAN, 1.0).is_valid()
+    assert !DisplayMetrics.new(0.0, 600.0, 1.0).is_valid()
+}
+
+test "DisplayMetrics validity rejects logical size at or above the engine bound" {
+    // The engine (pulse_engine.metrics_valid) requires the logical viewport
+    // extent < MAX_VIEWPORT_EXTENT; is_valid must agree so LinuxEmbedderHost.new
+    // fails InvalidArgument instead of mounting a clamped 0x0 engine.
+    assert DisplayMetrics.new(16383.0, 600.0, 1.0).is_valid()
+    assert !DisplayMetrics.new(16384.0, 600.0, 1.0).is_valid()
+    assert !DisplayMetrics.new(20000.0, 600.0, 1.0).is_valid()
+    // Tiny scale factor blows the logical extent (800 / 0.01 == 80000).
+    assert !DisplayMetrics.new(800.0, 600.0, 0.01).is_valid()
+    // Scale-2 halves the logical size, so 1600 physical is fine.
+    assert DisplayMetrics.new(1600.0, 1200.0, 2.0).is_valid()
 }
 
 // -- LinuxEmbedderHost end-to-end --------------------------------------------
@@ -320,6 +334,25 @@ test "host rejects invalid metrics and applies resize, dark theme and locale" {
     assert cfg.locale == pulse_localizations.Locale.from_subtags("ar", .None, .Some("EG"))
     let f1 = host.pump(dt())?
     assert f1.did_paint && f1.surface.width == 400 && f1.surface.height == 300
+}
+
+test "host rejects metrics whose logical size exceeds the engine bound (construction == resize)" {
+    // These pass is_valid on physical extent alone but would clamp the engine to
+    // 0x0 (pulse_engine.metrics_valid). Construction and resize must both reject
+    // them with InvalidArgument and never mount an empty viewport.
+    let oversized = try { let _h = LinuxEmbedderHost.new(DisplayMetrics.new(20000.0, 600.0, 1.0))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert oversized
+
+    let underscaled = try { let _h = LinuxEmbedderHost.new(DisplayMetrics.new(800.0, 600.0, 0.01))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert underscaled
+
+    // apply_metrics agrees with new: the same oversized metrics are rejected.
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    let resized = try { host.apply_metrics(DisplayMetrics.new(20000.0, 600.0, 1.0))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert resized
+    // The original metrics are untouched after the rejected resize.
+    assert host.view_configuration().viewport_size == pulse_geometry.Size.new(800.0, 600.0)
 }
 
 test "host routes key events through the logical-key translator" {

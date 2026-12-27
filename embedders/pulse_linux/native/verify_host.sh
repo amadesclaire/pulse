@@ -46,7 +46,14 @@ if pkg-config --exists gtk+-3.0 && pkg-config --exists cairo; then
   cmake --build "$build"
   echo "GTK build OK (live window execution requires a display; run: $build/pulse_linux_host --gtk)"
 else
-  echo "GTK3/Cairo not available on this host: live GTK window execution is UNTESTED (see docs/evidence/T-029.md)"
+  # No GTK3/Cairo: syntax-check the HAVE_GTK3 window path against the committed
+  # stub headers (types + signatures only) so the presenter is at least
+  # type-checked on hosts without the real library. Live execution is UNTESTED.
+  stub_cmd=(clang -std=c11 -Wall -Wextra -Werror -fsyntax-only -DHAVE_GTK3
+            -I"$out" -I"$here/stubs" "$here/linux_host.c")
+  echo "${stub_cmd[*]}"
+  "${stub_cmd[@]}"
+  echo "GTK stub syntax check OK (live GTK window execution is UNTESTED; see docs/evidence/T-029.md)"
 fi
 
 echo "== verify OK"
