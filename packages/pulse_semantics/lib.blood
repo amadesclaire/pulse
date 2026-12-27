@@ -1,0 +1,12 @@
+namespace pulse_semantics
+
+/// Placeholder marker replaced by T-007 (SemanticsConfiguration, SemanticsNode, SemanticsOwner, SemanticsDiff).
+pub fn package_ready() -> bool {
+    let _id = pulse_foundation.NODE_ID_NONE
+    let _r = pulse_geometry.RECT_ZERO
+    true
+}
+
+test "pulse_semantics baseline smoke" {
+    assert package_ready()
+}

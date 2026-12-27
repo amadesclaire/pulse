@@ -1,0 +1,11 @@
+namespace pulse_display_list
+
+/// Placeholder marker replaced by T-005 (Color, Paint, TextStyle, DisplayList, Canvas).
+pub fn package_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_display_list baseline smoke" {
+    assert package_ready()
+}

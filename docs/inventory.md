@@ -13,10 +13,10 @@
 | `scheduler` | 5 / 9 | `packages/pulse_scheduler` | T-002 | missing (scaffolded) | — |
 | `physics` | 7 / 9 | `packages/pulse_physics` | TBD | missing | — |
 | `animation` | 8 / 12 | `packages/pulse_animation` | TBD | missing | — |
-| `gestures` | 27 / 32 | `packages/pulse_gestures` | TBD (Wave 2) | missing | — |
-| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry` | T-001 (EdgeInsets, Alignment) / Wave 2 | implemented (subset verified: `EdgeInsets`, `Alignment`; colors/borders/text pending) | [T-001.md](evidence/T-001.md) |
-| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001 (BoxConstraints) / Wave 2 | implemented (subset verified: `BoxConstraints`; RenderBox tree pending) | [T-001.md](evidence/T-001.md) |
-| `semantics` | 5 / 10 | `packages/pulse_semantics` | TBD (Wave 2) | missing | — |
+| `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006 | missing (scaffolded) | — |
+| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001 (EdgeInsets, Alignment) / T-005 (Color, Paint, TextStyle) | implemented (subset verified: `EdgeInsets`, `Alignment`; colors/borders/text in T-005) | [T-001.md](evidence/T-001.md) |
+| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001 (BoxConstraints) / Wave 3 | implemented (subset verified: `BoxConstraints`; RenderBox tree pending) | [T-001.md](evidence/T-001.md) |
+| `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | missing (scaffolded) | — |
 | `services` | 53 / 43 | `packages/pulse_services` | TBD | missing | — |
 | `widgets` | 186 / 387 | `packages/pulse_widgets` | TBD (Wave 2) | missing | — |
 | `material` | 198 / 195 | `packages/pulse_material` | TBD | missing | — |
@@ -41,7 +41,7 @@
 | Upstream Engine Area | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
 | `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | implemented (subset verified: `Offset`, `Size`, `Rect`, `Radius`, `RRect`, lerp/clamp; remaining `dart:ui` pending) | [T-001.md](evidence/T-001.md) |
-| `display_list` | 171 | `packages/pulse_display_list` | TBD (Wave 2) | missing | — |
+| `display_list` | 171 | `packages/pulse_display_list` | T-005 | missing (scaffolded) | — |
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | TBD (Wave 2) | missing | — |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | TBD | missing | — |
 | `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |
@@ -51,7 +51,7 @@
 
 | Platform | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
-| macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe` -> `embedders/pulse_macos` | T-003 (probe) | missing (scaffolded) | — |
+| macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe` -> `embedders/pulse_macos` | T-003 (probe) | verified (host feasibility probe: AppKit NSWindow/NSView, CoreGraphics/CoreText, pointer ring, NSAccessibility; full embedder pending) | [T-003.md](evidence/T-003.md) |
 | iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | TBD | missing | — |
 | Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | TBD | missing | — |
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | TBD | missing | — |
@@ -63,7 +63,7 @@
 
 | Deliverable | Target | Owner Ticket | Status | Evidence |
 |---|---|---|---|---|
-| Pinned Flutter reference traces (counter app, hit test, tap gesture, frame order, semantics) | `reference/traces/` | T-004 | missing | — |
+| Pinned Flutter reference traces (counter app, hit test, tap gesture, frame order, semantics) | `reference/traces/` | T-004 | verified (3 deterministic JSON fixtures + byte-for-byte `--verify` harness) | [T-004.md](evidence/T-004.md) |
 | Milestone 1 macOS Counter App + headless parity test | `apps/counter/` | TBD (Wave 2/3) | missing | — |
 
 ## 6. External SDK & OS Dependencies Inventory

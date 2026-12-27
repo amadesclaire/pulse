@@ -1,0 +1,12 @@
+namespace pulse_gestures
+
+/// Placeholder marker replaced by T-006 (PointerEvents, HitTestResult, GestureArena, TapGestureRecognizer).
+pub fn package_ready() -> bool {
+    let _z = pulse_foundation.DURATION_ZERO
+    let _o = pulse_geometry.OFFSET_ZERO
+    true
+}
+
+test "pulse_gestures baseline smoke" {
+    assert package_ready()
+}
