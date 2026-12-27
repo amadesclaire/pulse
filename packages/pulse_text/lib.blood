@@ -1,11 +1,86 @@
 namespace pulse_text
 
-/// Placeholder marker replaced by T-033 (TextSpan, ParagraphBuilder, TextPainter, word wrap, ellipsis, caret/selection hit-testing).
-pub fn package_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+// Flutter TextSpan.build, InlineSpan.toPlainText and dart:ui ParagraphBuilder.
+// See THIRD_PARTY_NOTICES.md and docs/evidence/T-033.md.
+@derive(Copy, Eq, Show)
+pub enum TextOverflow { Clip, Fade, Ellipsis, Visible }
+
+pub struct TextSpan {
+    pub text: str
+    pub style: Option<pulse_display_list.TextStyle>
+    pub children: Vec<TextSpan>
 }
 
-test "pulse_text baseline smoke" {
-    assert package_ready()
+pub fn TextSpan.new(text: str) -> TextSpan {
+    TextSpan { text: text.clone(), style: .None, children: Vec.new<TextSpan>() }
+}
+
+@derive(Eq, Show)
+pub struct StyledRun {
+    pub text: str
+    pub style: pulse_display_list.TextStyle
+}
+
+pub struct ParagraphBuilder {
+    styles: Vec<pulse_display_list.TextStyle>
+    runs: Vec<StyledRun>
+}
+
+pub fn ParagraphBuilder.new(style: pulse_display_list.TextStyle) -> ParagraphBuilder {
+    let styles = Vec.new<pulse_display_list.TextStyle>()
+    styles.push(style)
+    ParagraphBuilder { styles, runs: Vec.new<StyledRun>() }
+}
+
+pub fn ParagraphBuilder.push_style(mut b: ParagraphBuilder, style: pulse_display_list.TextStyle) {
+    b.styles.push(style)
+}
+
+pub fn ParagraphBuilder.pop(mut b: ParagraphBuilder) {
+    let n = b.styles.len()
+    if n > 1 { b.styles.truncate(n - 1) }
+}
+
+pub fn ParagraphBuilder.add_text(mut b: ParagraphBuilder, text: str) {
+    if !text.is_empty() {
+        b.runs.push(StyledRun { text: text.clone(), style: b.styles[b.styles.len() - 1] })
+    }
+}
+
+pub fn ParagraphBuilder.build(move b: ParagraphBuilder) -> Vec<StyledRun> {
+    std.mem.take(mut b.runs)
+}
+
+pub fn TextSpan.build(s: TextSpan, mut b: ParagraphBuilder) {
+    match s.style {
+        .Some(style) => b.push_style(style),
+        .None => {},
+    }
+    b.add_text(s.text)
+    for child in s.children { child.build(mut b) }
+    if s.style.is_some() { b.pop() }
+}
+
+pub fn TextSpan.flatten_runs(s: TextSpan, default_style: pulse_display_list.TextStyle) -> Vec<StyledRun> {
+    let builder = ParagraphBuilder.new(default_style)
+    s.build(mut builder)
+    builder.build()
+}
+
+priv fn append_plain(s: TextSpan, mut output: str) {
+    output.push(s.text)
+    for child in s.children { append_plain(child, mut output) }
+}
+
+pub fn TextSpan.to_plain_text(s: TextSpan) -> str {
+    let output = ""
+    append_plain(s, mut output)
+    output
+}
+
+pub fn TextSpan.char_count(s: TextSpan) -> u64 {
+    let count: u64 = 0
+    for c in s.text.chars() { count = count + 1 }
+    for child in s.children { count = count + child.char_count() }
+    count
 }

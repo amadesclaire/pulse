@@ -1,0 +1,22 @@
+name: flutter_text_ref
+description: >-
+  Pinned-Flutter reference fixture generator for packages/pulse_text (T-033):
+  TextPainter line metrics, alignment, intrinsic widths, caret/selection
+  geometry, and maxLines + ellipsis, using the flutter_test default test font.
+  Uses only the local pinned SDK at /opt/homebrew/share/flutter.
+publish_to: none
+version: 0.0.1
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: false

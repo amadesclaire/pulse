@@ -1,0 +1,164 @@
+namespace pulse_text
+
+priv fn ten() -> pulse_display_list.TextStyle {
+    pulse_display_list.TextStyle { font_size: 10.0 }
+}
+
+priv fn sample(text: str) -> TextPainter {
+    TextPainter.new(TextSpan.new(text), ten(), .Left, .Ltr, .None, .Clip)
+}
+
+test "two_words_wrap and relayout" {
+    let p = sample("ab cd")
+    p.layout(0.0, 35.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 2
+    assert lines[0].width == 20.0 && lines[0].end_index == 3 && !lines[0].hard_break
+    assert lines[1].baseline == 17.5 && lines[1].hard_break
+    assert p.size() == pulse_geometry.Size.new(35.0, 20.0)
+    assert p.min_intrinsic_width() == 20.0 && p.max_intrinsic_width() == 50.0
+    p.layout(0.0, 50.0)
+    assert p.compute_line_metrics().len() == 1
+}
+
+test "nested spans resolve and restore style across siblings and paint at a shared baseline" {
+    let big = ten().with_font_size(20.0)
+    let root = TextSpan.new("a")
+    let child = TextSpan.new("b")
+    child.style = .Some(big)
+    child.children.push(TextSpan.new("é"))
+    root.children.push(move child)
+    root.children.push(TextSpan.new("d"))
+    assert root.to_plain_text() == "abéd" && root.char_count() == 4
+    let runs = root.flatten_runs(ten())
+    assert runs.len() == 4
+    assert runs[0].style == ten() && runs[1].style == big
+    assert runs[2].style == big && runs[3].style == ten()
+    let p = TextPainter.new(root, ten(), .Left, .Ltr, .None, .Visible)
+    p.layout(0.0, 50.0)
+    assert p.size() == pulse_geometry.Size.new(50.0, 30.0)
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.Offset.new(2.0, 3.0))
+    let list = canvas.build()
+    assert list.ops.len() == 4
+    assert list.ops[0] == pulse_display_list.DisplayOp.DrawText {
+        text: "a", style: ten(), offset: pulse_geometry.Offset.new(2.0, 10.5) }
+    assert list.ops[2] == pulse_display_list.DisplayOp.DrawText {
+        text: "é", style: big, offset: pulse_geometry.Offset.new(32.0, 3.0) }
+    assert list.ops[3] == pulse_display_list.DisplayOp.DrawText {
+        text: "d", style: ten(), offset: pulse_geometry.Offset.new(2.0, 23.0) }
+}
+
+test "long_word_35, zero width, and empty layout" {
+    let p = sample("abcdefgh")
+    p.layout(0.0, 35.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 3 && lines[1].start_index == 3 && lines[2].width == 20.0
+    p.layout(0.0, 0.0)
+    assert p.compute_line_metrics().len() == 8
+    let empty = sample("")
+    empty.layout(0.0, std.f64.INFINITY)
+    assert empty.compute_line_metrics().is_empty()
+    assert empty.size() == pulse_geometry.Size.new(0.0, 10.0)
+}
+
+test "blank and trailing hard lines" {
+    let p = sample("a\n\nb\n")
+    p.layout(0.0, 100.0)
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 4
+    assert lines[0].hard_break && lines[0].end_index == 1
+    assert lines[1].start_index == 2 && lines[1].end_index == 2
+    assert lines[3].start_index == 5 && lines[3].width == 0.0
+    let boxes = p.get_boxes_for_selection(pulse_services.TextSelection.new(1, 3, .Downstream, false))
+    assert boxes.len() == 2 && boxes[1] == pulse_geometry.Rect.from_ltrb(0.0, 10.0, 0.0, 20.0)
+}
+
+test "limit_1_ellipsis fits marker, resets after relayout and handles narrow bounds" {
+    let p = TextPainter.new(TextSpan.new("ab cd ef gh"), ten(), .Left, .Ltr, .Some(1), .Ellipsis)
+    p.layout(0.0, 50.0)
+    assert p.did_exceed_max_lines()
+    let lines = p.compute_line_metrics()
+    assert lines.len() == 1 && lines[0].width == 20.0 && lines[0].end_index == 2
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.OFFSET_ZERO)
+    let list = canvas.build()
+    assert list.ops.len() == 1
+    assert list.ops[0] == pulse_display_list.DisplayOp.DrawText {
+        text: "ab...", style: ten(), offset: pulse_geometry.OFFSET_ZERO }
+    p.layout(0.0, 20.0)
+    let narrow = pulse_display_list.Canvas.new()
+    p.paint(mut narrow, pulse_geometry.OFFSET_ZERO)
+    assert narrow.op_count() == 0
+    p.layout(0.0, 110.0)
+    assert !p.did_exceed_max_lines() && p.compute_line_metrics()[0].width == 110.0
+}
+
+priv fn left_edge(align: pulse_display_list.TextAlign, direction: pulse_display_list.TextDirection) -> f64 {
+    let p = TextPainter.new(TextSpan.new("ab cd ef"), ten(), align, direction, .None, .Clip)
+    p.layout(0.0, 50.0)
+    p.compute_line_metrics()[1].left
+}
+
+test "alignment uses content width and resolves start and end by direction" {
+    assert left_edge(.Start, .Ltr) == 0.0 && left_edge(.End, .Rtl) == 0.0
+    assert left_edge(.End, .Ltr) == 30.0 && left_edge(.Start, .Rtl) == 30.0
+    assert left_edge(.Center, .Ltr) == 15.0 && left_edge(.Center, .Rtl) == 15.0
+    assert left_edge(.Left, .Rtl) == 0.0 && left_edge(.Right, .Ltr) == 30.0
+}
+
+test "caret round trips, UTF-8 byte boundaries, soft affinity and hit clamping" {
+    let p = sample("abc\ndef ghi")
+    p.layout(0.0, 35.0)
+    for i in 0..12u64 {
+        let origin = p.get_offset_for_caret(pulse_services.TextPosition.at(i.to_i64()))
+        assert p.get_position_for_offset(origin).offset == i.to_i64()
+    }
+    let up = pulse_services.TextPosition.new(8, .Upstream)
+    assert p.get_position_for_offset(p.get_offset_for_caret(up)) == up
+    assert p.get_offset_for_caret(pulse_services.TextPosition.at(8)) == pulse_geometry.Offset.new(0.0, 20.0)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(-1.0, -5.0)).offset == 0
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(99.0, 99.0)).offset == 11
+    let unicode = sample("é🙂")
+    unicode.layout(40.0, 40.0)
+    assert unicode.get_position_for_offset(pulse_geometry.Offset.new(6.0, 0.0)).offset == 2
+    assert unicode.get_offset_for_caret(pulse_services.TextPosition.at(6)) == pulse_geometry.Offset.new(20.0, 0.0)
+}
+
+test "sel_wrapped_multi_line includes hanging space and normalizes reversed selection" {
+    let p = sample("hello world")
+    p.layout(0.0, 50.0)
+    let boxes = p.get_boxes_for_selection(pulse_services.TextSelection.new(9, 2, .Upstream, true))
+    assert boxes.len() == 2
+    assert boxes[0] == pulse_geometry.Rect.from_ltrb(20.0, 0.0, 60.0, 10.0)
+    assert boxes[1] == pulse_geometry.Rect.from_ltrb(0.0, 10.0, 30.0, 20.0)
+    assert p.get_boxes_for_selection(pulse_services.TextSelection.collapsed(3, .Downstream)).is_empty()
+    assert p.get_boxes_for_selection(pulse_services.TextSelection.invalid()).is_empty()
+}
+
+test "hit affinity tracks leading and trailing glyph halves" {
+    let p = sample("hello world")
+    p.layout(0.0, 50.0)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(12.0, 15.0)) == pulse_services.TextPosition.at(7)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(25.0, 2.0)) == pulse_services.TextPosition.new(3, .Upstream)
+    assert p.get_position_for_offset(pulse_geometry.Offset.new(55.0, 8.0)) == pulse_services.TextPosition.new(6, .Upstream)
+}
+
+test "hard_newline_limit_1 keeps the complete first line" {
+    let p = TextPainter.new(TextSpan.new("a\nb\nc"), ten(), .Left, .Ltr, .Some(1), .Ellipsis)
+    p.layout(0.0, 50.0)
+    assert p.did_exceed_max_lines() && p.size() == pulse_geometry.Size.new(10.0, 10.0)
+    assert p.compute_line_metrics()[0].end_index == 1
+}
+
+test "clip keeps two lines and emits a separate fragment for each" {
+    let p = TextPainter.new(TextSpan.new("abcdef"), ten(), .Right, .Ltr, .Some(2), .Clip)
+    p.layout(25.0, 25.0)
+    assert p.did_exceed_max_lines()
+    let canvas = pulse_display_list.Canvas.new()
+    p.paint(mut canvas, pulse_geometry.OFFSET_ZERO)
+    let list = canvas.build()
+    assert list.ops.len() == 2
+    assert list.ops[1] == pulse_display_list.DisplayOp.DrawText {
+        text: "cd", style: ten(), offset: pulse_geometry.Offset.new(5.0, 10.0) }
+}
