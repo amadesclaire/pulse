@@ -1,0 +1,525 @@
+namespace pulse_foundation
+
+// Tests for T-032. Behaviour mirrors flutter/flutter@6655482ec06e547f90abf8ae7590466f4415978d:
+//   packages/flutter/lib/src/foundation/change_notifier.dart  (ChangeNotifier, ValueNotifier)
+//   packages/flutter/lib/src/foundation/serialization.dart    (WriteBuffer, ReadBuffer)
+//   packages/flutter/lib/src/foundation/diagnostics.dart      (DiagnosticLevel, TextTreeRenderer sparse style)
+//   packages/flutter/lib/src/foundation/licenses.dart         (LicenseEntryWithLineBreaks, LicenseRegistry)
+//   packages/flutter/lib/src/foundation/observer_list.dart    (ObserverList)
+// Upstream tests consulted: packages/flutter/test/foundation/{change_notifier_test,serialization_test,
+//   diagnostics_test,licenses_test,observer_list_test}.dart
+
+// ---------------------------------------------------------------- ChangeNotifier
+
+test "change notifier notifies listeners in registration order" {
+    let n = ChangeNotifier.new()
+    assert !n.has_listeners()
+    let a = n.add_listener(10)?
+    let b = n.add_listener(20)?
+    let c = n.add_listener(10)?
+    assert a != b
+    assert b != c
+    assert n.has_listeners()
+    assert n.listener_count() == 3
+    let fired = n.notify_listeners()?
+    assert fired == [10, 20, 10]
+}
+
+test "change notifier with no listeners notifies nothing" {
+    let n = ChangeNotifier.new()
+    let fired = n.notify_listeners()?
+    assert fired.is_empty()
+}
+
+test "change notifier remove_listener removes only that registration" {
+    let n = ChangeNotifier.new()
+    let a = n.add_listener(1)?
+    let b = n.add_listener(1)?
+    let c = n.add_listener(2)?
+    n.remove_listener(a)
+    assert n.notify_listeners()? == [1, 2]
+    // Removing twice or removing an unknown id is a no-op (Flutter's removeListener just breaks out).
+    n.remove_listener(a)
+    n.remove_listener(999)
+    assert n.listener_count() == 2
+    n.remove_listener(b)
+    n.remove_listener(c)
+    assert !n.has_listeners()
+    assert n.notify_listeners()?.is_empty()
+}
+
+test "change notifier re-entrant removal skips removed listeners and compacts after outermost pass" {
+    // Mirrors change_notifier_test.dart 'Removing listeners during notification' cases:
+    // a listener removed while a notification is in flight is not called later in that pass.
+    let n = ChangeNotifier.new()
+    let a = n.add_listener(1)?
+    let b = n.add_listener(2)?
+    let c = n.add_listener(3)?
+    let snapshot = n.begin_notification()?
+    assert snapshot == [a, b, c]
+    let called = Vec.new<u64>()
+    for id in snapshot {
+        match n.listener_tag(id) {
+            .Some(tag) => {
+                called.push(tag)
+                if tag == 1 {
+                    // listener 1 removes listener 3 and itself, and adds a new listener 4.
+                    n.remove_listener(c)
+                    n.remove_listener(a)
+                    let _d = n.add_listener(4)?
+                }
+            }
+            .None => {}
+        }
+    }
+    // Flutter's hasListeners counts tombstoned slots until the outermost notification ends.
+    assert n.listener_count() == 4
+    n.end_notification()?
+    assert called == [1, 2]
+    assert n.listener_count() == 2
+    assert n.notify_listeners()? == [2, 4]
+}
+
+test "change notifier nested notify inside a dispatch defers compaction" {
+    let n = ChangeNotifier.new()
+    let a = n.add_listener(1)?
+    let _b = n.add_listener(2)?
+    let outer = n.begin_notification()?
+    n.remove_listener(a)
+    // A nested notifyListeners() call from inside a listener sees the tombstone.
+    assert n.notify_listeners()? == [2]
+    assert n.listener_count() == 2
+    assert outer.len() == 2
+    n.end_notification()?
+    assert n.listener_count() == 1
+}
+
+test "change notifier end_notification without begin is an invalid state" {
+    let n = ChangeNotifier.new()
+    let r: u64 = try { n.end_notification()?; 0 } catch { FoundationError.InvalidState => 1, _ => ? }
+    assert r == 1
+}
+
+test "change notifier fails Disposed after dispose" {
+    let n = ChangeNotifier.new()
+    let a = n.add_listener(7)?
+    n.dispose()?
+    assert n.is_disposed()
+    assert !n.has_listeners()
+    let r1: u64 = try { n.notify_listeners()?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r1 == 1
+    let r2: u64 = try { n.add_listener(8)?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r2 == 1
+    let r3: u64 = try { n.dispose()?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r3 == 1
+    let r4: u64 = try { n.begin_notification()?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r4 == 1
+    // removeListener is explicitly allowed after dispose upstream.
+    n.remove_listener(a)
+}
+
+test "change notifier dispose during notification is rejected" {
+    let n = ChangeNotifier.new()
+    let _a = n.add_listener(1)?
+    let _s = n.begin_notification()?
+    let r: u64 = try { n.dispose()?; 0 } catch { FoundationError.InvalidState => 1, _ => ? }
+    assert r == 1
+    assert !n.is_disposed()
+    n.end_notification()?
+    n.dispose()?
+    assert n.is_disposed()
+}
+
+// ---------------------------------------------------------------- ValueNotifier
+
+test "value notifier i64 notifies only on change" {
+    let v = ValueNotifierI64.new(0)
+    let _l = v.add_listener(42)?
+    assert v.value() == 0
+    assert v.set_value(0)?.is_empty()
+    assert v.set_value(5)? == [42]
+    assert v.value() == 5
+    assert v.set_value(5)?.is_empty()
+    assert v.set_value(-5)? == [42]
+    assert v.notify_listeners()? == [42]
+}
+
+test "value notifier i64 disposal" {
+    let v = ValueNotifierI64.new(3)
+    let l = v.add_listener(1)?
+    assert v.has_listeners()
+    v.remove_listener(l)
+    assert !v.has_listeners()
+    v.dispose()?
+    assert v.is_disposed()
+    // Upstream setter returns early on equality before notifyListeners' disposed assertion.
+    assert v.set_value(3)?.is_empty()
+    let r: u64 = try { v.set_value(4)?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r == 1
+    // The new value is stored before notifyListeners() asserts upstream.
+    assert v.value() == 4
+    let r2: u64 = try { v.add_listener(2)?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r2 == 1
+}
+
+test "value notifier str notifies only on change" {
+    let v = ValueNotifierStr.new("a")
+    let _x = v.add_listener(1)?
+    let _y = v.add_listener(2)?
+    assert v.value() == "a"
+    assert v.set_value("a")?.is_empty()
+    assert v.set_value("b")? == [1, 2]
+    assert v.value() == "b"
+    assert v.set_value("")? == [1, 2]
+    assert v.set_value("")?.is_empty()
+    v.dispose()?
+    let r: u64 = try { v.set_value("c")?; 0 } catch { FoundationError.Disposed => 1, _ => ? }
+    assert r == 1
+}
+
+// ---------------------------------------------------------------- WriteBuffer / ReadBuffer
+
+test "write buffer little-endian layout matches serialization.dart" {
+    let w = WriteBuffer.new()
+    w.put_uint8(0xAB)?
+    w.put_int32(-2)?
+    w.put_int64(0x0102030405060708)?
+    let bytes = w.done()?
+    // putInt32/putInt64 do NOT align upstream; only float64 (and typed lists) do.
+    assert bytes == [0xAB, 0xFE, 0xFF, 0xFF, 0xFF, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]
+}
+
+test "write buffer float64 aligns to 8 and writes IEEE-754 LE" {
+    let w = WriteBuffer.new()
+    w.put_uint8(1)?
+    w.put_float64(1.0)?
+    let bytes = w.done()?
+    assert bytes.len() == 16
+    assert bytes == [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xF0, 0x3F]
+}
+
+test "write buffer uint16 uint32 and uint8 list" {
+    let w = WriteBuffer.new()
+    w.put_uint16(0x1234)?
+    w.put_uint32(0xDEADBEEF)?
+    let payload: Vec<u8> = [9, 8, 7]
+    w.put_uint8_list(payload.view_of())?
+    assert w.done()? == [0x34, 0x12, 0xEF, 0xBE, 0xAD, 0xDE, 9, 8, 7]
+}
+
+test "write buffer align_to pads with zeros only when misaligned" {
+    let w = WriteBuffer.new()
+    w.align_to(4)?
+    assert w.len() == 0
+    w.put_uint8(5)?
+    w.align_to(4)?
+    assert w.len() == 4
+    w.align_to(4)?
+    assert w.len() == 4
+    w.put_uint8(6)?
+    w.align_to(8)?
+    assert w.done()? == [5, 0, 0, 0, 6, 0, 0, 0]
+    let w2 = WriteBuffer.new()
+    let r: u64 = try { w2.align_to(0)?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert r == 1
+}
+
+test "write buffer rejects use after done" {
+    let w = WriteBuffer.new()
+    w.put_uint8(1)?
+    let _b = w.done()?
+    let r1: u64 = try { w.done()?; 0 } catch { FoundationError.InvalidState => 1, _ => ? }
+    assert r1 == 1
+    let r2: u64 = try { w.put_uint8(2)?; 0 } catch { FoundationError.InvalidState => 1, _ => ? }
+    assert r2 == 1
+    let r3: u64 = try { w.put_float64(2.0)?; 0 } catch { FoundationError.InvalidState => 1, _ => ? }
+    assert r3 == 1
+}
+
+test "read buffer round-trips every primitive with alignment" {
+    let w = WriteBuffer.new()
+    w.put_uint8(200)?
+    w.put_int32(-123456789)?
+    w.put_int64(std.i64.MIN)?
+    w.put_float64(-3.25)?
+    w.put_uint16(65535)?
+    w.put_uint32(4000000000)?
+    w.put_int64(std.i64.MAX)?
+    let list: Vec<u8> = [1, 2, 3, 4, 5]
+    w.put_uint8_list(list.view_of())?
+    w.put_float64(std.f64.INFINITY)?
+    let bytes = w.done()?
+    let r = ReadBuffer.new(bytes.view_of())
+    assert r.has_remaining()
+    assert r.get_uint8()? == 200
+    assert r.get_int32()? == -123456789
+    assert r.get_int64()? == std.i64.MIN
+    assert r.get_float64()? == -3.25
+    assert r.get_uint16()? == 65535
+    assert r.get_uint32()? == 4000000000
+    assert r.get_int64()? == std.i64.MAX
+    assert r.get_uint8_list(5)? == [1, 2, 3, 4, 5]
+    assert r.get_float64()? == std.f64.INFINITY
+    assert !r.has_remaining()
+    assert r.position() == bytes.len()
+}
+
+test "read buffer float64 nan round trip preserves bits" {
+    let w = WriteBuffer.new()
+    w.put_float64(std.f64.NAN)?
+    let bytes = w.done()?
+    let r = ReadBuffer.new(bytes.view_of())
+    let x = r.get_float64()?
+    assert std.f64.is_nan(x)
+    assert std.f64.to_bits(x) == std.f64.to_bits(std.f64.NAN)
+}
+
+test "read buffer truncated reads fail InvalidArgument without advancing" {
+    let data: Vec<u8> = [1, 2, 3]
+    let r = ReadBuffer.new(data.view_of())
+    let e1: u64 = try { r.get_int32()?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert e1 == 1
+    assert r.position() == 0
+    let e2: u64 = try { r.get_int64()?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert e2 == 1
+    let e3: u64 = try { r.get_uint8_list(4)?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert e3 == 1
+    assert r.get_uint16()? == 0x0201
+    assert r.get_uint8()? == 3
+    assert !r.has_remaining()
+    let e4: u64 = try { r.get_uint8()?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert e4 == 1
+    assert r.get_uint8_list(0)?.is_empty()
+}
+
+test "read buffer float64 alignment counts toward bounds" {
+    // 1 byte + 8 bytes = 9 bytes, but get_float64 aligns to offset 8 first, so it needs 16.
+    let data: Vec<u8> = [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let r = ReadBuffer.new(data.view_of())
+    assert r.get_uint8()? == 0
+    let e: u64 = try { r.get_float64()?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert e == 1
+    assert r.position() == 1
+}
+
+test "read buffer align_to matches private _alignTo" {
+    let data: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let r = ReadBuffer.new(data.view_of())
+    r.align_to(4)?
+    assert r.position() == 0
+    assert r.get_uint8()? == 1
+    r.align_to(4)?
+    assert r.position() == 4
+    assert r.get_uint8()? == 5
+    r.align_to(8)?
+    assert r.position() == 8
+    assert !r.has_remaining()
+    let e: u64 = try { r.align_to(0)?; 0 } catch { FoundationError.InvalidArgument => 1, _ => ? }
+    assert e == 1
+}
+
+// ---------------------------------------------------------------- Diagnostics
+
+test "diagnostic level ordering matches enum index" {
+    assert DiagnosticLevel.Hidden.index() == 0
+    assert DiagnosticLevel.Off.index() == 8
+    assert DiagnosticLevel.Debug.index() < DiagnosticLevel.Info.index()
+    assert DiagnosticLevel.Warning.index() < DiagnosticLevel.Hint.index()
+    assert DiagnosticLevel.Summary.index() < DiagnosticLevel.Error.index()
+}
+
+test "diagnostics property line formatting" {
+    assert DiagnosticsProperty.new("count", "3").to_line() == "count: 3"
+    let anon = DiagnosticsProperty.new("anon", "v")
+    anon.show_name = false
+    assert anon.to_line() == "v"
+    assert DiagnosticsProperty.new("", "bare").to_line() == "bare"
+    let p = DiagnosticsProperty.with_level("h", "x", DiagnosticLevel.Hidden)
+    assert p.is_filtered(DiagnosticLevel.Debug)
+    assert !p.is_filtered(DiagnosticLevel.Hidden)
+}
+
+// Reference fixture: captured from the pinned Flutter checkout by running
+// `flutter test` on docs/evidence/T-032.md's ref_test.dart (toStringDeep / TextTreeRenderer().render,
+// default sparse style, minLevel debug). Never regenerated from Pulse.
+fn fixture_tree() -> DiagnosticsNode {
+    let root = DiagnosticsNode.new("Root")
+    root.add_property(DiagnosticsProperty.new("title", "Counter"))
+    root.add_property(DiagnosticsProperty.new("count", "3"))
+    root.add_property(DiagnosticsProperty.with_level("hidden", "x", DiagnosticLevel.Hidden))
+    root.add_property(DiagnosticsProperty.with_level("fine", "y", DiagnosticLevel.Fine))
+    let anon = DiagnosticsProperty.new("anon", "shown-without-name")
+    anon.show_name = false
+    root.add_property(anon)
+    let a = DiagnosticsNode.new("ChildA")
+    a.add_property(DiagnosticsProperty.new("a", "1"))
+    a.add_child(DiagnosticsNode.new("Leaf"))
+    let b = DiagnosticsNode.new("ChildB")
+    b.add_property(DiagnosticsProperty.new("b", "2"))
+    b.add_property(DiagnosticsProperty.new("c", "3"))
+    root.add_child(a)
+    root.add_child(b)
+    root
+}
+
+test "text tree renderer matches flutter sparse fixture" {
+    let want = "Root\n │ title: Counter\n │ count: 3\n │ shown-without-name\n │\n ├─ChildA\n │ │ a: 1\n │ │\n │ └─Leaf\n └─ChildB\n     b: 2\n     c: 3\n"
+    let got = TextTreeRenderer.new().render(fixture_tree())
+    assert got == want
+}
+
+test "text tree renderer min level hidden shows every property" {
+    let want = "Root\n │ title: Counter\n │ count: 3\n │ hidden: x\n │ fine: y\n │ shown-without-name\n │\n ├─ChildA\n │ │ a: 1\n │ │\n │ └─Leaf\n └─ChildB\n     b: 2\n     c: 3\n"
+    let r = TextTreeRenderer.with_min_level(DiagnosticLevel.Hidden)
+    assert r.render(fixture_tree()) == want
+}
+
+test "text tree renderer deep nesting fixture" {
+    let a1 = DiagnosticsNode.new("A1")
+    a1.add_property(DiagnosticsProperty.new("z", "9"))
+    a1.add_child(DiagnosticsNode.new("A1a"))
+    let a = DiagnosticsNode.new("A")
+    a.add_child(a1)
+    a.add_child(DiagnosticsNode.new("A2"))
+    let b1a = DiagnosticsNode.new("B1a")
+    b1a.add_property(DiagnosticsProperty.new("q", "5"))
+    let b1 = DiagnosticsNode.new("B1")
+    b1.add_child(b1a)
+    let b = DiagnosticsNode.new("B")
+    b.add_child(b1)
+    let root = DiagnosticsNode.new("Root")
+    root.add_child(a)
+    root.add_child(b)
+    let want = "Root\n ├─A\n │ ├─A1\n │ │ │ z: 9\n │ │ │\n │ │ └─A1a\n │ └─A2\n └─B\n   └─B1\n     └─B1a\n         q: 5\n"
+    assert TextTreeRenderer.new().render(root) == want
+}
+
+test "text tree renderer leaf, named, and property-only nodes" {
+    assert TextTreeRenderer.new().render(DiagnosticsNode.new("Lonely")) == "Lonely\n"
+    let p = DiagnosticsNode.new("P")
+    p.add_property(DiagnosticsProperty.new("x", "1"))
+    assert TextTreeRenderer.new().render(p) == "P\n   x: 1\n"
+    let named = DiagnosticsNode.named("root node", "Root")
+    named.add_property(DiagnosticsProperty.new("n", "1"))
+    assert TextTreeRenderer.new().render(named) == "root node: Root\n   n: 1\n"
+}
+
+test "text tree renderer keeps error, warning and off levels at debug min level" {
+    let e = DiagnosticsNode.new("E")
+    e.add_property(DiagnosticsProperty.with_level("err", "bad", DiagnosticLevel.Error))
+    e.add_property(DiagnosticsProperty.with_level("off", "o", DiagnosticLevel.Off))
+    e.add_property(DiagnosticsProperty.with_level("w", "warn", DiagnosticLevel.Warning))
+    assert TextTreeRenderer.new().render(e) == "E\n   err: bad\n   off: o\n   w: warn\n"
+}
+
+test "text tree renderer keeps hidden children" {
+    let root = DiagnosticsNode.new("Root")
+    let hidden = DiagnosticsNode.new("Secret")
+    hidden.level = DiagnosticLevel.Hidden
+    root.add_child(hidden)
+    root.add_child(DiagnosticsNode.new("Shown"))
+    assert TextTreeRenderer.new().render(root) == "Root\n ├─Secret\n └─Shown\n"
+}
+
+test "text tree renderer keeps connectors for a hidden only child" {
+    let root = DiagnosticsNode.new("Root")
+    root.add_property(DiagnosticsProperty.new("n", "1"))
+    let child = DiagnosticsNode.new("Secret")
+    child.level = DiagnosticLevel.Hidden
+    root.add_child(child)
+    assert TextTreeRenderer.new().render(root) == "Root\n │ n: 1\n │\n └─Secret\n"
+}
+
+test "text tree renderer off filters properties only" {
+    let root = DiagnosticsNode.new("Root")
+    root.add_property(DiagnosticsProperty.new("n", "1"))
+    root.add_property(DiagnosticsProperty.with_level("off", "o", DiagnosticLevel.Off))
+    root.add_child(DiagnosticsNode.new("Child"))
+    let renderer = TextTreeRenderer.with_min_level(DiagnosticLevel.Off)
+    assert renderer.render(root) == "Root\n │ off: o\n │\n └─Child\n"
+}
+
+test "text tree renderer separates sibling leaves with properties" {
+    let root = DiagnosticsNode.new("Root")
+    let a = DiagnosticsNode.new("ChildA")
+    a.add_property(DiagnosticsProperty.new("a", "1"))
+    let b = DiagnosticsNode.new("ChildB")
+    b.add_property(DiagnosticsProperty.new("b", "2"))
+    root.add_child(a)
+    root.add_child(b)
+    assert TextTreeRenderer.new().render(root) == "Root\n ├─ChildA\n │   a: 1\n │\n └─ChildB\n     b: 2\n"
+}
+
+test "text tree renderer retains ancestor connector after nested last leaf" {
+    let root = DiagnosticsNode.new("Root")
+    let branch = DiagnosticsNode.new("Branch")
+    let leaf = DiagnosticsNode.new("Leaf")
+    leaf.add_property(DiagnosticsProperty.new("x", "1"))
+    branch.add_child(leaf)
+    root.add_child(branch)
+    root.add_child(DiagnosticsNode.new("End"))
+    assert TextTreeRenderer.new().render(root) == "Root\n ├─Branch\n │ └─Leaf\n │     x: 1\n │\n └─End\n"
+}
+
+// ---------------------------------------------------------------- Licenses
+
+test "license registry collects entries and counts distinct packages" {
+    let reg = LicenseRegistry.new()
+    assert reg.licenses().is_empty()
+    assert reg.packages_count() == 0
+    reg.add_license(LicenseEntry.new(["pulse", "pulse_foundation"], ["Copyright Pulse.", "BSD-3."]))
+    reg.add_license(LicenseEntry.new(["flutter"], ["Copyright 2014 The Flutter Authors."]))
+    reg.add_license(LicenseEntry.new(["pulse"], ["Second notice."]))
+    let ls = reg.licenses()
+    assert ls.len() == 3
+    assert ls[0].packages == ["pulse", "pulse_foundation"]
+    assert ls[1].paragraphs == ["Copyright 2014 The Flutter Authors."]
+    assert reg.packages_count() == 3
+    reg.reset()
+    assert reg.licenses().is_empty()
+    assert reg.packages_count() == 0
+}
+
+test "license entry with line breaks parses paragraphs like LicenseEntryWithLineBreaks" {
+    // Cases adapted from packages/flutter/test/foundation/licenses_test.dart ('LicenseEntryWithLineBreaks - most cases').
+    let ps = parse_license_paragraphs("A\nB\n\nC\n  D\n\n   E\n\tF\n\u{c}G\r\nH\n[I\n J]")
+    assert ps.len() == 7
+    assert ps[0].text == "A B"
+    assert ps[0].indent == 0
+    assert ps[1].text == "C"
+    assert ps[2].text == "D"
+    assert ps[2].indent == 0
+    assert ps[3].text == "E"
+    assert ps[3].indent == 1
+    assert ps[4].text == "F"
+    assert ps[4].indent == 2
+    // Upstream keeps the \r of a mid-paragraph CRLF (verified via codeUnits [71, 13, 32, 72]).
+    assert ps[5].text == "G\r H"
+    assert ps[6].text == "[I J]"
+    assert ps[6].indent == 0
+    let centered = parse_license_paragraphs("            Centered title\n")
+    assert centered.len() == 1
+    assert centered[0].indent == LICENSE_PARAGRAPH_CENTERED_INDENT
+    assert parse_license_paragraphs("").is_empty()
+    let e = LicenseEntry.with_line_breaks(["pkg"], "one\ntwo\n\nthree")
+    assert e.paragraphs == ["one two", "three"]
+}
+
+// ---------------------------------------------------------------- ObserverList
+
+test "observer list add remove contains" {
+    let o = ObserverList.new()
+    assert o.is_empty()
+    o.add(3)
+    o.add(4)
+    o.add(3)
+    assert o.contains(3)
+    assert o.len() == 3
+    assert o.remove(3)
+    assert o.to_vec() == [4, 3]
+    assert o.remove(3)
+    assert !o.remove(3)
+    assert !o.contains(3)
+    o.clear()
+    assert o.is_empty()
+}

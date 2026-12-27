@@ -1,0 +1,269 @@
+namespace pulse_foundation
+
+// Port of packages/flutter/lib/src/foundation/change_notifier.dart
+// (flutter/flutter@6655482ec06e547f90abf8ae7590466f4415978d, BSD-3-Clause,
+// Copyright 2014 The Flutter Authors).
+//
+// Blood stored fn pointers cannot capture environment, so listeners are
+// registered as caller-chosen `tag`s and identified by a unique registration
+// id. Notifying returns the tags that must be dispatched, in registration
+// order. Callers that dispatch handlers which may mutate the notifier
+// re-entrantly use `begin_notification` / `listener_tag` / `end_notification`,
+// which reproduce Flutter's `_notificationCallStackDepth` tombstoning: a
+// listener removed during a pass is not delivered later in that pass, a
+// listener added during a pass is not delivered until the next pass, and the
+// list is compacted only when the outermost pass ends.
+
+/// Listenable that keeps an ID-keyed list of listeners.
+pub struct ChangeNotifier {
+    priv ids: Vec<u64> = Vec.new<u64>()
+    priv tags: Vec<u64> = Vec.new<u64>()
+    /// false = tombstoned by a removal during a notification pass.
+    priv live: Vec<bool> = Vec.new<bool>()
+    priv next_id: u64 = 1
+    priv depth: u64 = 0
+    priv reentrantly_removed: u64 = 0
+    priv disposed: bool = false
+}
+
+pub fn ChangeNotifier.new() -> ChangeNotifier {
+    ChangeNotifier {
+        ids: Vec.new<u64>(),
+        tags: Vec.new<u64>(),
+        live: Vec.new<bool>(),
+        next_id: 1,
+        depth: 0,
+        reentrantly_removed: 0,
+        disposed: false,
+    }
+}
+
+/// Registers a listener; the same tag may be registered several times and is
+/// then delivered once per registration (like adding a closure twice upstream).
+/// Fails `Disposed` after `dispose()` (upstream: debugAssertNotDisposed).
+pub fn ChangeNotifier.add_listener(mut n: ChangeNotifier, tag: u64) -> u64 fails { FoundationError } {
+    if n.disposed {
+        fail FoundationError.Disposed
+    }
+    let id = n.next_id
+    n.next_id = n.next_id + 1
+    n.ids.push(id)
+    n.tags.push(tag)
+    n.live.push(true)
+    id
+}
+
+/// Removes the registration `id`. Unknown or already-removed ids are ignored.
+/// Allowed after dispose, matching upstream.
+pub fn ChangeNotifier.remove_listener(mut n: ChangeNotifier, id: u64) {
+    let count = n.ids.len()
+    for i in 0..count {
+        if n.ids[i] == id && n.live[i] {
+            if n.depth > 0 {
+                n.live[i] = false
+                n.reentrantly_removed = n.reentrantly_removed + 1
+            } else {
+                n.remove_at(i)
+            }
+            return
+        }
+    }
+}
+
+fn ChangeNotifier.remove_at(mut n: ChangeNotifier, index: u64) {
+    let _a = std.Vec.remove(mut n.ids, index) ?? 0
+    let _b = std.Vec.remove(mut n.tags, index) ?? 0
+    let _c = std.Vec.remove(mut n.live, index) ?? false
+}
+
+/// Upstream `hasListeners` (`_count > 0`); tombstoned slots still count until
+/// the outermost notification pass ends.
+pub fn ChangeNotifier.has_listeners(n: ChangeNotifier) -> bool {
+    n.ids.len() > 0
+}
+
+/// Upstream `_count`.
+pub fn ChangeNotifier.listener_count(n: ChangeNotifier) -> u64 {
+    n.ids.len()
+}
+
+pub fn ChangeNotifier.is_disposed(n: ChangeNotifier) -> bool {
+    n.disposed
+}
+
+/// Starts a notification pass and returns the registration ids present now.
+/// Listeners added before `end_notification` are not part of the snapshot.
+pub fn ChangeNotifier.begin_notification(mut n: ChangeNotifier) -> Vec<u64> fails { FoundationError } {
+    if n.disposed {
+        fail FoundationError.Disposed
+    }
+    n.depth = n.depth + 1
+    let out = Vec.with_capacity<u64>(n.ids.len())
+    for i in 0..n.ids.len() {
+        out.push(n.ids[i])
+    }
+    out
+}
+
+/// Tag for registration `id` if it is still registered and not tombstoned.
+pub fn ChangeNotifier.listener_tag(n: ChangeNotifier, id: u64) -> Option<u64> {
+    for i in 0..n.ids.len() {
+        if n.ids[i] == id {
+            if n.live[i] {
+                return .Some(n.tags[i])
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+/// Ends a notification pass; the outermost pass compacts tombstones while
+/// preserving the order of surviving listeners.
+pub fn ChangeNotifier.end_notification(mut n: ChangeNotifier) fails { FoundationError } {
+    if n.depth == 0 {
+        fail FoundationError.InvalidState
+    }
+    n.depth = n.depth - 1
+    if n.depth == 0 && n.reentrantly_removed > 0 {
+        let ids = Vec.new<u64>()
+        let tags = Vec.new<u64>()
+        let live = Vec.new<bool>()
+        for i in 0..n.ids.len() {
+            if n.live[i] {
+                ids.push(n.ids[i])
+                tags.push(n.tags[i])
+                live.push(true)
+            }
+        }
+        n.ids = ids
+        n.tags = tags
+        n.live = live
+        n.reentrantly_removed = 0
+    }
+}
+
+/// Upstream `notifyListeners()`: returns the tags to deliver, in order.
+/// Fails `Disposed` after `dispose()`.
+pub fn ChangeNotifier.notify_listeners(mut n: ChangeNotifier) -> Vec<u64> fails { FoundationError } {
+    let snapshot = n.begin_notification()?
+    let out = Vec.with_capacity<u64>(snapshot.len())
+    for id in snapshot {
+        match n.listener_tag(id) {
+            .Some(tag) => out.push(tag),
+            .None => {}
+        }
+    }
+    n.end_notification()?
+    out
+}
+
+/// Upstream `dispose()`: fails `Disposed` if already disposed and
+/// `InvalidState` when called during a notification pass.
+pub fn ChangeNotifier.dispose(mut n: ChangeNotifier) fails { FoundationError } {
+    if n.disposed {
+        fail FoundationError.Disposed
+    }
+    if n.depth > 0 {
+        fail FoundationError.InvalidState
+    }
+    n.disposed = true
+    n.ids.clear()
+    n.tags.clear()
+    n.live.clear()
+    n.reentrantly_removed = 0
+}
+
+/// Upstream `ValueNotifier<int>`: notifies only when the new value differs.
+pub struct ValueNotifierI64 {
+    priv current: i64
+    priv notifier: ChangeNotifier
+}
+
+pub fn ValueNotifierI64.new(value: i64) -> ValueNotifierI64 {
+    ValueNotifierI64 { current: value, notifier: ChangeNotifier.new() }
+}
+
+pub fn ValueNotifierI64.value(v: ValueNotifierI64) -> i64 {
+    v.current
+}
+
+/// Upstream `set value`: returns early (no notification, no disposed check)
+/// when equal; otherwise stores the value and then notifies.
+pub fn ValueNotifierI64.set_value(mut v: ValueNotifierI64, value: i64) -> Vec<u64> fails { FoundationError } {
+    if v.current == value {
+        return Vec.new<u64>()
+    }
+    v.current = value
+    v.notifier.notify_listeners()?
+}
+
+pub fn ValueNotifierI64.add_listener(mut v: ValueNotifierI64, tag: u64) -> u64 fails { FoundationError } {
+    v.notifier.add_listener(tag)?
+}
+
+pub fn ValueNotifierI64.remove_listener(mut v: ValueNotifierI64, id: u64) {
+    v.notifier.remove_listener(id)
+}
+
+pub fn ValueNotifierI64.has_listeners(v: ValueNotifierI64) -> bool {
+    v.notifier.has_listeners()
+}
+
+pub fn ValueNotifierI64.notify_listeners(mut v: ValueNotifierI64) -> Vec<u64> fails { FoundationError } {
+    v.notifier.notify_listeners()?
+}
+
+pub fn ValueNotifierI64.dispose(mut v: ValueNotifierI64) fails { FoundationError } {
+    v.notifier.dispose()?
+}
+
+pub fn ValueNotifierI64.is_disposed(v: ValueNotifierI64) -> bool {
+    v.notifier.is_disposed()
+}
+
+/// Upstream `ValueNotifier<String>`: notifies only when the new value differs.
+pub struct ValueNotifierStr {
+    priv current: str
+    priv notifier: ChangeNotifier
+}
+
+pub fn ValueNotifierStr.new(value: str) -> ValueNotifierStr {
+    ValueNotifierStr { current: value.clone(), notifier: ChangeNotifier.new() }
+}
+
+pub fn ValueNotifierStr.value(v: ValueNotifierStr) -> str {
+    v.current.clone()
+}
+
+pub fn ValueNotifierStr.set_value(mut v: ValueNotifierStr, value: str) -> Vec<u64> fails { FoundationError } {
+    if v.current == value {
+        return Vec.new<u64>()
+    }
+    v.current = value.clone()
+    v.notifier.notify_listeners()?
+}
+
+pub fn ValueNotifierStr.add_listener(mut v: ValueNotifierStr, tag: u64) -> u64 fails { FoundationError } {
+    v.notifier.add_listener(tag)?
+}
+
+pub fn ValueNotifierStr.remove_listener(mut v: ValueNotifierStr, id: u64) {
+    v.notifier.remove_listener(id)
+}
+
+pub fn ValueNotifierStr.has_listeners(v: ValueNotifierStr) -> bool {
+    v.notifier.has_listeners()
+}
+
+pub fn ValueNotifierStr.notify_listeners(mut v: ValueNotifierStr) -> Vec<u64> fails { FoundationError } {
+    v.notifier.notify_listeners()?
+}
+
+pub fn ValueNotifierStr.dispose(mut v: ValueNotifierStr) fails { FoundationError } {
+    v.notifier.dispose()?
+}
+
+pub fn ValueNotifierStr.is_disposed(v: ValueNotifierStr) -> bool {
+    v.notifier.is_disposed()
+}

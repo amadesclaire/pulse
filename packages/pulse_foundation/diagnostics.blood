@@ -1,0 +1,176 @@
+namespace pulse_foundation
+
+// Subset port of packages/flutter/lib/src/foundation/diagnostics.dart
+// (flutter/flutter@6655482ec06e547f90abf8ae7590466f4415978d, BSD-3-Clause,
+// Copyright 2014 The Flutter Authors): DiagnosticLevel, a string-valued
+// DiagnosticsProperty, DiagnosticsNode and TextTreeRenderer for the default
+// `DiagnosticsTreeStyle.sparse` configuration (`sparseTextConfiguration`).
+// Output is checked against fixtures captured from the pinned Flutter.
+
+/// Upstream `DiagnosticLevel`, in upstream index order.
+@derive(Copy, Eq, Show)
+pub enum DiagnosticLevel {
+    Hidden,
+    Fine,
+    Debug,
+    Info,
+    Warning,
+    Hint,
+    Summary,
+    Error,
+    Off,
+}
+
+/// Upstream `DiagnosticLevel.index`.
+pub fn DiagnosticLevel.index(l: DiagnosticLevel) -> u64 {
+    match l {
+        .Hidden => 0,
+        .Fine => 1,
+        .Debug => 2,
+        .Info => 3,
+        .Warning => 4,
+        .Hint => 5,
+        .Summary => 6,
+        .Error => 7,
+        .Off => 8,
+    }
+}
+
+/// A name/value diagnostic whose value is already rendered to text.
+@derive(Eq, Show)
+pub struct DiagnosticsProperty {
+    pub name: str
+    pub value_str: str
+    pub level: DiagnosticLevel = DiagnosticLevel.Info
+    pub show_name: bool = true
+}
+
+pub fn DiagnosticsProperty.new(name: str, value_str: str) -> DiagnosticsProperty {
+    DiagnosticsProperty { name: name.clone(), value_str: value_str.clone(), level: DiagnosticLevel.Info, show_name: true }
+}
+
+pub fn DiagnosticsProperty.with_level(name: str, value_str: str, level: DiagnosticLevel) -> DiagnosticsProperty {
+    DiagnosticsProperty { name: name.clone(), value_str: value_str.clone(), level, show_name: true }
+}
+
+/// Upstream `isFiltered`: `level.index < minLevel.index`.
+pub fn DiagnosticsProperty.is_filtered(p: DiagnosticsProperty, min_level: DiagnosticLevel) -> bool {
+    p.level.index() < min_level.index()
+}
+
+/// Single-line rendering: `name: value`, or just `value` when the name is
+/// hidden or empty.
+pub fn DiagnosticsProperty.to_line(p: DiagnosticsProperty) -> str {
+    join_name(p.name, p.value_str, p.show_name)
+}
+
+fn join_name(name: str, description: str, show_name: bool) -> str {
+    if !show_name || name.is_empty() {
+        return description.clone()
+    }
+    let out = name.clone()
+    out.push(": ")
+    out.push(description)
+    out
+}
+
+/// Tree node with string properties and child nodes.
+@derive(Eq, Show)
+pub struct DiagnosticsNode {
+    pub name: str
+    pub description: str
+    pub level: DiagnosticLevel = DiagnosticLevel.Info
+    pub properties: Vec<DiagnosticsProperty> = Vec.new<DiagnosticsProperty>()
+    pub children: Vec<DiagnosticsNode> = Vec.new<DiagnosticsNode>()
+}
+
+pub fn DiagnosticsNode.new(description: str) -> DiagnosticsNode {
+    DiagnosticsNode.named("", description)
+}
+
+pub fn DiagnosticsNode.named(name: str, description: str) -> DiagnosticsNode {
+    DiagnosticsNode {
+        name: name.clone(),
+        description: description.clone(),
+        level: DiagnosticLevel.Info,
+        properties: Vec.new<DiagnosticsProperty>(),
+        children: Vec.new<DiagnosticsNode>(),
+    }
+}
+
+pub fn DiagnosticsNode.add_property(mut n: DiagnosticsNode, move p: DiagnosticsProperty) {
+    n.properties.push(move p)
+}
+
+pub fn DiagnosticsNode.add_child(mut n: DiagnosticsNode, move c: DiagnosticsNode) {
+    n.children.push(move c)
+}
+
+pub fn DiagnosticsNode.is_filtered(n: DiagnosticsNode, min_level: DiagnosticLevel) -> bool {
+    n.level.index() < min_level.index()
+}
+
+/// Upstream `TextTreeRenderer` restricted to the sparse style.
+@derive(Copy, Eq, Show)
+pub struct TextTreeRenderer {
+    pub min_level: DiagnosticLevel = DiagnosticLevel.Debug
+}
+
+pub fn TextTreeRenderer.new() -> TextTreeRenderer {
+    TextTreeRenderer { min_level: DiagnosticLevel.Debug }
+}
+
+pub fn TextTreeRenderer.with_min_level(min_level: DiagnosticLevel) -> TextTreeRenderer {
+    TextTreeRenderer { min_level }
+}
+
+/// Renders `node` the way `TextTreeRenderer().render(node)` does for sparse
+/// nodes: each line newline-terminated, root continuation prefix " ",
+/// children with "├─" / "└─", properties prefixed by "│ " when the node has
+/// children (else two spaces), and a "│" separator line between the
+/// properties and children.
+pub fn TextTreeRenderer.render(r: TextTreeRenderer, node: DiagnosticsNode) -> str {
+    let out = ""
+    render_node(r, node, "", " ", mut out)
+    out
+}
+
+fn render_node(r: TextTreeRenderer, node: DiagnosticsNode, line_one: str, other: str, mut out: str) {
+    out.push(line_one)
+    out.push(join_name(node.name, node.description, true))
+    out.push("\n")
+
+    // Flutter applies minLevel to properties only.
+    let n = node.children.len()
+    let has_children = n > 0
+    let has_properties = false
+    for p in node.properties {
+        if !p.is_filtered(r.min_level) {
+            out.push(other)
+            out.push(if has_children { "│ " } else { "  " })
+            out.push(p.to_line())
+            out.push("\n")
+            has_properties = true
+        }
+    }
+    if has_properties && has_children {
+        out.push(other)
+        out.push("│\n")
+    } else if has_properties {
+        // A leaf can still have a pending sibling higher in the tree.
+        let continuation = std.text.trim_end(other)
+        if !continuation.is_empty() {
+            out.push(continuation)
+            out.push("\n")
+        }
+    }
+
+    for k in 0..n {
+        let last = k + 1 == n
+        let child_line_one = other.clone()
+        child_line_one.push(if last { "└─" } else { "├─" })
+        let child_other = other.clone()
+        child_other.push(if last { "  " } else { "│ " })
+        render_node(r, node.children[k], child_line_one, child_other, mut out)
+    }
+}
