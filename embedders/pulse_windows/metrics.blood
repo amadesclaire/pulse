@@ -1,0 +1,58 @@
+namespace pulse_windows
+
+// Win32 DPI and client-rect conversion into Pulse view metrics.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   engine/src/flutter/shell/platform/windows/dpi_utils.h
+//     kDefaultDpi = 96
+//   engine/src/flutter/shell/platform/windows/flutter_window.cc
+//     FlutterWindow::GetDpiScale = dpi / 96
+//   engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+//     SendWindowMetrics(physical width, physical height, pixel_ratio)
+//   engine/src/flutter/shell/platform/windows/display_manager.cc
+//     device_pixel_ratio = dpi / kDefaultDpi
+//
+// Flutter's engine stores physical size + pixel ratio and lays out in logical
+// pixels. Pulse `ViewConfiguration.viewport_size` is already logical, so this
+// converter divides the Win32 client rect by the scale. Pointer events from
+// WM_LBUTTON* / WM_MOUSEMOVE are physical client pixels and are scaled the
+// same way before `PulseEngine.dispatch_pointer`.
+
+/// Win32 default DPI (`USER_DEFAULT_SCREEN_DPI` / Flutter `kDefaultDpi`).
+pub const DEFAULT_DPI: u32 = 96
+
+/// `FlutterWindow::GetDpiScale`. DPI 0 is treated as the default 96 so a
+/// missing monitor DPI cannot divide by zero; `view_configuration_from_win32`
+/// still rejects a zero DPI from the host.
+pub fn dpi_to_device_pixel_ratio(dpi: u32) -> f64 {
+    let resolved = if dpi == 0 { DEFAULT_DPI } else { dpi }
+    resolved.to_f64() / DEFAULT_DPI.to_f64()
+}
+
+/// Physical client pixels -> logical pixels (`physical / scale`).
+pub fn physical_to_logical(x: f64, y: f64, dpi: u32) -> pulse_geometry.Offset {
+    let scale = dpi_to_device_pixel_ratio(dpi)
+    pulse_geometry.Offset.new(x / scale, y / scale)
+}
+
+/// Logical extent of a physical client size.
+pub fn physical_size_to_logical(width: u32, height: u32, dpi: u32) -> pulse_geometry.Size {
+    let scale = dpi_to_device_pixel_ratio(dpi)
+    pulse_geometry.Size.new(width.to_f64() / scale, height.to_f64() / scale)
+}
+
+/// Build a Pulse `ViewConfiguration` from a Win32 client rect and DPI.
+/// Fails `InvalidArgument` when DPI is 0 or either physical extent is 0
+/// (`WM_SIZE` with a 0x0 client is a hide, not a layout).
+pub fn view_configuration_from_win32(physical_width: u32, physical_height: u32, dpi: u32) -> pulse_engine.ViewConfiguration fails { pulse_foundation.FoundationError } {
+    if dpi == 0 || physical_width == 0 || physical_height == 0 {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    let size = physical_size_to_logical(physical_width, physical_height, dpi)
+    let dpr = dpi_to_device_pixel_ratio(dpi)
+    if !pulse_engine.metrics_valid(size, dpr) {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    pulse_engine.ViewConfiguration.new(size, dpr)
+}

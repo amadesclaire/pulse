@@ -1,0 +1,105 @@
+namespace pulse_windows
+
+// SemanticsData -> Windows UI Automation snapshot.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   engine/src/flutter/shell/platform/common/accessibility_bridge.cc
+//     SetRoleFromFlutterUpdate (isButton -> kButton, isTextField -> kTextField,
+//     leaf -> kStaticText, otherwise kGroup)
+//     SetNameFromFlutterUpdate (label), SetValueFromFlutterUpdate (value)
+//   engine/src/flutter/third_party/accessibility/ax/platform/ax_platform_node_win.cc
+//     GetUIAControlType: kButton -> Button, kTextField -> Edit,
+//     kStaticText -> Text, kGroup -> Pane
+//     GetPropertyValue(UIA_IsEnabledPropertyId): false only for
+//     ax::mojom::Restriction::kDisabled. accessibility_bridge.cc never sets a
+//     restriction from Flutter flags at this revision, so Flutter on Windows
+//     reports every node as enabled.
+//   engine/src/flutter/shell/platform/windows/accessibility_bridge_windows.cc
+//     VALUE_CHANGED -> ax::mojom::Event::kValueChanged
+//
+// Pulse does not host a live IUIAutomation COM tree. The mapper produces the
+// same control type / name / value / enabled fields a UIA client would read,
+// plus UiaValueChanged records for value diffs (the UIA Value property event).
+
+/// One UIA node a screen reader would observe.
+@derive(Eq, Show)
+pub struct UiaNodeSnapshot {
+    pub id: u64
+    pub control_type: str
+    pub name: str
+    pub value: str
+    pub is_enabled: bool
+}
+
+/// UIA Value property change (`UIA_ValueValuePropertyId`).
+@derive(Eq, Show)
+pub struct UiaValueChanged {
+    pub id: u64
+    pub old_value: str
+    pub new_value: str
+}
+
+/// Map one Pulse semantics node onto a UIA snapshot.
+pub fn uia_node_from_semantics(data: pulse_semantics.SemanticsData) -> UiaNodeSnapshot {
+    let control_type = if data.flags.is_button {
+        "Button"
+    } else if data.flags.is_text_field {
+        "Edit"
+    } else if data.children_ids.is_empty() {
+        "Text"
+    } else {
+        "Pane"
+    }
+    UiaNodeSnapshot {
+        id: data.id.raw,
+        control_type,
+        name: data.label.clone(),
+        value: data.value.clone(),
+        // Upstream parity: no kDisabled restriction is ever set (see above),
+        // so UIA_IsEnabledPropertyId is always TRUE regardless of
+        // SemanticsFlags.is_enabled.
+        is_enabled: true,
+    }
+}
+
+/// Map a full semantics update, pre-order.
+pub fn uia_snapshot_from_update(update: pulse_semantics.SemanticsUpdate) -> Vec<UiaNodeSnapshot> {
+    let out = Vec.new<UiaNodeSnapshot>()
+    for n in update.nodes {
+        out.push(uia_node_from_semantics(n))
+    }
+    out
+}
+
+/// Diff two UIA snapshots and emit a ValueChanged event per node whose value
+/// changed. Nodes that appear or disappear are not value events.
+pub fn uia_value_changed_events(before: Vec<UiaNodeSnapshot>, after: Vec<UiaNodeSnapshot>) -> Vec<UiaValueChanged> {
+    let events = Vec.new<UiaValueChanged>()
+    for next in after {
+        for prev in before {
+            if prev.id == next.id && prev.value != next.value {
+                events.push(UiaValueChanged {
+                    id: next.id,
+                    old_value: prev.value.clone(),
+                    new_value: next.value.clone(),
+                })
+            }
+        }
+    }
+    events
+}
+
+/// Convert a Pulse RGBA8888 buffer into Windows DIB BGRA (BI_RGB 32bpp).
+pub fn rgba_to_bgra(rgba: Vec<u8>) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(rgba.len())
+    let n = rgba.len() / 4
+    for i in 0..n {
+        let j = i * 4
+        out.push(rgba[j + 2])
+        out.push(rgba[j + 1])
+        out.push(rgba[j])
+        out.push(rgba[j + 3])
+    }
+    out
+}
