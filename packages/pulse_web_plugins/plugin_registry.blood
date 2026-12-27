@@ -6,7 +6,8 @@ namespace pulse_web_plugins
 // @ 6655482ec06e547f90abf8ae7590466f4415978d.
 //
 // Pulse is synchronous: handleFrameworkMessage returns the plugin reply
-// immediately, and send delivers to an optional framework handler.
+// immediately, and send delivers to an optional in-memory framework handler.
+// There is no ui_web.setPluginHandler hookup to the web engine.
 
 /// A raw plugin message captured for tests.
 pub struct PluginMessage {
@@ -118,7 +119,11 @@ pub fn PluginRegistry.send(mut registry: PluginRegistry, channel: str, move mess
     registry.registrar.send(channel, message)
 }
 
-/// Returns this registry's registrar. Flutter returns `this`.
-pub fn PluginRegistry.registrar_for(registry: PluginRegistry) -> Registrar {
-    registry.registrar.clone()
+/// Returns a borrow of this registry's registrar. Flutter returns `this`.
+///
+/// Blood `mut` methods need a place, so plugins register handlers on the
+/// registry or on `registry.registrar`. The returned view dispatches against
+/// that same registrar.
+pub fn PluginRegistry.registrar_for(registry: PluginRegistry) -> view Registrar from { registry } {
+    registry.registrar
 }

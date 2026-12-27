@@ -96,6 +96,43 @@ test "utils: extracts pathname from URL" {
 
     assert extract_pathname("/foo bar") == "/foo%20bar"
     assert extract_pathname("https://example.com/foo bar") == "/foo%20bar"
+
+    // Dart Uri.parse(url).path, then ensureLeadingSlash. Values from the
+    // pinned SDK dart binary @ 6655482ec06e547f90abf8ae7590466f4415978d.
+    assert extract_pathname("/app/?r=https://x.com/y") == "/app/"
+    assert extract_pathname("http://example.com?a=/b") == "/"
+    assert extract_pathname("//cdn.example.com/app/") == "/app/"
+    assert extract_pathname("/app/?r=https://x.com/y#frag") == "/app/"
+    assert extract_pathname("http://example.com/?a=/b") == "/"
+    assert extract_pathname("http://example.com#/b") == "/"
+    assert extract_pathname("/foo/bar?x=https://y.com/z") == "/foo/bar"
+    assert extract_pathname("https://example.com/foo?x=/bar") == "/foo"
+    assert extract_pathname("//example.com") == "/"
+    assert extract_pathname("//example.com/") == "/"
+    assert extract_pathname("//example.com/foo") == "/foo"
+    assert extract_pathname("http://example.com:8080/app/") == "/app/"
+    assert extract_pathname("https://user:pass@example.com/app/") == "/app/"
+    assert extract_pathname("http://[::1]/app/") == "/app/"
+    assert extract_pathname("http:/example.com/foo") == "/example.com/foo"
+    assert extract_pathname("foo://bar/baz") == "/baz"
+    assert extract_pathname("/foo\"bar") == "/foo%22bar"
+    assert extract_pathname("/foo<bar>") == "/foo%3Cbar%3E"
+    assert extract_pathname("/café") == "/caf%C3%A9"
+    assert extract_pathname("https://example.com/café") == "/caf%C3%A9"
+    assert extract_pathname("/foo|bar") == "/foo%7Cbar"
+    assert extract_pathname("/{foo}") == "/%7Bfoo%7D"
+    assert extract_pathname("/[foo]") == "/%5Bfoo%5D"
+    assert extract_pathname("/`foo`") == "/%60foo%60"
+    assert extract_pathname("/^foo") == "/%5Efoo"
+    assert extract_pathname("/%") == "/%25"
+    assert extract_pathname("/%2") == "/%252"
+    assert extract_pathname("/%zz") == "/%25zz"
+    assert extract_pathname("/foo%2fbar") == "/foo%2Fbar"
+    assert extract_pathname("/foo%41") == "/fooA"
+    assert extract_pathname("/foo\\bar") == "/foo/bar"
+    assert extract_pathname("/./foo") == "/foo"
+    assert extract_pathname("/../foo") == "/foo"
+    assert extract_pathname("https://example.com/foo/../bar") == "/bar"
 }
 
 test "utils: leading slash and trailing slash helpers" {
@@ -335,6 +372,15 @@ test "PathUrlStrategy: generates external path correctly in the presence of base
     assert strategy.prepare_external_url("/bar/")? == "/foo/bar/"
 }
 
+test "PathUrlStrategy: protocol-relative base href uses Dart pathname" {
+    let strategy = path_strategy("//cdn.example.com/app/")?
+    strategy.location.pathname = "/app/"
+    assert strategy.get_path() == "/"
+    strategy.location.pathname = "/app/home"
+    assert strategy.get_path() == "/home"
+    assert strategy.prepare_external_url("/home")? == "/app/home"
+}
+
 test "UrlStrategyStore: default is HashUrlStrategy and custom set is once" {
     let store = UrlStrategyStore.new()
     assert !store.is_custom_set()
@@ -459,16 +505,32 @@ test "Registrar: clearing a handler unregisters it" {
 
 test "PluginRegistry: registrarFor returns the same registrar" {
     let registry = PluginRegistry.new()
-    registry.set_message_handler("echo", echo_plugin)
-    let registrar = registry.registrar_for()
+    // Flutter registrarFor returns `this`, so a plugin registers on the
+    // returned registrar and the registry sees the handler. Blood `mut`
+    // methods need a place, so registration writes through
+    // `registry.registrar`. registrar_for must observe that same registrar.
+    registry.registrar.set_message_handler("echo", echo_plugin)
     let payload = Vec.filled<u8>(2, 9)
-    let reply = registrar.handle_framework_message("echo", .Some(payload))
+    let reply = registry.handle_framework_message("echo", .Some(payload.clone()))
     let .Some(bytes) = reply else {
         assert false
         return
     }
     assert bytes.len() == 2
     assert bytes[0] == 9
+
+    let registrar = registry.registrar_for()
+    let via_registrar = registrar.handle_framework_message("echo", .Some(payload.clone()))
+    let .Some(registrar_bytes) = via_registrar else {
+        assert false
+        return
+    }
+    assert registrar_bytes.len() == 2
+    assert registrar_bytes[0] == 9
+
+    registry.registrar.clear_message_handler("echo")
+    let cleared = registry.registrar_for().handle_framework_message("echo", .Some(payload))
+    assert cleared is .None
 }
 
 test "pulse_web_plugins package ready" {

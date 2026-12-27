@@ -28,6 +28,9 @@ namespace pulse_web_plugins
 //   - Plugin message handlers are non-capturing `fn` pointers. Framework
 //     replies are synchronous Option values.
 //   - History `state` is Option<str>. Flutter uses Object?.
+//   - PluginRegistry.registrar_for returns a borrow of the registry's
+//     registrar. Flutter returns `this`. Blood `mut` methods need a place,
+//     so plugins register handlers on the registry or `registry.registrar`.
 
 /// Package smoke used by the T-045 scaffold check.
 pub fn pulse_web_plugins_scaffold_ready() -> bool {
