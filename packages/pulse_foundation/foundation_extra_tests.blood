@@ -412,13 +412,53 @@ test "text tree renderer keeps error, warning and off levels at debug min level"
     assert TextTreeRenderer.new().render(e) == "E\n   err: bad\n   off: o\n   w: warn\n"
 }
 
-test "text tree renderer filters hidden children" {
+test "text tree renderer keeps hidden children" {
     let root = DiagnosticsNode.new("Root")
     let hidden = DiagnosticsNode.new("Secret")
     hidden.level = DiagnosticLevel.Hidden
     root.add_child(hidden)
     root.add_child(DiagnosticsNode.new("Shown"))
-    assert TextTreeRenderer.new().render(root) == "Root\n └─Shown\n"
+    assert TextTreeRenderer.new().render(root) == "Root\n ├─Secret\n └─Shown\n"
+}
+
+test "text tree renderer keeps connectors for a hidden only child" {
+    let root = DiagnosticsNode.new("Root")
+    root.add_property(DiagnosticsProperty.new("n", "1"))
+    let child = DiagnosticsNode.new("Secret")
+    child.level = DiagnosticLevel.Hidden
+    root.add_child(child)
+    assert TextTreeRenderer.new().render(root) == "Root\n │ n: 1\n │\n └─Secret\n"
+}
+
+test "text tree renderer off filters properties only" {
+    let root = DiagnosticsNode.new("Root")
+    root.add_property(DiagnosticsProperty.new("n", "1"))
+    root.add_property(DiagnosticsProperty.with_level("off", "o", DiagnosticLevel.Off))
+    root.add_child(DiagnosticsNode.new("Child"))
+    let renderer = TextTreeRenderer.with_min_level(DiagnosticLevel.Off)
+    assert renderer.render(root) == "Root\n │ off: o\n │\n └─Child\n"
+}
+
+test "text tree renderer separates sibling leaves with properties" {
+    let root = DiagnosticsNode.new("Root")
+    let a = DiagnosticsNode.new("ChildA")
+    a.add_property(DiagnosticsProperty.new("a", "1"))
+    let b = DiagnosticsNode.new("ChildB")
+    b.add_property(DiagnosticsProperty.new("b", "2"))
+    root.add_child(a)
+    root.add_child(b)
+    assert TextTreeRenderer.new().render(root) == "Root\n ├─ChildA\n │   a: 1\n │\n └─ChildB\n     b: 2\n"
+}
+
+test "text tree renderer retains ancestor connector after nested last leaf" {
+    let root = DiagnosticsNode.new("Root")
+    let branch = DiagnosticsNode.new("Branch")
+    let leaf = DiagnosticsNode.new("Leaf")
+    leaf.add_property(DiagnosticsProperty.new("x", "1"))
+    branch.add_child(leaf)
+    root.add_child(branch)
+    root.add_child(DiagnosticsNode.new("End"))
+    assert TextTreeRenderer.new().render(root) == "Root\n ├─Branch\n │ └─Leaf\n │     x: 1\n │\n └─End\n"
 }
 
 // ---------------------------------------------------------------- Licenses

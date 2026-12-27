@@ -127,7 +127,7 @@ pub fn TextTreeRenderer.with_min_level(min_level: DiagnosticLevel) -> TextTreeRe
 /// Renders `node` the way `TextTreeRenderer().render(node)` does for sparse
 /// nodes: each line newline-terminated, root continuation prefix " ",
 /// children with "├─" / "└─", properties prefixed by "│ " when the node has
-/// visible children (else two spaces), and a "│" separator line between the
+/// children (else two spaces), and a "│" separator line between the
 /// properties and children.
 pub fn TextTreeRenderer.render(r: TextTreeRenderer, node: DiagnosticsNode) -> str {
     let out = ""
@@ -140,36 +140,37 @@ fn render_node(r: TextTreeRenderer, node: DiagnosticsNode, line_one: str, other:
     out.push(join_name(node.name, node.description, true))
     out.push("\n")
 
-    let visible_children = Vec.new<u64>()
-    for i in 0..node.children.len() {
-        if !node.children[i].is_filtered(r.min_level) {
-            visible_children.push(i)
-        }
-    }
-    let has_children = !visible_children.is_empty()
-
-    let prop_count: u64 = 0
+    // Flutter applies minLevel to properties only.
+    let n = node.children.len()
+    let has_children = n > 0
+    let has_properties = false
     for p in node.properties {
         if !p.is_filtered(r.min_level) {
             out.push(other)
             out.push(if has_children { "│ " } else { "  " })
             out.push(p.to_line())
             out.push("\n")
-            prop_count = prop_count + 1
+            has_properties = true
         }
     }
-    if prop_count > 0 && has_children {
+    if has_properties && has_children {
         out.push(other)
         out.push("│\n")
+    } else if has_properties {
+        // A leaf can still have a pending sibling higher in the tree.
+        let continuation = std.text.trim_end(other)
+        if !continuation.is_empty() {
+            out.push(continuation)
+            out.push("\n")
+        }
     }
 
-    let n = visible_children.len()
     for k in 0..n {
         let last = k + 1 == n
         let child_line_one = other.clone()
         child_line_one.push(if last { "└─" } else { "├─" })
         let child_other = other.clone()
         child_other.push(if last { "  " } else { "│ " })
-        render_node(r, node.children[visible_children[k]], child_line_one, child_other, mut out)
+        render_node(r, node.children[k], child_line_one, child_other, mut out)
     }
 }
