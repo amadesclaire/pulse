@@ -1,4 +1,13 @@
-// Pinned Flutter differential parity test suite scaffold (T-040).
+// Pinned Flutter differential parity suite (T-040).
+//
+// Behavioral comparisons live in parity_tests.blood and load fixtures generated
+// exclusively from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// via reference/traces/generate_traces.sh. Expected values are never regenerated
+// from Pulse.
 pub fn parity_suite_scaffold_ready() -> bool {
     true
+}
+
+test "pulse_parity_tests baseline smoke" {
+    assert parity_suite_scaffold_ready()
 }

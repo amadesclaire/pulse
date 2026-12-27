@@ -1,0 +1,937 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "case_count": 13,
+  "cases": [
+    {
+      "name": "row_start",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 0.0,
+              "top": 0.0,
+              "right": 10.0,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 10.0,
+              "top": 0.0,
+              "right": 20.0,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 20.0,
+              "top": 0.0,
+              "right": 30.0,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_end",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "end",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 70.0,
+              "top": 0.0,
+              "right": 80.0,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 80.0,
+              "top": 0.0,
+              "right": 90.0,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 90.0,
+              "top": 0.0,
+              "right": 100.0,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_center",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "center",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 35.0,
+              "top": 0.0,
+              "right": 45.0,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 45.0,
+              "top": 0.0,
+              "right": 55.0,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 55.0,
+              "top": 0.0,
+              "right": 65.0,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_spaceBetween",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "spaceBetween",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 0.0,
+              "top": 0.0,
+              "right": 10.0,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 45.0,
+              "top": 0.0,
+              "right": 55.0,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 90.0,
+              "top": 0.0,
+              "right": 100.0,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_spaceAround",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "spaceAround",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 11.666666666666666,
+              "top": 0.0,
+              "right": 21.666666666666664,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 44.99999999999999,
+              "top": 0.0,
+              "right": 54.99999999999999,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 78.33333333333331,
+              "top": 0.0,
+              "right": 88.33333333333331,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_spaceEvenly",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "spaceEvenly",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 17.5,
+              "top": 0.0,
+              "right": 27.5,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 45.0,
+              "top": 0.0,
+              "right": 55.0,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 72.5,
+              "top": 0.0,
+              "right": 82.5,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_cross_start",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 0.0,
+              "top": 0.0,
+              "right": 10.0,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 10.0,
+              "top": 0.0,
+              "right": 20.0,
+              "bottom": 20.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 20.0,
+              "top": 0.0,
+              "right": 30.0,
+              "bottom": 30.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_cross_end",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "end",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 0.0,
+              "top": 40.0,
+              "right": 10.0,
+              "bottom": 50.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 10.0,
+              "top": 30.0,
+              "right": 20.0,
+              "bottom": 50.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 20.0,
+              "top": 20.0,
+              "right": 30.0,
+              "bottom": 50.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_cross_center",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "center",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": 20.0,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": 30.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 0.0,
+              "top": 20.0,
+              "right": 10.0,
+              "bottom": 30.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 10.0,
+              "top": 15.0,
+              "right": 20.0,
+              "bottom": 35.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 20.0,
+              "top": 10.0,
+              "right": 30.0,
+              "bottom": 40.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_cross_stretch",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "stretch",
+      "boxWidth": 100.0,
+      "boxHeight": 50.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 10.0,
+          "height": null,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 10.0,
+          "height": null,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 10.0,
+          "height": null,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 50.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 0.0,
+              "top": 0.0,
+              "right": 10.0,
+              "bottom": 50.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 10.0,
+              "top": 0.0,
+              "right": 20.0,
+              "bottom": 50.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 20.0,
+              "top": 0.0,
+              "right": 30.0,
+              "bottom": 50.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "column_min_center",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "vertical",
+      "mainAxisSize": "min",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "center",
+      "boxWidth": 80.0,
+      "boxHeight": 120.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "a",
+          "width": 20.0,
+          "height": 10.0,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 40.0,
+          "height": 15.0,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 80.0,
+          "bottom": 120.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 30.0,
+              "top": 0.0,
+              "right": 50.0,
+              "bottom": 10.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 20.0,
+              "top": 10.0,
+              "right": 60.0,
+              "bottom": 25.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "column_flex_1_2",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "vertical",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "start",
+      "crossAxisAlignment": "start",
+      "boxWidth": 100.0,
+      "boxHeight": 300.0,
+      "padding": null,
+      "children": [
+        {
+          "key": "fixed",
+          "width": 20.0,
+          "height": 50.0,
+          "flex": 0
+        },
+        {
+          "key": "f1",
+          "width": null,
+          "height": null,
+          "flex": 1
+        },
+        {
+          "key": "f2",
+          "width": null,
+          "height": null,
+          "flex": 2
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 0.0,
+          "top": 0.0,
+          "right": 100.0,
+          "bottom": 300.0
+        },
+        "childRects": [
+          {
+            "key": "fixed",
+            "rect": {
+              "left": 0.0,
+              "top": 0.0,
+              "right": 20.0,
+              "bottom": 50.0
+            }
+          },
+          {
+            "key": "f1",
+            "rect": {
+              "left": 0.0,
+              "top": 50.0,
+              "right": 100.0,
+              "bottom": 133.33333333333331
+            }
+          },
+          {
+            "key": "f2",
+            "rect": {
+              "left": 0.0,
+              "top": 133.33333333333331,
+              "right": 100.0,
+              "bottom": 300.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "row_spaceBetween_stretch_padded",
+      "viewport": {
+        "width": 800.0,
+        "height": 600.0,
+        "devicePixelRatio": 1.0
+      },
+      "direction": "horizontal",
+      "mainAxisSize": "max",
+      "mainAxisAlignment": "spaceBetween",
+      "crossAxisAlignment": "stretch",
+      "boxWidth": 180.0,
+      "boxHeight": 80.0,
+      "padding": {
+        "left": 10.0,
+        "top": 10.0,
+        "right": 10.0,
+        "bottom": 10.0
+      },
+      "children": [
+        {
+          "key": "a",
+          "width": 30.0,
+          "height": null,
+          "flex": 0
+        },
+        {
+          "key": "b",
+          "width": 40.0,
+          "height": null,
+          "flex": 0
+        },
+        {
+          "key": "c",
+          "width": 20.0,
+          "height": null,
+          "flex": 0
+        }
+      ],
+      "expected": {
+        "flexRect": {
+          "left": 10.0,
+          "top": 10.0,
+          "right": 190.0,
+          "bottom": 90.0
+        },
+        "childRects": [
+          {
+            "key": "a",
+            "rect": {
+              "left": 10.0,
+              "top": 10.0,
+              "right": 40.0,
+              "bottom": 90.0
+            }
+          },
+          {
+            "key": "b",
+            "rect": {
+              "left": 85.0,
+              "top": 10.0,
+              "right": 125.0,
+              "bottom": 90.0
+            }
+          },
+          {
+            "key": "c",
+            "rect": {
+              "left": 170.0,
+              "top": 10.0,
+              "right": 190.0,
+              "bottom": 90.0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

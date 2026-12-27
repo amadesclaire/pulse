@@ -1,0 +1,188 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_counter_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d",
+    "channel": "stable"
+  },
+  "imperative": [
+    {
+      "op": "initial",
+      "stack": [
+        "/"
+      ],
+      "canPop": false,
+      "events": [
+        {
+          "action": "push",
+          "route": "/",
+          "previous": null
+        }
+      ]
+    },
+    {
+      "op": "push_A",
+      "stack": [
+        "/",
+        "A"
+      ],
+      "canPop": true,
+      "events": [
+        {
+          "action": "push",
+          "route": "A",
+          "previous": "/"
+        }
+      ]
+    },
+    {
+      "op": "push_B",
+      "stack": [
+        "/",
+        "A",
+        "B"
+      ],
+      "canPop": true,
+      "events": [
+        {
+          "action": "push",
+          "route": "B",
+          "previous": "A"
+        }
+      ]
+    },
+    {
+      "op": "pop_B",
+      "stack": [
+        "/",
+        "A"
+      ],
+      "canPop": true,
+      "events": [
+        {
+          "action": "pop",
+          "route": "B",
+          "previous": "A"
+        }
+      ]
+    },
+    {
+      "op": "pushReplacement_C",
+      "stack": [
+        "/",
+        "C"
+      ],
+      "canPop": true,
+      "events": [
+        {
+          "action": "replace",
+          "route": "C",
+          "previous": "A"
+        }
+      ]
+    },
+    {
+      "op": "popUntil_root",
+      "stack": [
+        "/"
+      ],
+      "canPop": false,
+      "events": [
+        {
+          "action": "pop",
+          "route": "C",
+          "previous": "/"
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "op": "pages_root_A",
+      "pages": [
+        "/",
+        "A"
+      ],
+      "stack": [
+        "/",
+        "A"
+      ],
+      "events": [
+        {
+          "action": "push",
+          "route": "/",
+          "previous": null
+        },
+        {
+          "action": "push",
+          "route": "A",
+          "previous": "/"
+        }
+      ]
+    },
+    {
+      "op": "pages_root_B",
+      "pages": [
+        "/",
+        "B"
+      ],
+      "stack": [
+        "/",
+        "B"
+      ],
+      "events": [
+        {
+          "action": "push",
+          "route": "B",
+          "previous": "A"
+        },
+        {
+          "action": "remove",
+          "route": "A",
+          "previous": "/"
+        }
+      ]
+    },
+    {
+      "op": "pages_root_B_C",
+      "pages": [
+        "/",
+        "B",
+        "C"
+      ],
+      "stack": [
+        "/",
+        "B",
+        "C"
+      ],
+      "events": [
+        {
+          "action": "push",
+          "route": "C",
+          "previous": "B"
+        }
+      ]
+    },
+    {
+      "op": "pages_root",
+      "pages": [
+        "/"
+      ],
+      "stack": [
+        "/"
+      ],
+      "events": [
+        {
+          "action": "pop",
+          "route": "C",
+          "previous": "/"
+        },
+        {
+          "action": "remove",
+          "route": "B",
+          "previous": "/"
+        }
+      ]
+    }
+  ]
+}
