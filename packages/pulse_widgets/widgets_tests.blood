@@ -777,3 +777,130 @@ test "review: disposing the inner detector while another pointer is held still l
     assert release.is_empty()
     assert b.registered_recognizer_count() == 1
 }
+
+// ---------------------------------------------------------------------------
+// Review r4 regressions: failed-mount rollback and duplicate sibling keys
+// ---------------------------------------------------------------------------
+
+test "review: failed GestureDetector child mount rolls back the recognizer" {
+    // Review r4 P1: mount_gesture registered the recognizer before the child
+    // mounted. An unregistered StatefulHost child failed NotFound and left
+    // live_recognizer_count(7) == 1 after recovery with text("ok").
+    let b = WidgetsBinding.new()
+    let outcome: u64 = try {
+        b.attach_root(gesture_detector(7, stateful_host(9, 99)))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+}
+
+priv fn duplicate_key_detectors() -> WidgetNode {
+    let kids = Vec.new<WidgetNode>()
+    kids.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))), key_str("dup")))
+    kids.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("b"))), key_str("dup")))
+    column_min(kids)
+}
+
+test "review: duplicate sibling keys are rejected and leave no live recognizer" {
+    // Review r4 P2: two sibling GestureDetectors with the same key overwrote
+    // each other in the keyed-child map. Replacing the Column with an empty
+    // Column left live_recognizer_count(7) == 1. Flutter rejects duplicate
+    // sibling keys (framework.dart L7178, L7307; debug.dart L239).
+    let b = WidgetsBinding.new()
+    let outcome: u64 = try {
+        b.attach_root(duplicate_key_detectors())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+
+    // A mounted unique-key Column that is updated to duplicate keys keeps the
+    // original detectors; a later empty Column still unmounts every recognizer.
+    let unique = Vec.new<WidgetNode>()
+    unique.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))), key_str("a")))
+    unique.push(with_key(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("b"))), key_str("b")))
+    b.attach_root(column_min(unique))?
+    let _ = b.pump_frame(dt())?
+    assert b.live_recognizer_count(7) == 2
+    let update: u64 = try {
+        b.attach_root(duplicate_key_detectors())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert update == 1
+    assert b.live_recognizer_count(7) == 2
+    b.attach_root(column_min([]))?
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+}
+
+test "review: a later Column sibling mount failure rolls back an earlier GestureDetector" {
+    let b = WidgetsBinding.new()
+    let kids = Vec.new<WidgetNode>()
+    kids.push(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))))
+    kids.push(stateful_host(9, 99))
+    let outcome: u64 = try {
+        b.attach_root(column_min(kids))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+}
+
+test "review: failed root replacement rolls back the new GestureDetector and recovers" {
+    let b = WidgetsBinding.new()
+    b.attach_root(text("before"))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "before")
+    let outcome: u64 = try {
+        b.attach_root(gesture_detector(7, stateful_host(9, 99)))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+}

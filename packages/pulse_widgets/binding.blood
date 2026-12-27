@@ -276,22 +276,47 @@ pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode
             depth: 0,
         })
         b.root_element = .Some(view_id)
-        mount_view(mut b, view_id)?
-        let child_id = inflate(mut b, .Some(view_id), move widget, 0)?
-        set_children_ids(mut b, view_id, move one_id(child_id))
-        b.user_root = .Some(child_id)
-        sync_render_children(mut b, view_id)?
+        let attach_err: Option<pulse_foundation.FoundationError> = try {
+            mount_view(mut b, view_id)?
+            let child_id = inflate(mut b, .Some(view_id), move widget, 0)?
+            set_children_ids(mut b, view_id, move one_id(child_id))
+            b.user_root = .Some(child_id)
+            sync_render_children(mut b, view_id)?
+            .None
+        } catch {
+            pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+            pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+            pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+            pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+        }
+        if attach_err is .Some(err) {
+            abort_first_attach(mut b, view_id)?
+            fail_foundation(err)?
+        }
     } else {
         let view_id = b.root_element.unwrap_or(pulse_foundation.NODE_ID_NONE)
         let old = b.user_root
-        let next = update_child(mut b, view_id, old, move .Some(move widget), 0)?
-        b.user_root = next
-        if next is .Some(cid) {
-            set_children_ids(mut b, view_id, move one_id(cid))
-        } else {
-            set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+        let update_err: Option<pulse_foundation.FoundationError> = try {
+            let next = update_child(mut b, view_id, old, move .Some(move widget), 0)?
+            b.user_root = next
+            if next is .Some(cid) {
+                set_children_ids(mut b, view_id, move one_id(cid))
+            } else {
+                set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+            }
+            sync_render_children(mut b, view_id)?
+            .None
+        } catch {
+            pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+            pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+            pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+            pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
         }
-        sync_render_children(mut b, view_id)?
+        if update_err is .Some(err) {
+            drop_unmounted_user_root(mut b, view_id)?
+            compact_gestures_if_idle(mut b)
+            fail_foundation(err)?
+        }
     }
     check_unique_state_owners(b)?
     compact_gestures_if_idle(mut b)
@@ -634,8 +659,66 @@ priv fn inflate(mut b: WidgetsBinding, parent: Option<pulse_foundation.NodeId>, 
         depth,
     })
     b.widgets.insert(id, widget)
-    mount_element(mut b, id)?
+    let mount_err: Option<pulse_foundation.FoundationError> = try {
+        mount_element(mut b, id)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if mount_err is .Some(err) {
+        unmount_element(mut b, id)?
+        compact_gestures_if_idle(mut b)
+        fail_foundation(err)?
+    }
     id
+}
+
+priv fn fail_foundation(err: pulse_foundation.FoundationError) fails { pulse_foundation.FoundationError } {
+    match err {
+        .InvalidArgument => fail pulse_foundation.FoundationError.InvalidArgument,
+        .InvalidState => fail pulse_foundation.FoundationError.InvalidState,
+        .NotFound => fail pulse_foundation.FoundationError.NotFound,
+        .Disposed => fail pulse_foundation.FoundationError.Disposed,
+    }
+}
+
+/// First `attach_root` failed after the implicit View was created. Drop the
+/// View and any leftover subtree so a later attach starts from a clean binding.
+priv fn abort_first_attach(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    unmount_element(mut b, view_id)?
+    b.root_element = .None
+    b.user_root = .None
+    compact_gestures_if_idle(mut b)
+}
+
+/// After a failed root replacement the previous user root may already have
+/// been unmounted. Drop that dangling id so the View has no missing child.
+priv fn drop_unmounted_user_root(mut b: WidgetsBinding, view_id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    if b.user_root is .Some(uid) {
+        if b.elements.lookup(uid).is_none() {
+            b.user_root = .None
+            set_children_ids(mut b, view_id, move Vec.new<pulse_foundation.NodeId>())
+            sync_render_children(mut b, view_id)?
+        }
+    }
+}
+
+/// Flutter `debugChildrenHaveDuplicateKeys` (debug.dart L239): sibling keys
+/// other than `Key.None` must be unique. Rejected before mount or
+/// `updateChildren` so a duplicate cannot overwrite a keyed-child map entry.
+priv fn reject_duplicate_sibling_keys(children: Vec<WidgetNode>) fails { pulse_foundation.FoundationError } {
+    let seen = Map.new<pulse_foundation.Key, bool>()
+    for child in children {
+        if child.key != pulse_foundation.Key.None {
+            if seen.contains(child.key.clone()) {
+                fail pulse_foundation.FoundationError.InvalidArgument
+            }
+            seen.insert(child.key.clone(), true)
+        }
+    }
 }
 
 priv fn mount_view(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
@@ -924,14 +1007,17 @@ priv fn sync_render_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId)
 
 priv fn mount_widget_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
     let kids = widget_children(widget)
+    reject_duplicate_sibling_keys(kids)?
     let child_ids = Vec.new<pulse_foundation.NodeId>()
     let slot: u64 = 0
     for child in kids {
         let cid = inflate(mut b, .Some(id), child.clone(), slot)?
         child_ids.push(cid)
+        // Record mounted children immediately so a later sibling failure can
+        // unmount this subtree through the parent (inflate rollback).
+        set_children_ids(mut b, id, child_ids.clone())
         slot = slot + 1
     }
-    set_children_ids(mut b, id, move child_ids)
     if b.elements.lookup(id).unwrap_or(Element {}).render_object_id.is_some() {
         sync_render_children(mut b, id)?
     }
@@ -1067,6 +1153,7 @@ priv fn update_single_child(mut b: WidgetsBinding, id: pulse_foundation.NodeId, 
 
 priv fn update_multi_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) fails { pulse_foundation.FoundationError } {
     let new_widgets = widget_children(widget)
+    reject_duplicate_sibling_keys(new_widgets)?
     let old_children = b.elements.lookup(id).unwrap_or(Element {}).children.clone()
     let next = update_children(mut b, id, old_children, new_widgets)?
     set_children_ids(mut b, id, move next)
