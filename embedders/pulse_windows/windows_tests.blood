@@ -1,0 +1,283 @@
+namespace pulse_windows
+
+// Behavioral tests for the Windows Win32 embedder bridge (T-030).
+//
+// Expected VK -> logical key ids come from Flutter
+// engine/src/flutter/shell/platform/windows/keyboard_key_embedder_handler.cc
+// GetLogicalKey and flutter_key_map.g.cc windowsToLogicalMap_
+// @ 6655482ec06e547f90abf8ae7590466f4415978d, plus keyboard_manager.cc
+// ResolveKeyCode (VK_MENU -> VK_LMENU / VK_RMENU).
+//
+// DPI: dpi_utils.h kDefaultDpi = 96; FlutterWindow::GetDpiScale = dpi / 96.
+// Window metrics are physical; Pulse ViewConfiguration stores logical pixels.
+//
+// UIA control types follow Chromium AXPlatformNodeWin::GetUIAControlType:
+// button -> Button, text field -> Edit, static text -> Text, group/root -> Pane.
+// Names/values follow AccessibilityBridge::SetNameFromFlutterUpdate /
+// SetValueFromFlutterUpdate (label / value). VALUE_CHANGED -> UiaValueChanged.
+//
+// Counter geometry: reference/traces/fixtures/counter_tap_trace.json
+// (800x600 logical, increment button center 400, 307).
+
+priv fn flags_button() -> pulse_semantics.SemanticsFlags {
+    pulse_semantics.SemanticsFlags { is_button: true, is_enabled: true }
+}
+
+priv fn flags_edit() -> pulse_semantics.SemanticsFlags {
+    pulse_semantics.SemanticsFlags { is_text_field: true, is_enabled: true }
+}
+
+priv fn node(id: u64, label: str, value: str, flags: pulse_semantics.SemanticsFlags, children: Vec<pulse_foundation.NodeId>) -> pulse_semantics.SemanticsData {
+    pulse_semantics.SemanticsData {
+        id: pulse_foundation.NodeId.new(id),
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 10.0, 10.0),
+        label: label.clone(),
+        value: value.clone(),
+        hint: "",
+        flags,
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: children.clone(),
+    }
+}
+
+priv fn dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn button_snapshot(nodes: Vec<UiaNodeSnapshot>) -> Option<UiaNodeSnapshot> {
+    for n in nodes {
+        if n.control_type == "Button" {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+// -- VK keymap ---------------------------------------------------------------
+
+test "Win32 VK special keys map to Flutter logical keys" {
+    assert vk_to_logical_key(VK_BACK, false) == .Some(pulse_services.LOGICAL_KEY_BACKSPACE)
+    assert vk_to_logical_key(VK_TAB, false) == .Some(pulse_services.LOGICAL_KEY_TAB)
+    assert vk_to_logical_key(VK_RETURN, false) == .Some(pulse_services.LOGICAL_KEY_ENTER)
+    assert vk_to_logical_key(VK_SHIFT, false) == .Some(pulse_services.LOGICAL_KEY_SHIFT_LEFT)
+    assert vk_to_logical_key(VK_CONTROL, false) == .Some(pulse_services.LOGICAL_KEY_CONTROL_LEFT)
+    assert vk_to_logical_key(VK_ESCAPE, false) == .Some(pulse_services.LOGICAL_KEY_ESCAPE)
+    assert vk_to_logical_key(VK_SPACE, false) == .Some(pulse_services.LOGICAL_KEY_SPACE)
+    assert vk_to_logical_key(VK_LEFT, false) == .Some(pulse_services.LOGICAL_KEY_ARROW_LEFT)
+    assert vk_to_logical_key(VK_UP, false) == .Some(pulse_services.LOGICAL_KEY_ARROW_UP)
+    assert vk_to_logical_key(VK_RIGHT, false) == .Some(pulse_services.LOGICAL_KEY_ARROW_RIGHT)
+    assert vk_to_logical_key(VK_DOWN, false) == .Some(pulse_services.LOGICAL_KEY_ARROW_DOWN)
+    assert vk_to_logical_key(VK_DELETE, false) == .Some(pulse_services.LOGICAL_KEY_DELETE)
+    assert vk_to_logical_key(VK_LWIN, false) == .Some(pulse_services.LOGICAL_KEY_META_LEFT)
+    assert vk_to_logical_key(VK_RWIN, false) == .Some(pulse_services.LOGICAL_KEY_META_RIGHT)
+}
+
+test "VK_MENU resolves to left or right Alt like KeyboardManager.ResolveKeyCode" {
+    // VK_MENU is absent from windowsToLogicalMap_; ResolveKeyCode rewrites it
+    // to VK_LMENU / VK_RMENU from the extended-key bit.
+    assert vk_to_logical_key(VK_MENU, false) == .Some(pulse_services.LOGICAL_KEY_ALT_LEFT)
+    assert vk_to_logical_key(VK_MENU, true) == .Some(pulse_services.LOGICAL_KEY_ALT_RIGHT)
+    assert vk_to_logical_key(VK_LMENU, false) == .Some(pulse_services.LOGICAL_KEY_ALT_LEFT)
+    assert vk_to_logical_key(VK_RMENU, true) == .Some(pulse_services.LOGICAL_KEY_ALT_RIGHT)
+}
+
+test "digit and letter VKs use Flutter unicode-plane lowercasing" {
+    assert vk_to_logical_key(0x30, false) == .Some(pulse_services.LOGICAL_KEY_DIGIT0)
+    assert vk_to_logical_key(0x39, false) == .Some(0x39)
+    assert vk_to_logical_key(0x41, false) == .Some(pulse_services.LOGICAL_KEY_A)
+    assert vk_to_logical_key(0x5a, false) == .Some(0x7a)
+    // Already-lowercase ASCII stays on the unicode plane.
+    assert vk_to_logical_key(0x61, false) == .Some(0x61)
+}
+
+test "unknown non-printable VK falls through to the Windows plane" {
+    // GetLogicalKey: ApplyPlaneToId(toLower(key), windowsPlane) with
+    // windowsPlane = 0x01600000000.
+    assert vk_to_logical_key(0x07, false) == .Some(0x01600000007)
+}
+
+// -- DPI / client rect -------------------------------------------------------
+
+test "DPI 96 144 192 convert to Flutter GetDpiScale" {
+    assert dpi_to_device_pixel_ratio(96) == 1.0
+    assert dpi_to_device_pixel_ratio(144) == 1.5
+    assert dpi_to_device_pixel_ratio(192) == 2.0
+}
+
+test "physical client rect becomes logical ViewConfiguration" {
+    let c96 = view_configuration_from_win32(800, 600, 96)?
+    assert c96.viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    assert c96.device_pixel_ratio == 1.0
+
+    let c144 = view_configuration_from_win32(1200, 900, 144)?
+    assert c144.viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    assert c144.device_pixel_ratio == 1.5
+
+    let c192 = view_configuration_from_win32(1600, 1200, 192)?
+    assert c192.viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    assert c192.device_pixel_ratio == 2.0
+}
+
+test "physical pointer coordinates scale into logical pixels" {
+    let p96 = physical_to_logical(400.0, 307.0, 96)
+    assert p96 == pulse_geometry.Offset.new(400.0, 307.0)
+    let p144 = physical_to_logical(600.0, 460.5, 144)
+    assert p144 == pulse_geometry.Offset.new(400.0, 307.0)
+    let p192 = physical_to_logical(800.0, 614.0, 192)
+    assert p192 == pulse_geometry.Offset.new(400.0, 307.0)
+}
+
+test "zero DPI or empty client rect is rejected" {
+    let zero_dpi = try { let _c = view_configuration_from_win32(800, 600, 0)?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    let zero_w = try { let _c = view_configuration_from_win32(0, 600, 96)?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert zero_dpi && zero_w
+}
+
+// -- UIA mapping -------------------------------------------------------------
+
+test "UIA control types follow Flutter Windows AX roles" {
+    let button = uia_node_from_semantics(node(2, "Increment", "0", flags_button(), Vec.new<pulse_foundation.NodeId>()))
+    assert button.control_type == "Button"
+    assert button.name == "Increment"
+    assert button.value == "0"
+    assert button.is_enabled
+
+    let edit = uia_node_from_semantics(node(3, "Name", "Ada", flags_edit(), Vec.new<pulse_foundation.NodeId>()))
+    assert edit.control_type == "Edit"
+    assert edit.name == "Name"
+    assert edit.value == "Ada"
+
+    let text = uia_node_from_semantics(node(4, "0", "", pulse_semantics.SemanticsFlags {}, Vec.new<pulse_foundation.NodeId>()))
+    assert text.control_type == "Text"
+    assert text.name == "0"
+
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    kids.push(pulse_foundation.NodeId.new(2))
+    let pane = uia_node_from_semantics(node(1, "", "", pulse_semantics.SemanticsFlags {}, kids))
+    assert pane.control_type == "Pane"
+}
+
+test "disabled flag is preserved on the UIA snapshot" {
+    let disabled = pulse_semantics.SemanticsFlags { is_button: true, is_enabled: false }
+    let snap = uia_node_from_semantics(node(2, "Increment", "0", disabled, Vec.new<pulse_foundation.NodeId>()))
+    assert snap.control_type == "Button"
+    assert !snap.is_enabled
+}
+
+test "UIA value changes emit UiaValueChanged" {
+    let before = Vec.new<UiaNodeSnapshot>()
+    before.push(uia_node_from_semantics(node(2, "Increment", "0", flags_button(), Vec.new<pulse_foundation.NodeId>())))
+    let after = Vec.new<UiaNodeSnapshot>()
+    after.push(uia_node_from_semantics(node(2, "Increment", "1", flags_button(), Vec.new<pulse_foundation.NodeId>())))
+    let events = uia_value_changed_events(before, after)
+    assert events.len() == 1
+    assert events[0].id == 2
+    assert events[0].old_value == "0"
+    assert events[0].new_value == "1"
+    let idle = uia_value_changed_events(after, after)
+    assert idle.is_empty()
+}
+
+// -- WindowsEmbedderHost -----------------------------------------------------
+
+test "host starts at 96 DPI with an 800x600 logical counter frame" {
+    let host = WindowsEmbedderHost.new(800, 600, 96)?
+    host.pump(dt())?
+    let cfg = host.configuration()
+    assert cfg.viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    assert cfg.device_pixel_ratio == 1.0
+    assert host.rgba().len() == 800 * 600 * 4
+    assert host.bgra().len() == 800 * 600 * 4
+    // RGBA white clear vs BGRA: R and B swapped, both 255 for white.
+    assert host.rgba()[0] == 255 && host.bgra()[0] == 255
+    let snap = host.uia_snapshot()
+    let .Some(button) = button_snapshot(snap) else {
+        assert false
+        return
+    }
+    assert button.value == "0"
+    assert button.name == "Increment\nIncrement" || button.name == "Increment"
+}
+
+test "high-DPI tap scales physical coords, redraws, and updates UIA value" {
+    // 1600x1200 physical @ 192 DPI == 800x600 logical, dpr 2.
+    // Fixture button center (400, 307) logical == (800, 614) physical.
+    let host = WindowsEmbedderHost.new(1600, 1200, 192)?
+    host.pump(dt())?
+    let hash0 = host.surface_hash()
+    let snap0 = host.uia_snapshot()
+    let .Some(button0) = button_snapshot(snap0) else {
+        assert false
+        return
+    }
+    assert button0.value == "0"
+
+    host.handle(Win32Message.LButtonDown { x: 800, y: 614 })?
+    host.handle(Win32Message.LButtonUp { x: 800, y: 614 })?
+    // Frame is scheduled, not painted, until pump (same as Flutter vsync).
+    assert host.surface_hash() == hash0
+    host.pump(dt())?
+    let hash1 = host.surface_hash()
+    assert hash1 != hash0
+    assert host.last_did_paint()
+
+    let snap1 = host.uia_snapshot()
+    let .Some(button1) = button_snapshot(snap1) else {
+        assert false
+        return
+    }
+    assert button1.value == "1"
+    let events = host.take_uia_events()
+    let found = false
+    for e in events {
+        if e.new_value == "1" && e.old_value == "0" {
+            found = true
+        }
+    }
+    assert found
+}
+
+test "WM_DPICHANGED and WM_SIZE rebuild logical metrics" {
+    let host = WindowsEmbedderHost.new(800, 600, 96)?
+    host.pump(dt())?
+    host.handle(Win32Message.DpiChanged { dpi: 144, physical_width: 1200, physical_height: 900 })?
+    let cfg = host.configuration()
+    assert cfg.device_pixel_ratio == 1.5
+    assert cfg.viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    host.handle(Win32Message.Size { physical_width: 900, physical_height: 600 })?
+    let cfg2 = host.configuration()
+    assert cfg2.viewport_size == pulse_geometry.Size.new(600.0, 400.0)
+    host.pump(dt())?
+    assert host.last_did_paint()
+}
+
+test "WM_KEYDOWN Tab is delivered as the Flutter logical Tab key" {
+    let host = WindowsEmbedderHost.new(800, 600, 96)?
+    host.pump(dt())?
+    host.handle(Win32Message.KeyDown { vk: VK_TAB, extended: false })?
+    assert host.last_logical_key() == .Some(pulse_services.LOGICAL_KEY_TAB)
+}
+
+test "WM_MOUSEMOVE after press does not prevent a tap inside slop" {
+    let host = WindowsEmbedderHost.new(800, 600, 96)?
+    host.pump(dt())?
+    host.handle(Win32Message.LButtonDown { x: 400, y: 307 })?
+    host.handle(Win32Message.MouseMove { x: 401, y: 307 })?
+    host.handle(Win32Message.LButtonUp { x: 401, y: 307 })?
+    host.pump(dt())?
+    let .Some(button) = button_snapshot(host.uia_snapshot()) else {
+        assert false
+        return
+    }
+    assert button.value == "1"
+}
+
+test "RGBA to BGRA swap exchanges red and blue channels" {
+    let rgba = Vec.new<u8>()
+    rgba.push(10)
+    rgba.push(20)
+    rgba.push(30)
+    rgba.push(40)
+    let bgra = rgba_to_bgra(rgba)
+    assert bgra[0] == 30 && bgra[1] == 20 && bgra[2] == 10 && bgra[3] == 40
+}

@@ -1,0 +1,202 @@
+namespace pulse_windows
+
+// Headless Win32 embedder host driving PulseEngine.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   engine/src/flutter/shell/platform/windows/flutter_window.cc
+//     HandleMessage: WM_LBUTTONDOWN / WM_LBUTTONUP / WM_MOUSEMOVE /
+//     WM_KEYDOWN / WM_SIZE; GET_X_LPARAM / GET_Y_LPARAM physical client coords
+//   engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+//     OnPointerDown / OnPointerUp / OnPointerMove, SendWindowMetrics
+//   engine/src/flutter/shell/platform/windows/flutter_window.cc
+//     OnBitmapSurfaceUpdated (32bpp DIB present)
+//
+// The live HWND / UIA COM path lives in native/win32_host.c and talks to
+// pulse_embedder_abi. This Blood host is the translation layer that runs on
+// macOS and Windows without a GUI.
+
+/// Simulated Win32 messages the host understands.
+@derive(Copy, Eq, Show)
+pub enum Win32Message {
+    LButtonDown { x: i32, y: i32 },
+    LButtonUp { x: i32, y: i32 },
+    MouseMove { x: i32, y: i32 },
+    KeyDown { vk: u32, extended: bool },
+    DpiChanged { dpi: u32, physical_width: u32, physical_height: u32 },
+    Size { physical_width: u32, physical_height: u32 },
+}
+
+pub struct WindowsEmbedderHost {
+    priv engine: pulse_engine.PulseEngine
+    priv dpi: u32
+    priv physical_width: u32
+    priv physical_height: u32
+    priv pointer_down: bool
+    priv last_logical: pulse_geometry.Offset
+    priv rgba: Vec<u8>
+    priv bgra: Vec<u8>
+    priv hash: u64
+    priv did_paint: bool
+    priv uia: Vec<UiaNodeSnapshot>
+    priv uia_events: Vec<UiaValueChanged>
+    priv last_logical_key: Option<u64>
+    priv surface_width: u32
+    priv surface_height: u32
+}
+
+priv fn mouse_event(kind: pulse_gestures.PointerEventKind, pos: pulse_geometry.Offset, delta: pulse_geometry.Offset) -> pulse_gestures.PointerEvent {
+    let base = match kind {
+        .Down => pulse_gestures.PointerEvent.down(1, pos),
+        .Move => pulse_gestures.PointerEvent.move_ev(1, pos, delta),
+        .Up => pulse_gestures.PointerEvent.up(1, pos),
+        .Cancel => pulse_gestures.PointerEvent.cancel(1, pos),
+    }
+    pulse_gestures.PointerEvent {
+        device_kind: .Mouse,
+        ..base
+    }
+}
+
+priv fn WindowsEmbedderHost.apply_metrics(mut host: WindowsEmbedderHost) fails { pulse_foundation.FoundationError } {
+    let cfg = view_configuration_from_win32(host.physical_width, host.physical_height, host.dpi)?
+    host.engine.update_metrics(cfg.viewport_size, cfg.device_pixel_ratio)?
+}
+
+priv fn WindowsEmbedderHost.logical_of(host: WindowsEmbedderHost, x: i32, y: i32) -> pulse_geometry.Offset {
+    physical_to_logical(x.to_f64(), y.to_f64(), host.dpi)
+}
+
+/// Create a host for a physical client size and DPI, mount the Milestone 1
+/// counter, and enable software rasterization.
+pub fn WindowsEmbedderHost.new(physical_width: u32, physical_height: u32, dpi: u32) -> WindowsEmbedderHost fails { pulse_foundation.FoundationError } {
+    let cfg = view_configuration_from_win32(physical_width, physical_height, dpi)?
+    let engine = pulse_engine.PulseEngine.new(cfg)
+    engine.register_stateful_widget(pulse_widgets.counter_host_tag(), pulse_widgets.counter_widget_spec())
+    engine.register_tap_handler(pulse_widgets.COUNTER_ACTION_ID, pulse_widgets.TapHandler {
+        state_id: pulse_widgets.COUNTER_STATE_ID,
+        on_tap: pulse_widgets.counter_increment,
+    })
+    engine.mount_widget(pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag()))?
+    engine.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    WindowsEmbedderHost {
+        engine,
+        dpi,
+        physical_width,
+        physical_height,
+        pointer_down: false,
+        last_logical: pulse_geometry.OFFSET_ZERO,
+        rgba: Vec.new<u8>(),
+        bgra: Vec.new<u8>(),
+        hash: 0,
+        did_paint: false,
+        uia: Vec.new<UiaNodeSnapshot>(),
+        uia_events: Vec.new<UiaValueChanged>(),
+        last_logical_key: .None,
+        surface_width: 0,
+        surface_height: 0,
+    }
+}
+
+pub fn WindowsEmbedderHost.configuration(host: WindowsEmbedderHost) -> pulse_engine.ViewConfiguration {
+    host.engine.dispatcher.configuration()
+}
+
+pub fn WindowsEmbedderHost.rgba(host: WindowsEmbedderHost) -> Vec<u8> {
+    host.rgba.clone()
+}
+
+pub fn WindowsEmbedderHost.bgra(host: WindowsEmbedderHost) -> Vec<u8> {
+    host.bgra.clone()
+}
+
+pub fn WindowsEmbedderHost.surface_hash(host: WindowsEmbedderHost) -> u64 {
+    host.hash
+}
+
+pub fn WindowsEmbedderHost.last_did_paint(host: WindowsEmbedderHost) -> bool {
+    host.did_paint
+}
+
+pub fn WindowsEmbedderHost.uia_snapshot(host: WindowsEmbedderHost) -> Vec<UiaNodeSnapshot> {
+    host.uia.clone()
+}
+
+pub fn WindowsEmbedderHost.take_uia_events(mut host: WindowsEmbedderHost) -> Vec<UiaValueChanged> {
+    std.mem.take(mut host.uia_events)
+}
+
+pub fn WindowsEmbedderHost.last_logical_key(host: WindowsEmbedderHost) -> Option<u64> {
+    host.last_logical_key
+}
+
+pub fn WindowsEmbedderHost.surface_size(host: WindowsEmbedderHost) -> pulse_geometry.Size {
+    pulse_geometry.Size.new(host.surface_width.to_f64(), host.surface_height.to_f64())
+}
+
+/// Translate one simulated Win32 message into engine input / metrics.
+pub fn WindowsEmbedderHost.handle(mut host: WindowsEmbedderHost, message: Win32Message) fails { pulse_foundation.FoundationError } {
+    match message {
+        .LButtonDown { x, y } => {
+            let pos = host.logical_of(x, y)
+            host.pointer_down = true
+            host.last_logical = pos
+            let _taps = host.engine.dispatch_pointer(mouse_event(.Down, pos, pulse_geometry.OFFSET_ZERO))
+        },
+        .LButtonUp { x, y } => {
+            let pos = host.logical_of(x, y)
+            host.pointer_down = false
+            host.last_logical = pos
+            let _taps = host.engine.dispatch_pointer(mouse_event(.Up, pos, pulse_geometry.OFFSET_ZERO))
+        },
+        .MouseMove { x, y } => {
+            let pos = host.logical_of(x, y)
+            let delta = pos.sub(host.last_logical)
+            host.last_logical = pos
+            if host.pointer_down {
+                let _taps = host.engine.dispatch_pointer(mouse_event(.Move, pos, delta))
+            }
+        },
+        .KeyDown { vk, extended } => {
+            if vk_to_logical_key(vk, extended) is .Some(logical) {
+                host.last_logical_key = .Some(logical)
+                let event = pulse_services.KeyEvent.down(logical, .None, pulse_foundation.DURATION_ZERO)
+                let _result = host.engine.dispatch_key(event)
+            }
+        },
+        .DpiChanged { dpi, physical_width, physical_height } => {
+            host.dpi = dpi
+            host.physical_width = physical_width
+            host.physical_height = physical_height
+            host.apply_metrics()?
+        },
+        .Size { physical_width, physical_height } => {
+            host.physical_width = physical_width
+            host.physical_height = physical_height
+            host.apply_metrics()?
+        },
+    }
+}
+
+/// Pump one frame. When a frame paints, cache RGBA, BGRA, hash and the UIA
+/// snapshot, and record ValueChanged events against the previous snapshot.
+pub fn WindowsEmbedderHost.pump(mut host: WindowsEmbedderHost, dt: pulse_foundation.Duration) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    let frame = host.engine.pump_frame(dt)?
+    host.did_paint = frame.did_paint
+    if frame.did_paint {
+        let next = uia_snapshot_from_update(frame.semantics_update)
+        let events = uia_value_changed_events(host.uia, next)
+        for e in events {
+            host.uia_events.push(e.clone())
+        }
+        host.uia = next
+        if frame.surface is .Some(surface) {
+            host.surface_width = surface.width
+            host.surface_height = surface.height
+            host.rgba = surface.pixels.clone()
+            host.bgra = rgba_to_bgra(host.rgba)
+            host.hash = surface.fnv1a_hash()
+        }
+    }
+    frame
+}

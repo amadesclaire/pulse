@@ -1,9 +1,35 @@
 namespace pulse_windows
 
-/// Placeholder marker replaced by T-030 (Windows Win32 embedder bridge + Win32 C host over pulse_embedder_abi).
+// pulse_windows: Windows desktop embedder bridge (T-030).
+//
+// Pure-Blood translation layer (runs on macOS and Windows) plus a native
+// Win32/DIBSection C runner in native/win32_host.c written against
+// pulse_embedder_abi.h. Live Windows compilation and GUI execution are
+// untested on the macOS founding host; see docs/evidence/T-030.md.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see LICENSE.flutter):
+//   engine/src/flutter/shell/platform/windows/keyboard_key_embedder_handler.cc
+//   engine/src/flutter/shell/platform/windows/flutter_key_map.g.cc
+//   engine/src/flutter/shell/platform/windows/keyboard_manager.cc
+//   engine/src/flutter/shell/platform/windows/dpi_utils.h
+//   engine/src/flutter/shell/platform/windows/flutter_window.cc
+//   engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+//   engine/src/flutter/shell/platform/common/accessibility_bridge.cc
+//   engine/src/flutter/third_party/accessibility/ax/platform/ax_platform_node_win.cc
+//
+// API mapping:
+//   VK_*                              -> vk_to_logical_key -> pulse_services logical key ids
+//   GetDpiScale / client rect         -> view_configuration_from_win32
+//   physical pointer coords           -> physical_to_logical
+//   SemanticsData                     -> UiaNodeSnapshot / UiaValueChanged
+//   FlutterWindow::HandleMessage      -> WindowsEmbedderHost.handle
+//   FlutterWindowsView software frame -> host RGBA + BGRA DIB buffers
+
+/// True when the Windows embedder translation layer is linked.
 pub fn embedder_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+    vk_to_logical_key(VK_TAB, false) == .Some(pulse_services.LOGICAL_KEY_TAB)
+        && dpi_to_device_pixel_ratio(DEFAULT_DPI) == 1.0
 }
 
 test "pulse_windows baseline smoke" {
