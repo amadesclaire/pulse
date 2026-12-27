@@ -1,0 +1,319 @@
+/*
+ * Pulse Linux desktop embedder — GTK3/Cairo C host over the pulse_embedder_abi.
+ *
+ * Copyright 2014 The Flutter Authors. All rights reserved.
+ * Use of this source code is governed by a BSD-style license that can be
+ * found in the LICENSE file (see THIRD_PARTY_NOTICES.md).
+ *
+ * This file is the native counterpart of the pure-Blood `pulse_linux`
+ * translation layer. It plays the role of Flutter's Linux embedder
+ * (shell/platform/linux/fl_view.cc + fl_compositor_software.cc): a host opens a
+ * window, sends pointer events, pumps frames, presents the software-rasterized
+ * RGBA surface, reads the semantics tree, and destroys the engine.
+ *
+ * Two drivers share one file:
+ *
+ *   - run_headless(): a pure ABI lifecycle check (create -> pump -> tap ->
+ *     copy RGBA + semantics JSON -> destroy). It links only against the
+ *     pulse_embedder_abi static library and runs on any host, including macOS
+ *     (no GTK required). This is the syntax/behaviour check exercised by
+ *     native/verify_host.sh on the macOS development host.
+ *
+ *   - run_gtk(): a real GTK3 window (compiled when HAVE_GTK3 is defined) that
+ *     presents the RGBA surface through Cairo and forwards GDK pointer events.
+ *     Live GTK3 execution is UNTESTED on the macOS host (no GTK3/Cairo
+ *     installed); it is compiled and run on a Linux machine via CMake.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "pulse_embedder_abi.h"
+
+#ifdef HAVE_GTK3
+#include <gtk/gtk.h>
+#include <cairo/cairo.h>
+#endif
+
+/* FlutterPointerPhase (engine/src/flutter/shell/platform/embedder/embedder.h). */
+enum {
+  PHASE_CANCEL = 0,
+  PHASE_UP = 1,
+  PHASE_DOWN = 2,
+  PHASE_MOVE = 3,
+};
+
+/* Counter geometry from reference/traces/fixtures/counter_tap_trace.json. */
+static const uint32_t VIEW_WIDTH = 800;
+static const uint32_t VIEW_HEIGHT = 600;
+static const double BUTTON_X = 400.0;
+static const double BUTTON_Y = 307.0;
+
+static int g_failures = 0;
+
+#define CHECK(cond, ...)                                \
+  do {                                                  \
+    if (cond) {                                         \
+      printf("PASS ");                                  \
+    } else {                                            \
+      printf("FAIL ");                                  \
+      g_failures += 1;                                  \
+    }                                                   \
+    printf(__VA_ARGS__);                                \
+    printf("\n");                                       \
+  } while (0)
+
+/* Read the semantics JSON with the two-call size protocol (probe, then copy). */
+static char *read_semantics(int32_t handle) {
+  int32_t need = pulse_embedder_copy_semantics_json(handle, NULL, 0);
+  if (need <= 0) {
+    return NULL;
+  }
+  char *buf = (char *)malloc((size_t)need + 1);
+  if (!buf) {
+    return NULL;
+  }
+  int32_t got = pulse_embedder_copy_semantics_json(handle, (uint8_t *)buf,
+                                                  (size_t)need);
+  if (got != need) {
+    free(buf);
+    return NULL;
+  }
+  buf[need] = '\0';
+  return buf;
+}
+
+/* Read the RGBA surface with the two-call size protocol. */
+static uint8_t *read_rgba(int32_t handle, int32_t *out_len) {
+  int32_t need = pulse_embedder_copy_rgba(handle, NULL, 0);
+  if (need <= 0) {
+    return NULL;
+  }
+  uint8_t *buf = (uint8_t *)malloc((size_t)need);
+  if (!buf) {
+    return NULL;
+  }
+  int32_t got = pulse_embedder_copy_rgba(handle, buf, (size_t)need);
+  if (got != need) {
+    free(buf);
+    return NULL;
+  }
+  *out_len = need;
+  return buf;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Headless ABI driver (always compiled; runs on macOS and Linux).           */
+/* ------------------------------------------------------------------------- */
+
+static int run_headless(void) {
+  int32_t h = pulse_embedder_create(VIEW_WIDTH, VIEW_HEIGHT);
+  CHECK(h > 0, "create(800, 600) -> handle %d", h);
+  CHECK(pulse_embedder_create(0, 600) < 0, "create(0, 600) rejected");
+
+  int32_t painted = pulse_embedder_pump_frame(h, 0);
+  CHECK(painted == 1, "pump_frame(first) -> %d (new frame)", painted);
+  uint64_t hash0 = pulse_embedder_surface_hash(h);
+  CHECK(hash0 != 0, "hash0 = 0x%016llx", (unsigned long long)hash0);
+
+  char *json0 = read_semantics(h);
+  CHECK(json0 && strstr(json0, "\"value\":\"0\"") != NULL,
+        "semantics0 has value \"0\"");
+  CHECK(json0 && strstr(json0, "Increment") != NULL,
+        "semantics0 has Increment button");
+  if (json0) {
+    printf("     semantics0 = %s\n", json0);
+  }
+
+  int32_t rgba_len = 0;
+  uint8_t *rgba = read_rgba(h, &rgba_len);
+  CHECK(rgba_len == (int32_t)(VIEW_WIDTH * VIEW_HEIGHT * 4),
+        "copy_rgba -> %d bytes", rgba_len);
+
+  /* Tap the increment button, then pump and observe the counter change. */
+  CHECK(pulse_embedder_send_pointer(h, PHASE_DOWN, BUTTON_X, BUTTON_Y, 1000) == 0,
+        "send_pointer(kDown, 400, 307)");
+  CHECK(pulse_embedder_send_pointer(h, PHASE_UP, BUTTON_X, BUTTON_Y, 2000) == 0,
+        "send_pointer(kUp, 400, 307)");
+  painted = pulse_embedder_pump_frame(h, 16667);
+  CHECK(painted == 1, "pump_frame(after tap) -> %d", painted);
+  uint64_t hash1 = pulse_embedder_surface_hash(h);
+  CHECK(hash1 != hash0, "surface hash changed after tap");
+
+  char *json1 = read_semantics(h);
+  CHECK(json1 && strstr(json1, "\"value\":\"1\"") != NULL,
+        "semantics1 has value \"1\"");
+  if (json1) {
+    printf("     semantics1 = %s\n", json1);
+  }
+
+  CHECK(pulse_embedder_send_pointer(h, 99, BUTTON_X, BUTTON_Y, 0) < 0,
+        "send_pointer(unknown phase) rejected");
+
+  CHECK(pulse_embedder_destroy(h) == 0, "destroy(%d)", h);
+  CHECK(pulse_embedder_destroy(h) < 0, "destroy(destroyed) -> error");
+
+  free(json0);
+  free(json1);
+  free(rgba);
+  return g_failures;
+}
+
+/* ------------------------------------------------------------------------- */
+/* GTK3/Cairo window driver (compiled only when HAVE_GTK3 is defined).       */
+/* ------------------------------------------------------------------------- */
+
+#ifdef HAVE_GTK3
+
+typedef struct {
+  GtkWidget *window;
+  GtkWidget *drawing_area;
+  int32_t engine_handle;
+  uint32_t width;
+  uint32_t height;
+} Host;
+
+/* Convert straight RGBA (R,G,B,A per pixel) to Cairo CAIRO_FORMAT_ARGB32,
+ * whose little-endian memory order is B,G,R,A. The counter frame is opaque, so
+ * straight and premultiplied alpha coincide. */
+static cairo_surface_t *surface_from_rgba(const uint8_t *rgba, uint32_t width,
+                                          uint32_t height) {
+  int stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, (int)width);
+  cairo_surface_t *surface =
+      cairo_image_surface_create(CAIRO_FORMAT_ARGB32, (int)width, (int)height);
+  uint8_t *data = cairo_image_surface_get_data(surface);
+  for (uint32_t y = 0; y < height; y++) {
+    for (uint32_t x = 0; x < width; x++) {
+      uint32_t i = y * width + x;
+      uint32_t *dst = (uint32_t *)(data + (size_t)y * (size_t)stride) + x;
+      *dst = ((uint32_t)rgba[i * 4 + 3] << 24) |
+             ((uint32_t)rgba[i * 4 + 0] << 16) |
+             ((uint32_t)rgba[i * 4 + 1] << 8) | ((uint32_t)rgba[i * 4 + 2]);
+    }
+  }
+  cairo_surface_mark_dirty(surface);
+  return surface;
+}
+
+static void present_frame(Host *host) {
+  if (pulse_embedder_pump_frame(host->engine_handle, 16667) != 1) {
+    return;
+  }
+  int32_t len = 0;
+  uint8_t *rgba = read_rgba(host->engine_handle, &len);
+  if (!rgba) {
+    return;
+  }
+  GtkWidget *area = host->drawing_area;
+  GdkWindow *window = gtk_widget_get_window(area);
+  if (window == NULL) {
+    free(rgba);
+    return;
+  }
+  cairo_surface_t *surface = surface_from_rgba(rgba, host->width, host->height);
+  cairo_t *cr = gdk_cairo_create(window);
+  cairo_set_source_surface(cr, surface, 0, 0);
+  cairo_paint(cr);
+  cairo_destroy(cr);
+  cairo_surface_destroy(surface);
+  free(rgba);
+}
+
+static gboolean on_draw(GtkWidget *widget, cairo_t *cr, gpointer data) {
+  (void)widget;
+  (void)cr;
+  present_frame((Host *)data);
+  return TRUE;
+}
+
+static gboolean on_button(GtkWidget *widget, GdkEventButton *event,
+                          gpointer data) {
+  (void)widget;
+  Host *host = (Host *)data;
+  int phase = event->type == GDK_BUTTON_PRESS ? PHASE_DOWN : PHASE_UP;
+  pulse_embedder_send_pointer(host->engine_handle, phase, event->x, event->y,
+                              (int64_t)event->time * 1000);
+  gtk_widget_queue_draw(host->drawing_area);
+  return TRUE;
+}
+
+static gboolean on_configure(GtkWidget *widget, GdkEventConfigure *event,
+                             gpointer data) {
+  (void)widget;
+  Host *host = (Host *)data;
+  host->width = (uint32_t)event->width;
+  host->height = (uint32_t)event->height;
+  gtk_widget_queue_draw(host->drawing_area);
+  return TRUE;
+}
+
+static void on_destroy(GtkWidget *widget, gpointer data) {
+  (void)widget;
+  Host *host = (Host *)data;
+  pulse_embedder_destroy(host->engine_handle);
+  host->engine_handle = 0;
+  gtk_main_quit();
+}
+
+static int run_gtk(int argc, char **argv) {
+  gtk_init(&argc, &argv);
+
+  Host host = {0};
+  host.width = VIEW_WIDTH;
+  host.height = VIEW_HEIGHT;
+
+  host.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+  gtk_window_set_title(GTK_WINDOW(host.window), "Pulse (Linux)");
+  gtk_window_set_default_size(GTK_WINDOW(host.window), (gint)VIEW_WIDTH,
+                              (gint)VIEW_HEIGHT);
+
+  host.drawing_area = gtk_drawing_area_new();
+  gtk_widget_set_can_focus(host.drawing_area, TRUE);
+  gtk_container_add(GTK_CONTAINER(host.window), host.drawing_area);
+  gtk_widget_add_events(host.drawing_area,
+                        GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK);
+
+  g_signal_connect(host.drawing_area, "draw", G_CALLBACK(on_draw), &host);
+  g_signal_connect(host.drawing_area, "button-press-event",
+                   G_CALLBACK(on_button), &host);
+  g_signal_connect(host.drawing_area, "button-release-event",
+                   G_CALLBACK(on_button), &host);
+  g_signal_connect(host.drawing_area, "configure-event",
+                   G_CALLBACK(on_configure), &host);
+  g_signal_connect(host.window, "destroy", G_CALLBACK(on_destroy), &host);
+
+  host.engine_handle = pulse_embedder_create(VIEW_WIDTH, VIEW_HEIGHT);
+
+  gtk_widget_show_all(host.window);
+  gtk_main();
+  return 0;
+}
+
+#endif /* HAVE_GTK3 */
+
+int main(int argc, char **argv) {
+  int gtk_mode = 0;
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--gtk") == 0) {
+      gtk_mode = 1;
+    }
+  }
+
+#ifdef HAVE_GTK3
+  if (gtk_mode) {
+    return run_gtk(argc, argv);
+  }
+#else
+  (void)gtk_mode;
+#endif
+
+  int failures = run_headless();
+  if (failures != 0) {
+    printf("LINUX HOST HEADLESS CHECK FAILED: %d failure(s)\n", failures);
+    return 1;
+  }
+  printf("LINUX HOST HEADLESS CHECK OK\n");
+  return 0;
+}

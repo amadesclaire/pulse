@@ -1,0 +1,190 @@
+namespace pulse_linux
+
+// ATK accessibility role & property mapper.
+//
+// Upstream: shell/platform/linux/fl_accessible_node.cc
+//   `fl_accessible_node_get_role` (L218)   -> atk_role
+//   `fl_accessible_node_ref_state_set` (L256) -> atk_states
+//   `set_name` / `set_value` (label / value)  -> AtkNodeSnapshot.name / .value
+//   `atk_object_notify_state_change` / property-change notifications -> AtkEvent
+//
+// Pulse maps the boolean SemanticsFlags it models onto the ATK role and state
+// set. One deliberate extension: a node that is neither a button nor a text
+// field but carries a non-empty label is reported as ATK_ROLE_LABEL, whereas
+// Flutter's Linux embedder returns ATK_ROLE_PANEL for every non-special node.
+
+/// ATK role names produced by `atk_role` (a subset of AtkRole, serialized).
+pub const ATK_ROLE_PUSH_BUTTON: str = "push-button"
+pub const ATK_ROLE_TEXT: str = "text"
+pub const ATK_ROLE_LABEL: str = "label"
+pub const ATK_ROLE_PANEL: str = "panel"
+
+/// ATK state names produced by `atk_states` (a subset of AtkStateType).
+pub const ATK_STATE_SHOWING: str = "showing"
+pub const ATK_STATE_VISIBLE: str = "visible"
+pub const ATK_STATE_ENABLED: str = "enabled"
+pub const ATK_STATE_FOCUSABLE: str = "focusable"
+pub const ATK_STATE_FOCUSED: str = "focused"
+pub const ATK_STATE_CHECKABLE: str = "checkable"
+pub const ATK_STATE_CHECKED: str = "checked"
+pub const ATK_STATE_EDITABLE: str = "editable"
+
+/// A flat, immutable ATK mirror of one semantics node: role, accessible name
+/// (the semantics label), accessible value, and the ATK state set.
+pub struct AtkNodeSnapshot {
+    pub id: pulse_foundation.NodeId
+    pub role: str
+    pub name: str
+    pub value: str
+    pub states: Vec<str>
+}
+
+/// One ATK event emitted when the snapshot set changes.
+pub enum AtkEvent {
+    NameChanged { id: pulse_foundation.NodeId, old_name: str, new_name: str },
+    ValueChanged { id: pulse_foundation.NodeId, old_value: str, new_value: str },
+    StateChanged { id: pulse_foundation.NodeId, state: str, enabled: bool },
+    NodeAdded { id: pulse_foundation.NodeId, role: str },
+    NodeRemoved { id: pulse_foundation.NodeId },
+}
+
+/// `fl_accessible_node_get_role`: is_button -> push-button, is_text_field ->
+/// text, labeled container -> label, otherwise panel.
+pub fn atk_role(flags: pulse_semantics.SemanticsFlags, label: str) -> str {
+    if flags.is_button {
+        return ATK_ROLE_PUSH_BUTTON.clone()
+    }
+    if flags.is_text_field {
+        return ATK_ROLE_TEXT.clone()
+    }
+    if !label.is_empty() {
+        return ATK_ROLE_LABEL.clone()
+    }
+    ATK_ROLE_PANEL.clone()
+}
+
+/// `fl_accessible_node_ref_state_set` restricted to Pulse's boolean flags:
+/// showing (always, since Pulse has no obscured flag), visible (unless hidden),
+/// enabled, focusable, focused, checkable, checked, and editable (text field).
+/// States are emitted in this canonical order.
+pub fn atk_states(flags: pulse_semantics.SemanticsFlags) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(ATK_STATE_SHOWING.clone())
+    if !flags.is_hidden {
+        out.push(ATK_STATE_VISIBLE.clone())
+    }
+    if flags.is_enabled {
+        out.push(ATK_STATE_ENABLED.clone())
+    }
+    if flags.is_focusable {
+        out.push(ATK_STATE_FOCUSABLE.clone())
+    }
+    if flags.is_focused {
+        out.push(ATK_STATE_FOCUSED.clone())
+    }
+    if flags.has_checked_state {
+        out.push(ATK_STATE_CHECKABLE.clone())
+    }
+    if flags.is_checked {
+        out.push(ATK_STATE_CHECKED.clone())
+    }
+    if flags.is_text_field {
+        out.push(ATK_STATE_EDITABLE.clone())
+    }
+    out
+}
+
+/// Build the ATK mirror of a single semantics node.
+pub fn semantics_to_atk(data: pulse_semantics.SemanticsData) -> AtkNodeSnapshot {
+    let role = atk_role(data.flags, data.label)
+    let states = atk_states(data.flags)
+    AtkNodeSnapshot {
+        id: data.id,
+        role,
+        name: data.label.clone(),
+        value: data.value.clone(),
+        states,
+    }
+}
+
+/// Build the ATK mirror of a whole semantics update, in pre-order.
+pub fn semantics_update_to_atk(update: pulse_semantics.SemanticsUpdate) -> Vec<AtkNodeSnapshot> {
+    let out = Vec.new<AtkNodeSnapshot>()
+    for n in update.nodes {
+        out.push(semantics_to_atk(n))
+    }
+    out
+}
+
+priv fn find_snapshot(nodes: Vec<AtkNodeSnapshot>, id: pulse_foundation.NodeId) -> Option<AtkNodeSnapshot> {
+    for n in nodes {
+        if n.id == id {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+priv fn state_present(states: Vec<str>, target: str) -> bool {
+    for s in states {
+        if s == target {
+            return true
+        }
+    }
+    false
+}
+
+priv fn union_states(a: Vec<str>, b: Vec<str>) -> Vec<str> {
+    let out = Vec.new<str>()
+    for s in a {
+        if !out.contains(s) {
+            out.push(s.clone())
+        }
+    }
+    for s in b {
+        if !out.contains(s) {
+            out.push(s.clone())
+        }
+    }
+    out
+}
+
+/// Diff two ATK snapshot sets into ATK events: NodeAdded / NodeRemoved for
+/// membership changes, NameChanged / ValueChanged for label/value changes, and
+/// StateChanged for each state that flipped. The previous set is the last
+/// emitted snapshot; on the first frame it is empty, so every node is added.
+pub fn atk_diff(previous: Vec<AtkNodeSnapshot>, current: Vec<AtkNodeSnapshot>) -> Vec<AtkEvent> {
+    let events = Vec.new<AtkEvent>()
+    for c in current {
+        let id = c.id
+        if find_snapshot(previous, id) is .Some(p) {
+            if p.name != c.name {
+                events.push(AtkEvent.NameChanged { id, old_name: p.name.clone(), new_name: c.name.clone() })
+            }
+            if p.value != c.value {
+                events.push(AtkEvent.ValueChanged { id, old_value: p.value.clone(), new_value: c.value.clone() })
+            }
+            let all = union_states(p.states, c.states)
+            for s in all {
+                let in_prev = state_present(p.states, s)
+                let in_cur = state_present(c.states, s)
+                if in_prev != in_cur {
+                    events.push(AtkEvent.StateChanged { id, state: s.clone(), enabled: in_cur })
+                }
+            }
+        } else {
+            events.push(AtkEvent.NodeAdded { id, role: c.role.clone() })
+        }
+    }
+    let removed = Vec.new<pulse_foundation.NodeId>()
+    for p in previous {
+        if find_snapshot(current, p.id).is_none() {
+            removed.push(p.id)
+        }
+    }
+    removed.sort()
+    for rid in removed {
+        events.push(AtkEvent.NodeRemoved { id: rid })
+    }
+    events
+}

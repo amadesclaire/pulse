@@ -1,0 +1,106 @@
+namespace pulse_linux
+
+// X11 / GDK keysym -> logical key translation, matching Flutter's Linux key
+// mapping.
+//
+// Upstream: shell/platform/linux/fl_key_mapping.h and fl_key_mapping.g.cc
+// (`gtk_keyval_to_logical_key_map`) plus fl_key_embedder_responder.cc
+// `event_to_logical_key` / `to_lower` / `apply_id_plane`.
+//
+// A GDK keysym is a `guint` (u32) Unicode-or-GDK keyval. Flutter resolves the
+// logical key by (1) consulting the generated special-key map, (2) lowercasing
+// keyvals in the EASCII range (< 256), or (3) auto-generating a key id on the
+// GDK private plane for everything else.
+
+// GDK special keyvals (the subset of gtk_keyval_to_logical_key_map Pulse maps).
+pub const GDK_KEY_BackSpace: u32 = 0xff08
+pub const GDK_KEY_Tab: u32 = 0xff09
+pub const GDK_KEY_Return: u32 = 0xff0d
+pub const GDK_KEY_Escape: u32 = 0xff1b
+pub const GDK_KEY_Left: u32 = 0xff51
+pub const GDK_KEY_Up: u32 = 0xff52
+pub const GDK_KEY_Right: u32 = 0xff53
+pub const GDK_KEY_Down: u32 = 0xff54
+pub const GDK_KEY_Shift_L: u32 = 0xffe1
+pub const GDK_KEY_Shift_R: u32 = 0xffe2
+pub const GDK_KEY_Control_L: u32 = 0xffe3
+pub const GDK_KEY_Control_R: u32 = 0xffe4
+pub const GDK_KEY_Meta_L: u32 = 0xffe7
+pub const GDK_KEY_Meta_R: u32 = 0xffe8
+pub const GDK_KEY_Alt_L: u32 = 0xffe9
+pub const GDK_KEY_Alt_R: u32 = 0xffea
+pub const GDK_KEY_Super_L: u32 = 0xffeb
+pub const GDK_KEY_Super_R: u32 = 0xffec
+pub const GDK_KEY_Delete: u32 = 0xffff
+
+// Flutter `superKey` logical id. GDK Super_L / Super_R map here (NOT to
+// pulse_services.LOGICAL_KEY_META_* — those are GDK Meta_L / Meta_R).
+pub const LOGICAL_KEY_SUPER: u64 = 0x0010000010e
+
+// `kValueMask` / `kGtkPlane` from fl_key_mapping.h.
+priv const VALUE_MASK: u64 = 0x000ffffffff
+priv const GDK_PLANE: u64 = 0x01500000000
+
+/// `to_lower` (fl_key_embedder_responder.cc:52): lowercase ASCII A-Z, then the
+/// Latin-1 EASCII block, leaving everything else untouched.
+priv fn to_lower(n: u64) -> u64 {
+    if n >= 0x41 && n <= 0x5a {
+        return n - 0x41 + 0x61
+    }
+    if n >= 0xc0 && n <= 0xde && n != 0xf7 {
+        return n - 0xc0 + 0xe0
+    }
+    n
+}
+
+/// `event_to_logical_key` (fl_key_embedder_responder.cc:229): the logical key
+/// id (`pulse_services.LogicalKey`, a u64) for a GDK keysym.
+///
+/// GDK_KEY_Return, BackSpace, Tab, Escape, Delete, Left/Right/Up/Down,
+/// Shift_L/R, Control_L/R, Alt_L/R, Super_L/R, Meta_L/R and ASCII 0x20..0x7E
+/// are mapped explicitly (or through the ASCII rule, which lowercases A-Z);
+/// other keyvals auto-generate a key on the GDK private plane.
+pub fn gdk_keysym_to_logical_key(keysym: u32) -> u64 {
+    match keysym {
+        GDK_KEY_BackSpace => pulse_services.LOGICAL_KEY_BACKSPACE,
+        GDK_KEY_Tab => pulse_services.LOGICAL_KEY_TAB,
+        GDK_KEY_Return => pulse_services.LOGICAL_KEY_ENTER,
+        GDK_KEY_Escape => pulse_services.LOGICAL_KEY_ESCAPE,
+        GDK_KEY_Left => pulse_services.LOGICAL_KEY_ARROW_LEFT,
+        GDK_KEY_Up => pulse_services.LOGICAL_KEY_ARROW_UP,
+        GDK_KEY_Right => pulse_services.LOGICAL_KEY_ARROW_RIGHT,
+        GDK_KEY_Down => pulse_services.LOGICAL_KEY_ARROW_DOWN,
+        GDK_KEY_Shift_L => pulse_services.LOGICAL_KEY_SHIFT_LEFT,
+        GDK_KEY_Shift_R => pulse_services.LOGICAL_KEY_SHIFT_RIGHT,
+        GDK_KEY_Control_L => pulse_services.LOGICAL_KEY_CONTROL_LEFT,
+        GDK_KEY_Control_R => pulse_services.LOGICAL_KEY_CONTROL_RIGHT,
+        GDK_KEY_Meta_L => pulse_services.LOGICAL_KEY_META_LEFT,
+        GDK_KEY_Meta_R => pulse_services.LOGICAL_KEY_META_RIGHT,
+        GDK_KEY_Alt_L => pulse_services.LOGICAL_KEY_ALT_LEFT,
+        GDK_KEY_Alt_R => pulse_services.LOGICAL_KEY_ALT_RIGHT,
+        GDK_KEY_Super_L => LOGICAL_KEY_SUPER,
+        GDK_KEY_Super_R => LOGICAL_KEY_SUPER,
+        GDK_KEY_Delete => pulse_services.LOGICAL_KEY_DELETE,
+        _ => {
+            let v = keysym.to_u64()
+            if v < 256 {
+                to_lower(v)
+            } else {
+                (v & VALUE_MASK) | GDK_PLANE
+            }
+        },
+    }
+}
+
+/// The Unicode character a printable keysym produces (`gdk_keyval_to_unicode`),
+/// restricted to the ASCII printable range the task models. Non-printable
+/// keysyms return `.None`.
+pub fn gdk_keysym_to_character(keysym: u32) -> Option<str> {
+    if keysym < 0x20 || keysym > 0x7e {
+        return .None
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(keysym.to_u8())
+    let v = b.into_vec()
+    .Some(std.bytes.to_str(v.view_of()) ?? "")
+}
