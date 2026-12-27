@@ -1,0 +1,13 @@
+namespace pulse_counter_app
+
+test "Flutter counter_tap_trace with fixed metrics and native presentation" {
+    provide { std.sys.Host, pulse_macos.Host } {
+        assert verify(false)?
+    }
+}
+
+test "CoreText layout and AppKit counter round trip" {
+    provide { std.sys.Host, pulse_macos.Host } {
+        assert verify(true)?
+    }
+}

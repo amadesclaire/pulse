@@ -1,14 +1,146 @@
 namespace pulse_counter_app
 
-/// Placeholder marker replaced by T-010 (Milestone 1 macOS & headless counter app).
-pub fn app_ready() -> bool {
-    pulse_macos.embedder_ready()
+fn count_text(count: i64) -> pulse_widgets.WidgetNode {
+    pulse_widgets.text_styled("$count", pulse_display_list.TextStyle { font_size: 24.0 }, .Left)
+}
+
+fn build(count: i64) -> pulse_widgets.WidgetNode needs { pulse_macos.Host } fails { std.Malformed } {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    let size = pulse_macos.measure_text("$count", pulse_display_list.TextStyle { font_size: 24.0 })?
+    children.push(pulse_widgets.sized_box(.Some(std.f64.ceil(size.width)), .Some(std.f64.ceil(size.height)),
+        pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag())))
+    let caption = pulse_macos.measured_text("Increment", pulse_display_list.TextStyle {
+        color: pulse_display_list.COLOR_WHITE, font_size: 16.0,
+    })?
+    let button = pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
+        color: .Some(pulse_display_list.Color { value: 0xff2258b8 }),
+        border_radius: .Some(pulse_geometry.Radius.circular(12.0)),
+    }, pulse_widgets.sized_box(.Some(120.0), .Some(48.0), pulse_widgets.center(move caption)))
+    children.push(pulse_widgets.semantics_button("Increment", "$count",
+        pulse_widgets.gesture_detector(pulse_widgets.COUNTER_ACTION_ID, move button)))
+    pulse_widgets.decorated_box(pulse_rendering.BoxDecoration { color: .Some(pulse_display_list.COLOR_WHITE) },
+        pulse_widgets.center(pulse_widgets.column(.Min, .Start, .Center, move children)))
+}
+
+fn attach(native: bool) -> pulse_widgets.WidgetsBinding needs { pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed } {
+    let b = pulse_widgets.WidgetsBinding.new()
+    let spec = if native { pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: count_text } }
+        else { pulse_widgets.counter_widget_spec() }
+    b.register_stateful_widget(pulse_widgets.counter_host_tag(), move spec)
+    b.register_tap_handler(pulse_widgets.COUNTER_ACTION_ID, pulse_widgets.TapHandler {
+        state_id: pulse_widgets.COUNTER_STATE_ID, on_tap: pulse_widgets.counter_increment,
+    })
+    if native {
+        b.attach_root(build(0)?)?
+    } else {
+        b.attach_root(pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag()))?
+    }
+    b
+}
+
+fn present(mut b: pulse_widgets.WidgetsBinding, dt: i64, native: bool) -> u64 needs { pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed } {
+    // Stored State builders are pure. Reconcile the measured parent around
+    // the same State element only after the binding has requested a frame.
+    if native && b.frame_number() > 0 {
+        b.attach_root(build(b.state(pulse_widgets.COUNTER_STATE_ID).unwrap_or(0))?)?
+    }
+    let frame = b.pump_frame(pulse_foundation.Duration.from_microseconds(dt))?
+    pulse_macos.sync(frame.semantics_update)?
+    pulse_macos.raster(frame.display_list)?
+}
+
+fn check_frame(b: pulse_widgets.WidgetsBinding, expected: i64, native: bool, hash: u64) -> bool needs { std.sys.Stdio, pulse_macos.Host } fails { std.Malformed } {
+    if hash == 0 || b.state(pulse_widgets.COUNTER_STATE_ID) != .Some(expected) ||
+        b.frame_number() != expected.to_u64() + 1 || b.has_scheduled_frame() { return false }
+    let button = false
+    let label = false
+    for n in b.last_semantics().nodes {
+        if n.flags.is_button {
+            button = pulse_macos.matches(n.id.raw, true, "Increment\nIncrement", "$expected")?
+            if !native && n.rect != pulse_geometry.Rect.from_ltwh(340.0, 283.0, 120.0, 48.0) { return false }
+        } else if n.label == "$expected" {
+            label = pulse_macos.matches(n.id.raw, false, "$expected", "")?
+            if !native && n.rect != pulse_geometry.Rect.from_ltwh(393.0, 269.0, 14.0, 14.0) { return false }
+        }
+    }
+    let notes = pulse_macos.notes()
+    std.sys.Stdio.eprintln("frame=${b.frame_number()} hash=$hash AX=$expected button=$button static=$label notifications=$notes")
+    button && label && notes == expected.to_u64()
+}
+
+fn verify(native: bool) -> bool needs { std.sys.Stdio, pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed } {
+    if !pulse_macos.open(800, 600, false) { return false }
+    defer pulse_macos.close()
+    let b = attach(native)?
+    let last = pulse_geometry.OFFSET_ZERO
+    let initial = present(mut b, 0, native)?
+    if !check_frame(b, 0, native, initial)? { return false }
+    let hash = initial
+    for i in 1..3 {
+        pulse_macos.send(400.0, 307.0, 1)
+        pulse_macos.send(400.0, 307.0, 3)
+        let taps = pulse_macos.dispatch(mut b, mut last)
+        if taps.len() != 3 || taps[0].kind != .Down || taps[1].kind != .Up ||
+            taps[2].kind != .Tap || !b.has_scheduled_frame() { return false }
+        let next = present(mut b, 16667, native)?
+        if next == hash || next == initial || !check_frame(b, i.to_i64(), native, next)? { return false }
+        hash = next
+    }
+    pulse_macos.send(700.0, 550.0, 1)
+    pulse_macos.send(700.0, 550.0, 3)
+    if !pulse_macos.dispatch(mut b, mut last).is_empty() || b.has_scheduled_frame() { return false }
+    let unchanged = pulse_macos.raster(b.last_display_list())?
+    unchanged == hash && check_frame(b, 2, native, unchanged)?
+}
+
+fn run(args: Vec<str>) -> bool needs { std.sys.Stdio, pulse_macos.Host } fails { pulse_foundation.FoundationError, std.Malformed } {
+    let clicks: i64 = 0
+    let timeout: i64 = 0
+    for i in 0..args.len() {
+        if args[i] == "--headless-check" { return verify(true)? }
+        if args[i] == "--auto-click" {
+            clicks = 1
+            if i + 1 < args.len() { clicks = std.num.parse_i64(args[i+1]) ?? 1 }
+        }
+        if args[i] == "--auto-close-ms" && i + 1 < args.len() {
+            timeout = std.num.parse_i64(args[i+1]) ?? 0
+        }
+    }
+    if clicks > 0 && timeout <= 0 { timeout = 1500 }
+    if !pulse_macos.open(800, 600, true) { return false }
+    defer pulse_macos.close()
+    let b = attach(true)?
+    let last = pulse_geometry.OFFSET_ZERO
+    let start = pulse_macos.time()
+    let previous = start
+    let hash = present(mut b, 0, true)?
+    let sent: i64 = 0
+    while pulse_macos.pump() {
+        let _actions = pulse_macos.dispatch(mut b, mut last)
+        let now = pulse_macos.time()
+        if b.has_scheduled_frame() {
+            hash = present(mut b, ((now - previous) * 1000000.0).to_i64(), true)?
+            previous = now
+        }
+        if sent < clicks && b.frame_number() == sent.to_u64() + 1 {
+            for n in b.last_semantics().nodes {
+                if n.flags.is_button {
+                    let p = n.rect.center()
+                    pulse_macos.send(p.dx, p.dy, 1)
+                    pulse_macos.send(p.dx, p.dy, 3)
+                    sent = sent + 1
+                    break
+                }
+            }
+        }
+        if timeout > 0 && (now - start) * 1000.0 >= timeout.to_f64() { break }
+    }
+    if clicks > 0 { return check_frame(b, clicks, true, hash)? }
+    true
 }
 
 pub fn main() -> u8 {
-    if app_ready() { 0 } else { 1 }
-}
-
-test "pulse_counter_app baseline smoke" {
-    assert app_ready()
+    provide { std.sys.Host, pulse_macos.Host } {
+        if run(std.os.args()) ?? false { 0 } else { 1 }
+    }
 }

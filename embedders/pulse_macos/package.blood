@@ -11,4 +11,12 @@ Package {
         Dep { name: "pulse_rendering" }
         Dep { name: "pulse_widgets" }
     ]
+    ffi: Ffi {
+        symbols: ["pulse_embedder_*"]
+        macos: Link {
+            c_sources: ["native/macos_embedder.m"]
+            frameworks: ["Cocoa", "CoreGraphics", "CoreText", "QuartzCore"]
+            c_flags: ["-fobjc-arc"]
+        }
+    }
 }

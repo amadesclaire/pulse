@@ -11,6 +11,6 @@ Package {
         Dep { name: "pulse_semantics" }
         Dep { name: "pulse_rendering" }
         Dep { name: "pulse_widgets" }
-        Dep { name: "pulse_macos" }
+        Dep { name: "pulse_macos", allow_ffi: true }
     ]
 }
