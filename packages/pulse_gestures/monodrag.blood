@@ -1,0 +1,337 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/monodrag.dart and drag_details.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse's DragGestureRecognizer recognizes a single-pointer drag. The three
+// axes (Vertical, Horizontal, Pan) match the upstream subclasses; the
+// multi-pointer strategies (`multitouchDragStrategy`) are not ported — the
+// recognizer tracks one primary pointer, which is the default `latestPointer`
+// behavior. `dragStartBehavior` is fixed to `start`. Callbacks become
+// DragEvent values and arena interactions follow the tap recognizer pattern.
+
+/// The axis a drag is locked to (`VerticalDragGestureRecognizer`,
+/// `HorizontalDragGestureRecognizer`, `PanGestureRecognizer`).
+@derive(Copy, Eq, Show)
+pub enum DragAxis {
+    Vertical,
+    Horizontal,
+    Pan,
+}
+
+/// Drag callback sequence emitted by DragGestureRecognizer.
+@derive(Copy, Eq, Show)
+pub enum DragEvent {
+    DragStart { target: pulse_foundation.NodeId, global_position: pulse_geometry.Offset },
+    DragUpdate { target: pulse_foundation.NodeId, delta: pulse_geometry.Offset, global_position: pulse_geometry.Offset },
+    DragEnd { target: pulse_foundation.NodeId, velocity: Velocity, global_position: pulse_geometry.Offset },
+    DragCancel { target: pulse_foundation.NodeId },
+}
+
+@derive(Copy, Eq, Show)
+enum DragState {
+    Ready,
+    Possible,
+    Accepted,
+}
+
+/// Recognizes a primary-button drag for one target node.
+pub struct DragGestureRecognizer {
+    pub target: pulse_foundation.NodeId
+    pub bounds: Option<pulse_geometry.Rect>
+    pub local_transform: Option<pulse_geometry.Offset>
+    pub axis: DragAxis
+    priv state: DragState
+    priv primary_pointer: Option<u64>
+    priv tracked: Vec<u64>
+    priv entries: Vec<u64>
+    priv initial_global: pulse_geometry.Offset
+    priv last_global: pulse_geometry.Offset
+    priv pending_delta: pulse_geometry.Offset
+    priv global_distance: f64
+    priv tracker: VelocityTracker
+    priv device_kind: PointerDeviceKind
+}
+
+pub fn DragGestureRecognizer.new(target: pulse_foundation.NodeId, axis: DragAxis) -> DragGestureRecognizer {
+    DragGestureRecognizer {
+        target,
+        bounds: .None,
+        local_transform: .None,
+        axis,
+        state: .Ready,
+        primary_pointer: .None,
+        tracked: Vec.new<u64>(),
+        entries: Vec.new<u64>(),
+        initial_global: pulse_geometry.OFFSET_ZERO,
+        last_global: pulse_geometry.OFFSET_ZERO,
+        pending_delta: pulse_geometry.OFFSET_ZERO,
+        global_distance: 0.0,
+        tracker: VelocityTracker.new(),
+        device_kind: .Touch,
+    }
+}
+
+pub fn DragGestureRecognizer.hits(r: DragGestureRecognizer, position: pulse_geometry.Offset) -> bool {
+    match r.bounds {
+        .None => true,
+        .Some(rect) => rect.contains(position),
+    }
+}
+
+pub fn DragGestureRecognizer.is_tracking(r: DragGestureRecognizer, pointer: u64) -> bool {
+    for p in r.tracked {
+        if p == pointer {
+            return true
+        }
+    }
+    false
+}
+
+priv fn DragGestureRecognizer.is_primary(r: DragGestureRecognizer, pointer: u64) -> bool {
+    match r.primary_pointer {
+        .Some(p) => p == pointer,
+        .None => false,
+    }
+}
+
+/// `_getDeltaForDetails`: zero out the component(s) not on this axis.
+priv fn DragGestureRecognizer.delta_for_details(r: DragGestureRecognizer, delta: pulse_geometry.Offset) -> pulse_geometry.Offset {
+    match r.axis {
+        .Vertical => pulse_geometry.Offset { dx: 0.0, dy: delta.dy },
+        .Horizontal => pulse_geometry.Offset { dx: delta.dx, dy: 0.0 },
+        .Pan => delta,
+    }
+}
+
+/// The signed distance accumulated along the primary axis.
+priv fn DragGestureRecognizer.axis_component(r: DragGestureRecognizer, delta: pulse_geometry.Offset) -> f64 {
+    match r.axis {
+        .Vertical => delta.dy,
+        .Horizontal => delta.dx,
+        .Pan => delta.distance(),
+    }
+}
+
+priv fn DragGestureRecognizer.slop(r: DragGestureRecognizer) -> f64 {
+    match r.axis {
+        .Pan => K_PAN_SLOP,
+        _ => K_TOUCH_SLOP,
+    }
+}
+
+priv fn DragGestureRecognizer.reset(mut r: DragGestureRecognizer) {
+    r.state = .Ready
+    r.primary_pointer = .None
+    r.tracked.clear()
+    r.entries.clear()
+    r.pending_delta = pulse_geometry.OFFSET_ZERO
+    r.global_distance = 0.0
+    r.tracker = VelocityTracker.new()
+}
+
+/// `startTrackingPointer`.
+priv fn DragGestureRecognizer.start_tracking(mut r: DragGestureRecognizer, pointer: u64, mut arena: GestureArenaManager) {
+    r.tracked.push(pointer)
+    arena.add(pointer, r.target)
+    r.entries.retain { p => p != pointer }
+    r.entries.push(pointer)
+}
+
+priv fn DragGestureRecognizer.stop_tracking(mut r: DragGestureRecognizer, pointer: u64) {
+    if !r.is_tracking(pointer) {
+        return
+    }
+    r.tracked.retain { p => p != pointer }
+    if r.tracked.is_empty() {
+        r.state = .Ready
+    }
+}
+
+/// `_checkStart`: emit DragStart at the current position.
+priv fn DragGestureRecognizer.check_start(r: DragGestureRecognizer, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    events.push(DragEvent.DragStart { target: r.target, global_position: r.last_global })
+    events
+}
+
+/// `_checkCancel`: emit DragCancel.
+priv fn DragGestureRecognizer.check_cancel(r: DragGestureRecognizer, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    events.push(DragEvent.DragCancel { target: r.target })
+    events
+}
+
+/// `computeHitSlop`: the default `minFlingDistance`.
+priv fn compute_hit_slop(kind: PointerDeviceKind) -> f64 {
+    match kind {
+        .Mouse => K_PRECISE_POINTER_HIT_SLOP,
+        _ => K_TOUCH_SLOP,
+    }
+}
+
+/// `isFlingGesture` + `considerFling` for each axis subclass
+/// (monodrag.dart Vertical/Horizontal/PanGestureRecognizer). Single-axis
+/// drags judge and clamp only their own axis component; Pan judges the 2D
+/// magnitude and uses `Velocity.clampMagnitude`. Returns `None` when the
+/// estimate is not a fling.
+priv fn DragGestureRecognizer.consider_fling(r: DragGestureRecognizer, est: VelocityEstimate) -> Option<Velocity> {
+    let min_velocity = K_MIN_FLING_VELOCITY
+    let max_velocity = K_MAX_FLING_VELOCITY
+    let min_distance = compute_hit_slop(r.device_kind)
+    let v = est.pixels_per_second
+    match r.axis {
+        .Vertical => {
+            if std.f64.abs(v.dy) > min_velocity && std.f64.abs(est.offset.dy) > min_distance {
+                let dy = std.f64.clamp(v.dy, -max_velocity, max_velocity)
+                .Some(Velocity { pixels_per_second: pulse_geometry.Offset { dx: 0.0, dy } })
+            } else {
+                .None
+            }
+        },
+        .Horizontal => {
+            if std.f64.abs(v.dx) > min_velocity && std.f64.abs(est.offset.dx) > min_distance {
+                let dx = std.f64.clamp(v.dx, -max_velocity, max_velocity)
+                .Some(Velocity { pixels_per_second: pulse_geometry.Offset { dx, dy: 0.0 } })
+            } else {
+                .None
+            }
+        },
+        .Pan => {
+            if v.distance_squared() > min_velocity * min_velocity && est.offset.distance_squared() > min_distance * min_distance {
+                .Some(clamp_magnitude(Velocity { pixels_per_second: v }, min_velocity, max_velocity))
+            } else {
+                .None
+            }
+        },
+    }
+}
+
+/// `_checkEnd`: emit DragEnd with the fling velocity from `considerFling`,
+/// or `Velocity.zero` when the release was not a fling.
+priv fn DragGestureRecognizer.check_end(mut r: DragGestureRecognizer, pointer: u64, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    let velocity = match r.tracker.get_velocity_estimate() {
+        .None => Velocity.zero(),
+        .Some(est) => r.consider_fling(est).unwrap_or(Velocity.zero()),
+    }
+    events.push(DragEvent.DragEnd { target: r.target, velocity, global_position: r.last_global })
+    events
+}
+
+/// Deliver arena actions: those targeting this recognizer run now, the rest
+/// are queued for the caller.
+priv fn DragGestureRecognizer.apply_own(mut r: DragGestureRecognizer, actions: Vec<ArenaAction>, mut pending: Vec<ArenaAction>, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    for action in actions {
+        match action {
+            .Accept { pointer, member } => {
+                if member == r.target {
+                    events = r.accept(pointer, move events)
+                } else {
+                    pending.push(action)
+                }
+            },
+            .Reject { pointer, member } => {
+                if member == r.target {
+                    events = r.reject(pointer, move events)
+                } else {
+                    pending.push(action)
+                }
+            },
+        }
+    }
+    events
+}
+
+/// `resolve(GestureDisposition.rejected)`.
+priv fn DragGestureRecognizer.resolve_rejected(mut r: DragGestureRecognizer, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    let open = Vec.new<u64>()
+    for p in r.entries {
+        open.push(p)
+    }
+    r.entries.clear()
+    for p in open {
+        let actions = arena.resolve(p, r.target, GestureDisposition.Rejected)
+        events = r.apply_own(actions, mut pending, move events)
+    }
+    events
+}
+
+/// `addPointer`: primary-button down starts a possible drag.
+pub fn DragGestureRecognizer.add_pointer(mut r: DragGestureRecognizer, event: PointerEvent, local: pulse_geometry.Offset, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    if event.buttons != K_PRIMARY_BUTTON {
+        if r.state != DragState.Accepted {
+            events = r.resolve_rejected(mut arena, mut pending, move events)
+        }
+        return events
+    }
+    if r.state == DragState.Ready {
+        r.state = .Possible
+        r.primary_pointer = .Some(event.pointer)
+        r.initial_global = event.position
+        r.last_global = event.position
+        r.pending_delta = pulse_geometry.OFFSET_ZERO
+        r.global_distance = 0.0
+        r.tracker = VelocityTracker.new()
+        r.tracker.add_position(event.timestamp, event.position)
+        r.device_kind = event.device_kind
+        r.start_tracking(event.pointer, mut arena)
+    }
+    events
+}
+
+/// `handleEvent`: move / up / cancel for the tracked primary pointer.
+pub fn DragGestureRecognizer.handle_event(mut r: DragGestureRecognizer, event: PointerEvent, mut arena: GestureArenaManager, mut pending: Vec<ArenaAction>, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    if !r.is_tracking(event.pointer) {
+        return events
+    }
+    if r.is_primary(event.pointer) {
+        if event.kind == PointerEventKind.Move {
+            r.tracker.add_position(event.timestamp, event.position)
+            if r.state == DragState.Possible {
+                let delta = r.delta_for_details(event.delta)
+                r.pending_delta = r.pending_delta.add(delta)
+                r.global_distance = r.global_distance + r.axis_component(delta)
+                r.last_global = event.position
+                if std.f64.abs(r.global_distance) > r.slop() {
+                    let actions = arena.resolve(event.pointer, r.target, GestureDisposition.Accepted)
+                    events = r.apply_own(actions, mut pending, move events)
+                }
+            } else if r.state == DragState.Accepted {
+                let delta = r.delta_for_details(event.delta)
+                r.last_global = event.position
+                events.push(DragEvent.DragUpdate { target: r.target, delta, global_position: event.position })
+            }
+        }
+        if event.kind == PointerEventKind.Up || event.kind == PointerEventKind.Cancel {
+            if r.state == DragState.Accepted {
+                events = r.check_end(event.pointer, move events)
+            } else {
+                events = r.resolve_rejected(mut arena, mut pending, move events)
+            }
+            r.reset()
+        }
+    }
+    events
+}
+
+/// `acceptGesture`: arena win starts the drag.
+pub fn DragGestureRecognizer.accept(mut r: DragGestureRecognizer, pointer: u64, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    if r.is_primary(pointer) {
+        if r.state == DragState.Possible {
+            r.state = .Accepted
+            events = r.check_start(move events)
+        }
+    }
+    events
+}
+
+/// `rejectGesture`: arena loss cancels (or ends) the drag.
+pub fn DragGestureRecognizer.reject(mut r: DragGestureRecognizer, pointer: u64, move events: Vec<DragEvent>) -> Vec<DragEvent> {
+    if r.is_primary(pointer) {
+        if r.state == DragState.Accepted {
+            events = r.check_end(pointer, move events)
+        } else if r.state == DragState.Possible {
+            events = r.check_cancel(move events)
+        }
+        r.reset()
+    }
+    events
+}

@@ -14,3 +14,35 @@ pub const K_PRIMARY_BUTTON: u64 = 1
 
 /// `kSecondaryButton` (`0x02`): secondary mouse / primary stylus button.
 pub const K_SECONDARY_BUTTON: u64 = 2
+
+/// `kLongPressTimeout`: the time a pointer must stay still before a long press
+/// is recognized.
+pub const K_LONG_PRESS_TIMEOUT: pulse_foundation.Duration = pulse_foundation.Duration { in_microseconds: 500000 }
+
+/// `kDoubleTapTimeout`: maximum time between the first and second tap of a
+/// double tap.
+pub const K_DOUBLE_TAP_TIMEOUT: pulse_foundation.Duration = pulse_foundation.Duration { in_microseconds: 300000 }
+
+/// `kDoubleTapMinTime`: minimum time between the first and second tap of a
+/// double tap.
+pub const K_DOUBLE_TAP_MIN_TIME: pulse_foundation.Duration = pulse_foundation.Duration { in_microseconds: 40000 }
+
+/// `kDoubleTapSlop`: maximum distance between the first and second tap of a
+/// double tap.
+pub const K_DOUBLE_TAP_SLOP: f64 = 100.0
+
+/// `kDoubleTapTouchSlop` (`kTouchSlop`): maximum distance a single tap may
+/// travel.
+pub const K_DOUBLE_TAP_TOUCH_SLOP: f64 = K_TOUCH_SLOP
+
+/// `kMinFlingVelocity`: minimum velocity for a drag to count as a fling.
+pub const K_MIN_FLING_VELOCITY: f64 = 50.0
+
+/// `kMaxFlingVelocity`: drag velocities are clipped to this magnitude.
+pub const K_MAX_FLING_VELOCITY: f64 = 8000.0
+
+/// `kPanSlop` (`kTouchSlop * 2`): distance a pointer must travel for a pan.
+pub const K_PAN_SLOP: f64 = K_TOUCH_SLOP * 2.0
+
+/// `kScaleSlop` (`kTouchSlop`): distance a pointer must travel for a scale.
+pub const K_SCALE_SLOP: f64 = K_TOUCH_SLOP

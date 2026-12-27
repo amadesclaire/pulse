@@ -1,0 +1,292 @@
+namespace pulse_gestures
+
+// Port of packages/flutter/lib/src/gestures/scale.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Pulse's ScaleGestureRecognizer follows upstream's ready / possible /
+// accepted / started state machine (`_advanceStateMachine`, `_reconfigure`)
+// with `dragStartBehavior` fixed to its default, `down`:
+//   * ScaleStart waits until the span moves more than `kScaleSlop` or the
+//     focal point moves more than `kPanSlop` from the baseline. Pulse has no
+//     arena for scale, so crossing the slop accepts directly (as a sole arena
+//     member would). Callers that run an arena call `accept(pointer)` when it
+//     is won (e.g. a lone member at arena close), which starts immediately.
+//   * Any pointer-count change while started emits ScaleEnd and drops back to
+//     accepted; the next move emits a fresh ScaleStart against the new
+//     baseline. Lifting the last pointer after that emits nothing further.
+//   * Events for pointers the recognizer is not tracking are ignored.
+// Not ported: pan-zoom / trackpad, horizontal / vertical scale, ScaleEnd
+// velocity, and focal-point deltas.
+
+@derive(Copy, Eq, Show)
+pub enum ScaleEvent {
+    ScaleStart { target: pulse_foundation.NodeId, focal_point: pulse_geometry.Offset, pointer_count: u64 },
+    ScaleUpdate { target: pulse_foundation.NodeId, focal_point: pulse_geometry.Offset, scale: f64, rotation: f64, pointer_count: u64 },
+    ScaleEnd { target: pulse_foundation.NodeId, pointer_count: u64 },
+}
+
+@derive(Copy, Eq, Show)
+enum ScaleState {
+    Ready,
+    Possible,
+    Accepted,
+    Started,
+}
+
+@derive(Copy, Eq, Show)
+struct ScalePointer {
+    pointer: u64
+    position: pulse_geometry.Offset
+}
+
+/// `_LineBetweenPointers`.
+@derive(Copy, Eq, Show)
+struct ScaleLine {
+    start_id: u64
+    start: pulse_geometry.Offset
+    end_id: u64
+    end: pulse_geometry.Offset
+}
+
+/// Recognizes a one- or two-finger scale (pinch) gesture.
+pub struct ScaleGestureRecognizer {
+    pub target: pulse_foundation.NodeId
+    pub bounds: Option<pulse_geometry.Rect>
+    pub local_transform: Option<pulse_geometry.Offset>
+    priv state: ScaleState
+    priv pointers: Vec<ScalePointer>
+    priv current_focal: pulse_geometry.Offset
+    priv initial_focal: pulse_geometry.Offset
+    priv current_span: f64
+    priv initial_span: f64
+    priv initial_line: Option<ScaleLine>
+    priv current_line: Option<ScaleLine>
+}
+
+pub fn ScaleGestureRecognizer.new(target: pulse_foundation.NodeId) -> ScaleGestureRecognizer {
+    ScaleGestureRecognizer {
+        target,
+        bounds: .None,
+        local_transform: .None,
+        state: .Ready,
+        pointers: Vec.new<ScalePointer>(),
+        current_focal: pulse_geometry.OFFSET_ZERO,
+        initial_focal: pulse_geometry.OFFSET_ZERO,
+        current_span: 0.0,
+        initial_span: 0.0,
+        initial_line: .None,
+        current_line: .None,
+    }
+}
+
+pub fn ScaleGestureRecognizer.hits(r: ScaleGestureRecognizer, position: pulse_geometry.Offset) -> bool {
+    match r.bounds {
+        .None => true,
+        .Some(rect) => rect.contains(position),
+    }
+}
+
+pub fn ScaleGestureRecognizer.is_tracking(r: ScaleGestureRecognizer, pointer: u64) -> bool {
+    for p in r.pointers {
+        if p.pointer == pointer {
+            return true
+        }
+    }
+    false
+}
+
+/// Focal point (average position) and span (average deviation from the focal
+/// point) of the active pointers (`_update`).
+priv fn compute_focal_span(pointers: Vec<ScalePointer>) -> (pulse_geometry.Offset, f64) {
+    if pointers.is_empty() {
+        return (pulse_geometry.OFFSET_ZERO, 0.0)
+    }
+    let sum = pulse_geometry.OFFSET_ZERO
+    for p in pointers {
+        sum = sum.add(p.position)
+    }
+    let count = pointers.len().to_f64()
+    let focal = sum.div(count)
+    let total_dev: f64 = 0.0
+    for p in pointers {
+        total_dev = total_dev + focal.sub(p.position).distance()
+    }
+    (focal, total_dev / count)
+}
+
+/// `atan2` angle of the directed line from `start` to `end`.
+priv fn line_angle(line: ScaleLine) -> f64 {
+    std.f64.atan2(line.start.dy - line.end.dy, line.start.dx - line.end.dx)
+}
+
+/// `_updateLines`: the line between the first two pointers (in arrival order).
+priv fn ScaleGestureRecognizer.update_lines(mut r: ScaleGestureRecognizer) {
+    if r.pointers.len() < 2 {
+        r.initial_line = r.current_line
+        return
+    }
+    let line = ScaleLine {
+        start_id: r.pointers[0].pointer,
+        start: r.pointers[0].position,
+        end_id: r.pointers[1].pointer,
+        end: r.pointers[1].position,
+    }
+    let same = match r.initial_line {
+        .Some(l) => l.start_id == line.start_id && l.end_id == line.end_id,
+        .None => false,
+    }
+    if same {
+        r.current_line = .Some(line)
+    } else {
+        r.initial_line = .Some(line)
+        r.current_line = .Some(line)
+    }
+}
+
+/// `_update`: recompute the current focal point and span.
+priv fn ScaleGestureRecognizer.update(mut r: ScaleGestureRecognizer) {
+    let (focal, span) = compute_focal_span(r.pointers)
+    r.current_focal = focal
+    r.current_span = span
+}
+
+/// `_scaleFactor`.
+priv fn ScaleGestureRecognizer.scale_factor(r: ScaleGestureRecognizer) -> f64 {
+    if r.initial_span > 0.0 { r.current_span / r.initial_span } else { 1.0 }
+}
+
+/// `_computeRotationFactor`.
+priv fn ScaleGestureRecognizer.rotation_factor(r: ScaleGestureRecognizer) -> f64 {
+    if r.initial_line is .Some(initial) {
+        if r.current_line is .Some(current) {
+            return line_angle(current) - line_angle(initial)
+        }
+    }
+    0.0
+}
+
+priv fn ScaleGestureRecognizer.dispatch_start(r: ScaleGestureRecognizer, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    events.push(ScaleEvent.ScaleStart { target: r.target, focal_point: r.current_focal, pointer_count: r.pointers.len() })
+    events
+}
+
+/// `_reconfigure`: take the current configuration as the new baseline. If the
+/// gesture was started, emit ScaleEnd and drop back to accepted (returns
+/// false so the state machine does not advance on this event).
+priv fn ScaleGestureRecognizer.reconfigure(mut r: ScaleGestureRecognizer, mut events: Vec<ScaleEvent>) -> bool {
+    r.initial_focal = r.current_focal
+    r.initial_span = r.current_span
+    r.initial_line = r.current_line
+    if r.state == ScaleState.Started {
+        events.push(ScaleEvent.ScaleEnd { target: r.target, pointer_count: r.pointers.len() })
+        r.state = .Accepted
+        return false
+    }
+    true
+}
+
+/// `_advanceStateMachine`.
+priv fn ScaleGestureRecognizer.advance(mut r: ScaleGestureRecognizer, should_start_if_accepted: bool, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    if r.state == ScaleState.Ready {
+        r.state = .Possible
+    }
+    if r.state == ScaleState.Possible {
+        let span_delta = std.f64.abs(r.current_span - r.initial_span)
+        let focal_delta = r.current_focal.sub(r.initial_focal).distance()
+        if span_delta > K_SCALE_SLOP || focal_delta > K_PAN_SLOP {
+            // `resolve(accepted)`: with no competing arena members this wins
+            // immediately and runs `acceptGesture`.
+            events = r.accept_gesture(move events)
+        }
+    }
+    if r.state == ScaleState.Accepted && should_start_if_accepted {
+        r.state = .Started
+        events = r.dispatch_start(move events)
+    }
+    if r.state == ScaleState.Started {
+        events.push(ScaleEvent.ScaleUpdate {
+            target: r.target,
+            focal_point: r.current_focal,
+            scale: r.scale_factor(),
+            rotation: r.rotation_factor(),
+            pointer_count: r.pointers.len(),
+        })
+    }
+    events
+}
+
+priv fn ScaleGestureRecognizer.accept_gesture(mut r: ScaleGestureRecognizer, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    if r.state == ScaleState.Possible {
+        r.state = .Started
+        events = r.dispatch_start(move events)
+    }
+    events
+}
+
+/// `acceptGesture`: winning the arena while possible starts the gesture
+/// (ScaleStart at the current focal point; the baseline is kept because
+/// `dragStartBehavior` is `down`).
+pub fn ScaleGestureRecognizer.accept(mut r: ScaleGestureRecognizer, pointer: u64, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    r.accept_gesture(move events)
+}
+
+/// Shared tail of `handleEvent`.
+priv fn ScaleGestureRecognizer.after_event(mut r: ScaleGestureRecognizer, did_change_configuration: bool, should_start_if_accepted: bool, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    r.update_lines()
+    r.update()
+    if !did_change_configuration || r.reconfigure(mut events) {
+        events = r.advance(should_start_if_accepted, move events)
+    }
+    events
+}
+
+/// `addAllowedPointer` + routing the down event to `handleEvent`.
+pub fn ScaleGestureRecognizer.add_pointer(mut r: ScaleGestureRecognizer, event: PointerEvent, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    if r.is_tracking(event.pointer) {
+        return events
+    }
+    if r.state == ScaleState.Ready {
+        r.state = .Possible
+        r.initial_span = 0.0
+        r.current_span = 0.0
+    }
+    r.pointers.push(ScalePointer { pointer: event.pointer, position: event.position })
+    r.after_event(true, true, move events)
+}
+
+/// `handleEvent` for move / up / cancel of a tracked pointer; untracked
+/// pointers are ignored.
+pub fn ScaleGestureRecognizer.handle_event(mut r: ScaleGestureRecognizer, event: PointerEvent, move events: Vec<ScaleEvent>) -> Vec<ScaleEvent> {
+    let idx = find_pointer_index(r.pointers, event.pointer)
+    if idx is .None {
+        return events
+    }
+    let i = idx.unwrap_or(0)
+    match event.kind {
+        .Move => {
+            let _ = std.Vec.replace(mut r.pointers, i, ScalePointer { pointer: event.pointer, position: event.position }) ?? ScalePointer { pointer: 0, position: pulse_geometry.OFFSET_ZERO }
+            events = r.after_event(false, true, move events)
+        },
+        .Up | .Cancel => {
+            r.pointers.retain { p => p.pointer != event.pointer }
+            events = r.after_event(true, false, move events)
+            if r.pointers.is_empty() {
+                // `didStopTrackingLastPointer`.
+                r.state = .Ready
+                r.initial_line = .None
+                r.current_line = .None
+            }
+        },
+        .Down => {},
+    }
+    events
+}
+
+priv fn find_pointer_index(pointers: Vec<ScalePointer>, pointer: u64) -> Option<u64> {
+    for i in 0..pointers.len() {
+        if pointers[i].pointer == pointer {
+            return .Some(i)
+        }
+    }
+    .None
+}
