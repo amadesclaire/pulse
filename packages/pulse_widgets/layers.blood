@@ -1,0 +1,95 @@
+namespace pulse_widgets
+
+// Flutter widgets/basic.dart and framework.dart, 6655482ec0. See LICENSE.flutter.
+// Parent data travels on the child configuration without adding a render box.
+pub fn expanded(flex: u64, move child: WidgetNode) -> WidgetNode {
+    WidgetNode { flex, loose: false, ..child }
+}
+
+pub fn flexible(flex: u64, move child: WidgetNode) -> WidgetNode {
+    WidgetNode { flex, loose: true, ..child }
+}
+
+priv fn flex_kind(direction: pulse_rendering.Axis, main_axis_size: pulse_rendering.MainAxisSize, main_axis_alignment: pulse_rendering.MainAxisAlignment, cross_axis_alignment: pulse_rendering.CrossAxisAlignment, children: Vec<WidgetNode>) -> pulse_rendering.RenderObjectKind {
+    let factors = Vec.new<u64>()
+    let loose = Vec.new<bool>()
+    for child in children {
+        factors.push(child.flex)
+        loose.push(child.loose)
+    }
+    if !loose.contains(true) {
+        return pulse_rendering.RenderObjectKind.Flex { direction, main_axis_size, main_axis_alignment, cross_axis_alignment, children_flex: factors }
+    }
+    pulse_rendering.RenderObjectKind.FittedFlex { direction, main_axis_size, main_axis_alignment, cross_axis_alignment, factors, loose }
+}
+
+pub fn positioned(position: pulse_rendering.Position, move child: WidgetNode) -> WidgetNode {
+    WidgetNode { position, ..child }
+}
+
+pub fn stack(move children: Vec<WidgetNode>) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Stack { alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: .Loose, clip: true, children })
+}
+
+pub fn opacity(value: f64, move child: WidgetNode) -> WidgetNode requires value >= 0.0 && value <= 1.0 {
+    let alpha = pulse_display_list.COLOR_BLACK.with_opacity(value).alpha()
+    WidgetNode.new(WidgetKind.Opacity { alpha, always_include_semantics: false, child: .Some(move child) })
+}
+
+pub fn clip_rect(move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.ClipRect { child: .Some(move child) })
+}
+
+pub fn transform_translate(offset: pulse_geometry.Offset, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.Translate { offset, transform_hits: true, child: .Some(move child) })
+}
+
+pub fn inherited_data(token: u64, value: i64, move child: WidgetNode) -> WidgetNode {
+    WidgetNode.new(WidgetKind.InheritedData { token, value, child: .Some(move child) })
+}
+
+pub fn WidgetsBinding.inherited_value(b: WidgetsBinding, id: pulse_foundation.NodeId, token: u64) -> Option<i64> {
+    let parent = b.element(id).unwrap_or(Element {}).parent
+    while parent is .Some(p) {
+        if b.widgets.lookup(p) is .Some(w) {
+            if w.kind is .InheritedData { token: key, value, .. } {
+                if key == token { return .Some(value) }
+            }
+        }
+        parent = b.element(p).unwrap_or(Element {}).parent
+    }
+    .None
+}
+
+pub fn inherited_builder(token: u64, tag: u64, fallback: i64) -> WidgetNode {
+    WidgetNode.new(WidgetKind.InheritedBuilder { token, tag, fallback })
+}
+
+pub fn WidgetsBinding.register_inherited_builder(mut b: WidgetsBinding, tag: u64, build: fn(i64) -> WidgetNode) {
+    b.inherited_builders.insert(tag, build)
+}
+
+priv fn build_inherited(mut b: WidgetsBinding, id: pulse_foundation.NodeId, token: u64, tag: u64, fallback: i64) -> WidgetNode fails { pulse_foundation.FoundationError } {
+    let .Some(build) = b.inherited_builders.lookup(tag) else {
+        fail pulse_foundation.FoundationError.NotFound
+    }
+    let value = b.inherited_value(id, token) ?? fallback
+    b.inherited_reads.insert(id, value)
+    build(value)
+}
+
+// Equal child configurations bypass update_child. Re-evaluate only consumers
+// whose resolved value changed, including those under unchanged intermediates.
+priv fn refresh_inherited(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    if b.inherited_reads.lookup(id) is .Some(previous) {
+        if b.widgets.lookup(id) is .Some(widget) {
+            if widget.kind is .InheritedBuilder { token, fallback, .. } {
+                if (b.inherited_value(id, token) ?? fallback) != previous {
+                    update_element(mut b, id, widget)?
+                }
+            }
+        }
+    }
+    let children = b.element(id).unwrap_or(Element {}).children
+    for child in children { refresh_inherited(mut b, child)? }
+}

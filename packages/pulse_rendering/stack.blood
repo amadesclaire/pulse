@@ -1,0 +1,64 @@
+namespace pulse_rendering
+
+// Flutter rendering/stack.dart, revision 6655482ec0. See LICENSE.flutter.
+@derive(Copy, Eq, Show)
+pub enum StackFit { Loose, Expand, Passthrough }
+
+@derive(Copy, Eq, Show)
+pub struct Position {
+    pub left: Option<f64> = .None
+    pub right: Option<f64> = .None
+    pub top: Option<f64> = .None
+    pub bottom: Option<f64> = .None
+    pub width: Option<f64> = .None
+    pub height: Option<f64> = .None
+}
+
+priv fn extent(total: f64, start: Option<f64>, end: Option<f64>, explicit: Option<f64>) -> Option<f64> {
+    if start is .Some(a) {
+        if end is .Some(b) { return .Some(pulse_geometry.dart_max(0.0, total - a - b)) }
+    }
+    explicit
+}
+
+priv fn stack_position(positions: Vec<Position>, k: u64) -> Position {
+    if k < positions.len() { positions[k] } else { Position {} }
+}
+
+priv fn layout_stack(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse_geometry.BoxConstraints, positions: Vec<Position>, alignment: pulse_geometry.Alignment, fit: StackFit, m: pulse_display_list.FixedMetricTextMeasurer) -> pulse_geometry.Size {
+    let children = o.tree.nodes[ix(id)].children.clone()
+    let normal = match fit {
+        .Loose => c.loosen(),
+        .Expand => pulse_geometry.BoxConstraints.tight(c.biggest()),
+        .Passthrough => c,
+    }
+    let size = c.smallest()
+    let has_normal = false
+    for k in 0..children.len() {
+        if stack_position(positions, k) == (Position {}) {
+            has_normal = true
+            let cs = layout_child(mut o, children[k], normal, true, m)
+            size = pulse_geometry.Size.new(pulse_geometry.dart_max(size.width, cs.width), pulse_geometry.dart_max(size.height, cs.height))
+        }
+    }
+    if !has_normal && c.biggest().is_finite() { size = c.biggest() }
+    let overflow = false
+    for k in 0..children.len() {
+        let p = stack_position(positions, k)
+        let child = children[k]
+        let cs = o.tree.nodes[ix(child)].size
+        if p != (Position {}) {
+            let width = extent(size.width, p.left, p.right, p.width)
+            let height = extent(size.height, p.top, p.bottom, p.height)
+            cs = layout_child(mut o, child, pulse_geometry.BoxConstraints.tight_for(width, height), true, m)
+        }
+        let free = pulse_geometry.Offset.new(size.width - cs.width, size.height - cs.height)
+        let aligned = alignment.along_offset(free)
+        let x = p.left ?? (if p.right is .Some(r) { free.dx - r } else { aligned.dx })
+        let y = p.top ?? (if p.bottom is .Some(b) { free.dy - b } else { aligned.dy })
+        set_child_offset(mut o, child, pulse_geometry.Offset.new(x, y))
+        if x < 0.0 || y < 0.0 || x > free.dx || y > free.dy { overflow = true }
+    }
+    o.tree.nodes[ix(id)].overflow = overflow
+    size
+}

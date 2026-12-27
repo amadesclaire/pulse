@@ -40,6 +40,7 @@ priv fn describe(kind: RenderObjectKind, is_root: bool) -> Option<pulse_semantic
 
 priv fn collect_semantics(o: PipelineOwner, id: pulse_foundation.NodeId, parent_render: Option<pulse_foundation.NodeId>, origin: pulse_geometry.Offset, is_root: bool, mut out: Vec<SemanticsEntry>) {
     let n = o.tree.nodes[ix(id)]
+    if n.kind is .Opacity { alpha: 0, always_include_semantics: false } { return }
     let global = origin.add(n.parent_data.offset)
     let next_parent: Option<pulse_foundation.NodeId> = match describe(n.kind, is_root) {
         .Some(config) => {

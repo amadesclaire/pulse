@@ -93,6 +93,11 @@ pub enum RenderObjectKind {
     /// (missing entries are 0); flexible children use `FlexFit.tight` (the
     /// `FlexParentData.fit` default, i.e. `Expanded`).
     Flex { direction: Axis, main_axis_size: MainAxisSize, main_axis_alignment: MainAxisAlignment, cross_axis_alignment: CrossAxisAlignment, children_flex: Vec<u64> },
+    FittedFlex { direction: Axis, main_axis_size: MainAxisSize, main_axis_alignment: MainAxisAlignment, cross_axis_alignment: CrossAxisAlignment, factors: Vec<u64>, loose: Vec<bool> },
+    Stack { positions: Vec<Position>, alignment: pulse_geometry.Alignment, fit: StackFit, clip: bool },
+    Translate { offset: pulse_geometry.Offset, transform_hits: bool },
+    ClipRect,
+    Opacity { alpha: u8, always_include_semantics: bool },
     /// `RenderParagraph` for a single plain-text span.
     Paragraph { text: str, style: pulse_display_list.TextStyle, text_align: pulse_display_list.TextAlign, max_lines: Option<u64> },
     /// `RenderDecoratedBox` (DecorationPosition.background).
@@ -130,6 +135,7 @@ pub struct RenderNode {
     pub size: pulse_geometry.Size = pulse_geometry.SIZE_ZERO
     /// `RenderObject.constraints` from the last layout.
     pub constraints: Option<pulse_geometry.BoxConstraints> = .None
+    pub overflow: bool = false
     pub needs_layout: bool = true
     pub needs_paint: bool = true
     pub needs_semantics_update: bool = true
@@ -145,7 +151,7 @@ pub struct RenderNode {
 /// children are not ported).
 pub fn RenderObjectKind.max_children(k: RenderObjectKind) -> u64 {
     match k {
-        .Flex { .. } => std.u64.MAX,
+        .Flex { .. } | .Stack { .. } | .FittedFlex { .. } => std.u64.MAX,
         .Paragraph { .. } => 0,
         _ => 1,
     }
@@ -163,5 +169,10 @@ pub fn RenderObjectKind.tag(k: RenderObjectKind) -> u64 {
         .DecoratedBox { .. } => 6,
         .PointerListener { .. } => 7,
         .SemanticsAnnotations { .. } => 8,
+        .Stack { .. } => 9,
+        .Translate { .. } => 10,
+        .ClipRect => 11,
+        .Opacity { .. } => 12,
+        .FittedFlex { .. } => 13,
     }
 }

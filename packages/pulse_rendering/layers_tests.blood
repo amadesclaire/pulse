@@ -1,0 +1,69 @@
+namespace pulse_rendering
+
+test "stack positions from opposite edges and hits topmost translated child" {
+    let o = PipelineOwner.new()
+    let root = o.create_node(view(100.0, 60.0))
+    let positions = Vec.new<Position>()
+    positions.push(Position {})
+    positions.push(Position { left: .Some(10.0), right: .Some(20.0), bottom: .Some(5.0), height: .Some(15.0) })
+    let s = o.create_node(RenderObjectKind.Stack { positions, alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: .Loose, clip: true })
+    let back = o.create_node(RenderObjectKind.DecoratedBox { decoration: button_decoration() })
+    let front = o.create_node(RenderObjectKind.Translate { offset: pulse_geometry.Offset.new(4.0, 0.0), transform_hits: true })
+    let ink = o.create_node(RenderObjectKind.DecoratedBox { decoration: button_decoration() })
+    o.set_root(.Some(root))?
+    o.set_child(root, .Some(s))?
+    o.set_children(s, ids([back, front]))?
+    o.set_child(front, .Some(ink))?
+    o.flush_layout(measurer())
+    assert o.global_rect(ink) == rect(14.0, 40.0, 84.0, 55.0)
+    let hits = o.hit_test(pulse_geometry.Offset.new(24.0, 46.0))
+    assert targets(hits) == ids([ink, s, root])
+    assert hits.path()[0].target == ink
+    assert hits.path()[0].local_position == pulse_geometry.Offset.new(10.0, 6.0)
+}
+
+test "transparent opacity preserves hits and optionally includes semantics" {
+    let o = PipelineOwner.new()
+    let root = o.create_node(view(100.0, 60.0))
+    let fade = o.create_node(RenderObjectKind.Opacity { alpha: 0, always_include_semantics: false })
+    let label = o.create_node(paragraph("hidden"))
+    o.set_root(.Some(root))?
+    o.set_child(root, .Some(fade))?
+    o.set_child(fade, .Some(label))?
+    o.flush_layout(measurer())
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let hidden = o.flush_semantics(mut sem)
+    assert hidden.nodes.len() == 1
+    assert o.flush_paint().len() == 0
+    assert targets(o.hit_test(pulse_geometry.Offset.new(1.0, 1.0))) == ids([label, fade, root])
+    o.update_node(fade, RenderObjectKind.Opacity { alpha: 0, always_include_semantics: true })?
+    let visible = o.flush_semantics(mut sem)
+    assert visible.nodes.len() > 0
+    assert o.semantics_id(label).is_some()
+    assert o.flush_paint().len() == 0
+}
+
+test "loose stack ignores positioned size and clips geometric overflow" {
+    let o = PipelineOwner.new()
+    let root = o.create_node(view(100.0, 60.0))
+    let align = o.create_node(center())
+    let positions = Vec.new<Position>()
+    positions.push(Position {})
+    positions.push(Position { left: .Some(-5.0), width: .Some(50.0), height: .Some(10.0) })
+    let s = o.create_node(RenderObjectKind.Stack { positions, alignment: pulse_geometry.ALIGNMENT_CENTER, fit: .Loose, clip: true })
+    let base = o.create_node(sized_box(20.0, 20.0))
+    let ink = o.create_node(RenderObjectKind.DecoratedBox { decoration: button_decoration() })
+    o.set_root(.Some(root))?
+    o.set_child(root, .Some(align))?
+    o.set_child(align, .Some(s))?
+    o.set_children(s, ids([base, ink]))?
+    o.flush_layout(measurer())
+    assert o.global_rect(s) == rect(40.0, 20.0, 60.0, 40.0)
+    assert o.global_rect(ink) == rect(35.0, 25.0, 85.0, 35.0)
+    let dl = o.flush_paint()
+    let clipped = false
+    for op in dl.ops {
+        if op is .ClipRect { rect: bounds } { clipped = bounds == rect(0.0, 0.0, 20.0, 20.0) }
+    }
+    assert clipped
+}

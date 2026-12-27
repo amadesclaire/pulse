@@ -1,0 +1,193 @@
+namespace pulse_widgets
+
+// Flutter widgets/overlay.dart, form.dart, implicit_animations.dart @ 6655482ec0.
+// See LICENSE.flutter. Owners rebuild from these values after mutation.
+priv struct OverlayEntry {
+    id: u64
+    opaque: bool
+    child: WidgetNode
+}
+
+pub struct Overlay {
+    priv entries: Vec<OverlayEntry> = Vec.new<OverlayEntry>()
+}
+
+pub fn Overlay.new() -> Overlay { Overlay {} }
+
+pub fn Overlay.insert(mut o: Overlay, id: u64, opaque: bool, move child: WidgetNode) -> bool {
+    for entry in o.entries {
+        if entry.id == id { return false }
+    }
+    o.entries.push(OverlayEntry { id, opaque, child })
+    true
+}
+
+pub fn Overlay.remove(mut o: Overlay, id: u64) -> bool {
+    let kept = Vec.new<OverlayEntry>()
+    for entry in o.entries {
+        if entry.id != id { kept.push(entry.clone()) }
+    }
+    if kept.len() == o.entries.len() { return false }
+    o.entries = move kept
+    true
+}
+
+pub fn Overlay.build(o: Overlay) -> WidgetNode {
+    let start: u64 = 0
+    for i in 0..o.entries.len() {
+        if o.entries[i].opaque { start = i }
+    }
+    let children = Vec.new<WidgetNode>()
+    for i in start..o.entries.len() {
+        let entry = o.entries[i]
+        children.push(with_key(stack_of_one(entry.child), pulse_foundation.Key.ValueStr("overlay-${entry.id}")))
+    }
+    WidgetNode.new(WidgetKind.Stack { children, alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: .Expand, clip: true })
+}
+
+priv fn stack_of_one(child: WidgetNode) -> WidgetNode {
+    let children = Vec.new<WidgetNode>()
+    children.push(child.clone())
+    stack(move children)
+}
+
+priv struct Field {
+    initial: str
+    value: str
+    validator: fn(str) -> Option<str>
+    error: Option<str> = .None
+}
+
+pub struct Form {
+    priv fields: Vec<Field> = Vec.new<Field>()
+}
+
+pub fn Form.new() -> Form { Form {} }
+
+pub fn Form.register(mut f: Form, initial: str, validator: fn(str) -> Option<str>) {
+    f.fields.push(Field { initial: initial.clone(), value: initial.clone(), validator })
+}
+
+pub fn Form.change(mut f: Form, index: u64, value: str) -> bool {
+    if index >= f.fields.len() { return false }
+    f.fields[index].value = value.clone()
+    true
+}
+
+pub fn Form.validate(mut f: Form) -> bool {
+    let valid = true
+    for i in 0..f.fields.len() {
+        let check = f.fields[i].validator
+        let error = check(f.fields[i].value).clone()
+        f.fields[i].error = move error
+        if f.fields[i].error.is_some() { valid = false }
+    }
+    valid
+}
+
+pub fn Form.error(f: Form, index: u64) -> Option<str> {
+    if index >= f.fields.len() { return .None }
+    f.fields[index].error.clone()
+}
+
+pub fn Form.reset(mut f: Form) {
+    for field in mut f.fields {
+        field.value = field.initial.clone()
+        field.error = .None
+    }
+}
+
+pub fn Form.save(f: Form) -> Vec<str> {
+    let values = Vec.new<str>()
+    for field in f.fields { values.push(field.value.clone()) }
+    values
+}
+
+/// Build fields in registration order. The caller supplies field presentation.
+pub fn Form.build(f: Form, builder: fn(u64, str, Option<str>) -> WidgetNode) -> WidgetNode {
+    let children = Vec.new<WidgetNode>()
+    for i in 0..f.fields.len() {
+        let field = f.fields[i]
+        children.push(builder(i, field.value, field.error).clone())
+    }
+    column(.Min, .Start, .Start, move children)
+}
+
+@derive(Copy)
+pub struct ImplicitDouble {
+    priv begin: f64
+    priv end: f64
+    priv elapsed: u64 = 0
+    priv duration: u64 = 0
+}
+
+pub fn ImplicitDouble.new(initial: f64) -> ImplicitDouble {
+    ImplicitDouble { begin: initial, end: initial }
+}
+
+pub fn ImplicitDouble.value(t: ImplicitDouble) -> f64 {
+    if t.elapsed == t.duration { return t.end }
+    t.begin + (t.end - t.begin) * (t.elapsed.to_f64() / t.duration.to_f64())
+}
+
+pub fn ImplicitDouble.retarget(mut t: ImplicitDouble, target: f64, duration_us: u64) {
+    if target == t.end { return }
+    t.begin = t.value()
+    t.end = target
+    t.elapsed = 0
+    t.duration = duration_us
+}
+
+pub fn ImplicitDouble.advance(mut t: ImplicitDouble, delta_us: u64) -> f64 {
+    if delta_us >= t.duration - t.elapsed { t.elapsed = t.duration }
+    else { t.elapsed = t.elapsed + delta_us }
+    t.value()
+}
+
+pub fn animated_opacity(target: f64, duration_us: u64, move child: WidgetNode) -> WidgetNode requires target >= 0.0 && target <= 1.0 {
+    WidgetNode.new(WidgetKind.AnimatedOpacity { target, duration_us, child: .Some(move child) })
+}
+
+@derive(Copy)
+priv struct Fade {
+    tween: ImplicitDouble
+    last: pulse_foundation.Duration
+}
+
+priv fn fade_kind(value: f64) -> pulse_rendering.RenderObjectKind {
+    let alpha = pulse_display_list.COLOR_BLACK.with_opacity(value).alpha()
+    pulse_rendering.RenderObjectKind.Opacity { alpha, always_include_semantics: false }
+}
+
+priv fn retarget_fade(mut b: WidgetsBinding, id: pulse_foundation.NodeId, target: f64, duration_us: u64) {
+    if b.widgets.lookup(id) is .Some(old) {
+        if old.kind is .AnimatedOpacity { target: previous, .. } {
+            if previous == target { return }
+            let fade = b.fades.lookup(id).unwrap_or(Fade { tween: ImplicitDouble.new(previous), last: b.clock.now() })
+            fade.tween.retarget(target, duration_us)
+            fade.last = b.clock.now()
+            b.fades.insert(id, fade)
+            b.scheduler.schedule_frame()
+        }
+    }
+}
+
+priv fn tick_fades(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
+    let active = Vec.new<pulse_foundation.NodeId>()
+    for id in b.fades.keys_view() { active.push(id) }
+    for id in active {
+        let .Some(fade) = b.fades.remove(id) else { continue }
+        let current = fade
+        let now = b.clock.now()
+        let delta = now.sub(current.last).in_microseconds
+        let value = current.tween.advance(if delta > 0 { delta.to_u64() } else { 0 })
+        if b.element(id).unwrap_or(Element {}).render_object_id is .Some(rid) {
+            b.pipeline.update_node(rid, fade_kind(value))?
+            if current.tween.elapsed < current.tween.duration {
+                current.last = now
+                b.fades.insert(id, current)
+                b.scheduler.schedule_frame()
+            }
+        }
+    }
+}
