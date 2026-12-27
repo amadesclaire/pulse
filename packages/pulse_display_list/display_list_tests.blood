@@ -4,11 +4,14 @@ namespace pulse_display_list
 //
 // Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, THIRD_PARTY_NOTICES.md):
 //   engine/src/flutter/lib/ui/painting.dart                  Color, Paint
-//   engine/src/flutter/testing/dart/color_test.dart          (Color scenarios)
+//   engine/src/flutter/testing/dart/color_test.dart          (Color scenarios, re-expressed)
 //   engine/src/flutter/display_list/dl_builder.cc            save/restore, clips, bounds
-//   engine/src/flutter/display_list/display_list_unittests.cc (scenarios mirrored below:
-//     BuilderBoundsTransformComparedToSkia-style bounds, SaveRestoreRestoreToCount,
-//     DrawSaveDrawCannotInheritOpacity-style deferred saves, ClipRect cull behavior)
+//   engine/src/flutter/display_list/display_list_unittests.cc, scenarios mirrored below:
+//     SaveRestoreRestoresTransform, BuildRestoresTransform, SaveRestoreRestoresClip,
+//     BuildRestoresClip, RemoveUnnecessarySaveRestorePairs, TranslateTriggersDeferredSave,
+//     ClipRectTriggersDeferredSave, ClipRRectTriggersDeferredSave,
+//     NOPTranslateDoesNotTriggerDeferredSave (behavior re-expressed for the Pulse API,
+//     not line-by-line ports)
 //   packages/flutter/lib/src/painting/text_painter.dart       TextPainter metrics
 // Differential fixtures (generated from the pinned SDK, never from Pulse):
 //   packages/pulse_display_list/reference/fixtures/color_cases.json
