@@ -122,3 +122,29 @@ test "ring overflow cancels a pressed pointer and accepts the next tap" {
         assert app.count() == 1 && app.has_scheduled_frame()
     }
 }
+
+test "single line constraints follow proportional CoreText advances at equal glyph counts" {
+    provide { Host } {
+        let b = pulse_widgets.WidgetsBinding.new()
+        let style = pulse_display_list.TextStyle { font_size: 21.0 }
+        let narrow = measure_text("iii", style)?
+        let wide = measure_text("WWW", style)?
+        assert narrow.width < wide.width
+        for data in ["iii", "WWW"] {
+            let child = pulse_widgets.text_styled(data, style, .Start)
+            b.attach_root(pulse_widgets.center(single_line(data, style, move child)?))?
+            let frame = b.pump_frame(pulse_foundation.DURATION_ZERO)?
+            let m = measure_text(data, style)?
+            let found = false
+            for node in frame.semantics_update.nodes {
+                if node.label == data {
+                    assert node.rect.width() == m.width
+                    assert node.rect.height() == m.height
+                    assert node.rect.center() == pulse_geometry.Offset.new(400.0, 300.0)
+                    found = true
+                }
+            }
+            assert found
+        }
+    }
+}

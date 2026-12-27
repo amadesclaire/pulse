@@ -149,3 +149,11 @@ pub fn dispatch(mut binding: pulse_widgets.WidgetsBinding, mut last: pulse_geome
     }
     taps
 }
+
+/// Supply CoreText intrinsic dimensions to flex and alignment layout.
+/// The child can be Text or a stateful builder returning that same run.
+/// Use only for single lines, with the same style as the painted text.
+pub fn single_line(data: str, style: pulse_display_list.TextStyle, move child: pulse_widgets.WidgetNode) -> pulse_widgets.WidgetNode needs { Host } fails { std.Malformed } {
+    let metrics = measure_text(data, style)?
+    pulse_widgets.sized_box(.Some(metrics.width), .Some(metrics.height), move child)
+}
