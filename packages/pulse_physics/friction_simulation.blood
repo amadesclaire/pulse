@@ -1,0 +1,149 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of `FrictionSimulation` and `BoundedFrictionSimulation` from
+// packages/flutter/lib/src/physics/friction_simulation.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Dart's `math.log` is `std.f64.ln`, `math.pow` is `std.f64.pow`, and `math.e`-based
+// exponentiation is `std.f64.exp`. The `_newtonsMethod` helper is inlined at the two
+// call sites (final-time solve and `timeAtX`) because Blood stored closures cannot
+// capture `this`; the iteration is identical (10 steps of `guess -= (f - target)/df`).
+
+/// Numerically find the time where `dx(time) == 0` using Newton's method
+/// (`_newtonsMethod` with `f: dx`, `target: 0`).
+priv fn solve_final_time(v: f64, drag: f64, drag_log: f64, cd: f64) -> f64 {
+    let guess: f64 = 0.0
+    for i in 0..10 {
+        let f = v * std.f64.pow(drag, guess) - cd * guess
+        let df = v * std.f64.pow(drag, guess) * drag_log - cd
+        guess = guess - (f - 0.0) / df
+    }
+    guess
+}
+
+/// Return the drag value for a FrictionSimulation whose x() and dx() values pass
+/// through the specified start and end position/velocity values (`_dragFor`).
+priv fn drag_for(start_position: f64, end_position: f64, start_velocity: f64, end_velocity: f64) -> f64 {
+    std.f64.exp((start_velocity - end_velocity) / (start_position - end_position))
+}
+
+/// A simulation that applies a drag to slow a particle down.
+@derive(Copy, Eq, Show)
+pub struct FrictionSimulation {
+    pub tolerance: Tolerance
+    priv drag: f64
+    priv drag_log: f64
+    priv position: f64
+    priv velocity: f64
+    priv constant_deceleration: f64
+    priv final_time: f64
+}
+
+/// `FrictionSimulation(drag, position, velocity, {tolerance, constantDeceleration: 0})`.
+pub fn FrictionSimulation.new(drag: f64, position: f64, velocity: f64, tolerance: Tolerance = TOLERANCE_DEFAULT, constant_deceleration: f64 = 0.0) -> FrictionSimulation {
+    let drag_log = std.f64.ln(drag)
+    let cd = constant_deceleration * std.f64.signum(velocity)
+    let final_time = solve_final_time(velocity, drag, drag_log, cd)
+    FrictionSimulation { tolerance, drag, drag_log, position, velocity, constant_deceleration: cd, final_time }
+}
+
+/// `FrictionSimulation.through(startPosition, endPosition, startVelocity, endVelocity)`
+/// with a drag chosen so the simulation passes through both positions and velocities.
+pub fn FrictionSimulation.through(start_position: f64, end_position: f64, start_velocity: f64, end_velocity: f64) -> FrictionSimulation {
+    assert start_velocity == 0.0 || end_velocity == 0.0 || std.f64.signum(start_velocity) == std.f64.signum(end_velocity)
+    assert std.f64.abs(start_velocity) >= std.f64.abs(end_velocity)
+    assert std.f64.signum(end_position - start_position) == std.f64.signum(start_velocity)
+    FrictionSimulation.new(
+        drag_for(start_position, end_position, start_velocity, end_velocity),
+        start_position,
+        start_velocity,
+        Tolerance { velocity: std.f64.abs(end_velocity) },
+    )
+}
+
+/// The position of the object in the simulation at the given time.
+pub fn FrictionSimulation.x(s: FrictionSimulation, time: f64) -> f64 {
+    if time > s.final_time {
+        return s.final_x()
+    }
+    s.position +
+        s.velocity * std.f64.pow(s.drag, time) / s.drag_log -
+        s.velocity / s.drag_log -
+        ((s.constant_deceleration / 2.0) * time * time)
+}
+
+/// The velocity of the object in the simulation at the given time.
+pub fn FrictionSimulation.dx(s: FrictionSimulation, time: f64) -> f64 {
+    if time > s.final_time {
+        return 0.0
+    }
+    s.velocity * std.f64.pow(s.drag, time) - s.constant_deceleration * time
+}
+
+/// The value of `x` at `double.infinity`.
+pub fn FrictionSimulation.final_x(s: FrictionSimulation) -> f64 {
+    if s.constant_deceleration == 0.0 {
+        s.position - s.velocity / s.drag_log
+    } else {
+        s.x(s.final_time)
+    }
+}
+
+/// The time at which the value of `x(time)` will equal `x`. Returns
+/// `double.infinity` if the simulation will never reach `x`.
+pub fn FrictionSimulation.time_at_x(s: FrictionSimulation, x: f64) -> f64 {
+    if x == s.position {
+        return 0.0
+    }
+    if s.velocity == 0.0 || (if s.velocity > 0.0 { x < s.position || x > s.final_x() } else { x > s.position || x < s.final_x() }) {
+        return std.f64.INFINITY
+    }
+    let guess: f64 = 0.0
+    for i in 0..10 {
+        guess = guess - (s.x(guess) - x) / s.dx(guess)
+    }
+    guess
+}
+
+/// Whether the simulation is "done" at the given time.
+pub fn FrictionSimulation.is_done(s: FrictionSimulation, time: f64) -> bool {
+    std.f64.abs(s.dx(time)) < s.tolerance.velocity
+}
+
+/// A [FrictionSimulation] that clamps the modeled particle to a specific range
+/// of values. Only the position is clamped.
+@derive(Copy, Eq, Show)
+pub struct BoundedFrictionSimulation {
+    pub friction: FrictionSimulation
+    priv min_x: f64
+    priv max_x: f64
+}
+
+/// `BoundedFrictionSimulation(drag, position, velocity, minX, maxX)`.
+pub fn BoundedFrictionSimulation.new(drag: f64, position: f64, velocity: f64, min_x: f64, max_x: f64) -> BoundedFrictionSimulation {
+    BoundedFrictionSimulation { friction: FrictionSimulation.new(drag, position, velocity), min_x, max_x }
+}
+
+pub fn BoundedFrictionSimulation.x(s: BoundedFrictionSimulation, time: f64) -> f64 {
+    clamp_double(s.friction.x(time), s.min_x, s.max_x)
+}
+
+pub fn BoundedFrictionSimulation.dx(s: BoundedFrictionSimulation, time: f64) -> f64 {
+    s.friction.dx(time)
+}
+
+pub fn BoundedFrictionSimulation.final_x(s: BoundedFrictionSimulation) -> f64 {
+    s.friction.final_x()
+}
+
+pub fn BoundedFrictionSimulation.time_at_x(s: BoundedFrictionSimulation, x: f64) -> f64 {
+    s.friction.time_at_x(x)
+}
+
+pub fn BoundedFrictionSimulation.is_done(s: BoundedFrictionSimulation, time: f64) -> bool {
+    s.friction.is_done(time) ||
+        std.f64.abs(s.x(time) - s.min_x) < s.friction.tolerance.distance ||
+        std.f64.abs(s.x(time) - s.max_x) < s.friction.tolerance.distance
+}

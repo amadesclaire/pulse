@@ -1,0 +1,339 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Behavioral tests for pulse_physics.
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/test/physics/tolerance_test.dart
+//   packages/flutter/test/physics/utils_test.dart
+//   packages/flutter/test/physics/near_equal_test.dart
+//   packages/flutter/test/physics/spring_simulation_test.dart
+//   packages/flutter/test/physics/friction_simulation_test.dart
+//   packages/flutter/test/physics/gravity_simulation_test.dart
+//   packages/flutter/test/physics/clamped_simulation_test.dart
+// Each test names its upstream source test. "Pulse edge case" tests pin behavior
+// derived directly from the upstream implementation (spring_simulation.dart,
+// friction_simulation.dart, simulation.dart) where upstream has no dedicated test.
+//
+// Dart's `moreOrLessEquals(x, epsilon: e)` becomes `close_to(actual, x, e)`.
+// The nullable branches of `nearEqual` (near_equal_test.dart "test_null") are not
+// representable in Pulse's non-null `f64` and are documented as a deviation.
+
+priv fn close_to(actual: f64, expected: f64, epsilon: f64) -> bool {
+    if actual == expected {
+        return true
+    }
+    let d = actual - expected
+    let a = if d < 0.0 { -d } else { d }
+    a <= epsilon
+}
+
+// ---------------------------------------------------------------------------
+// Tolerance (tolerance_test.dart)
+// ---------------------------------------------------------------------------
+
+test "Tolerance control test" {
+    assert TOLERANCE_DEFAULT.distance == 0.001
+    assert TOLERANCE_DEFAULT.time == 0.001
+    assert TOLERANCE_DEFAULT.velocity == 0.001
+    assert TOLERANCE_DEFAULT == Tolerance.new()
+}
+
+test "Tolerance: field defaults and partial overrides" {
+    let all_default = Tolerance {}
+    assert all_default.distance == 0.001
+    assert all_default.time == 0.001
+    assert all_default.velocity == 0.001
+
+    let overridden = Tolerance { distance: 0.1, velocity: 0.2 }
+    assert overridden.distance == 0.1
+    assert overridden.time == 0.001
+    assert overridden.velocity == 0.2
+}
+
+// ---------------------------------------------------------------------------
+// nearEqual / nearZero (utils_test.dart, near_equal_test.dart)
+// ---------------------------------------------------------------------------
+
+test "nearEquals" {
+    assert near_equal(std.f64.INFINITY, std.f64.INFINITY, 0.1)
+    assert near_equal(std.f64.NEG_INFINITY, std.f64.NEG_INFINITY, 0.1)
+    assert !near_equal(std.f64.INFINITY, std.f64.NEG_INFINITY, 0.1)
+    assert !near_equal(0.1, 0.11, 0.001)
+    assert near_equal(0.1, 0.11, 0.1)
+    assert near_equal(0.1, 0.1, 0.0000001)
+}
+
+test "test_friction" {
+    assert near_equal(5.0, 6.0, 2.0)
+    assert near_equal(6.0, 5.0, 2.0)
+    assert !near_equal(5.0, 6.0, 0.5)
+    assert !near_equal(6.0, 5.0, 0.5)
+}
+
+test "nearZero" {
+    assert near_zero(0.0, 0.001)
+    assert near_zero(0.0005, 0.001)
+    assert near_zero(-0.0005, 0.001)
+    assert !near_zero(0.01, 0.001)
+}
+
+// ---------------------------------------------------------------------------
+// SpringSimulation (spring_simulation_test.dart)
+// ---------------------------------------------------------------------------
+
+test "When snapToEnd is set, value is exactly `end` after completion" {
+    let description = SpringDescription.with_damping_ratio(1.0, 400.0)
+
+    let regular = SpringSimulation.new(description, 0.0, 1.0, 0.0, false, Tolerance { distance: 0.1, velocity: 0.1 })
+    assert regular.x(0.4) < 1.0
+    assert regular.dx(0.4) > 0.0
+
+    let snapping = SpringSimulation.new(description, 0.0, 1.0, 0.0, true, Tolerance { distance: 0.1, velocity: 0.1 })
+    // Must be exactly equal
+    assert snapping.x(0.4) == 1.0
+    assert snapping.dx(0.4) == 0.0
+}
+
+test "SpringSimulation results are continuous near critical damping" {
+    let time = 0.4
+    let stiffness = 0.4
+    let mass = 0.4
+
+    let critical = SpringSimulation.new(SpringDescription.with_damping_ratio(mass, stiffness), 0.0, 1.0, 0.0)
+    assert close_to(critical.x(time), 0.06155, 0.01)
+    assert close_to(critical.dx(time), 0.2681, 0.01)
+
+    let slightly_over = SpringSimulation.new(SpringDescription.with_damping_ratio(mass, stiffness, 1.0 + 1.0e-3), 0.0, 1.0, 0.0)
+    assert close_to(slightly_over.x(time), 0.06155, 0.01)
+    assert close_to(slightly_over.dx(time), 0.2681, 0.01)
+
+    let slightly_under = SpringSimulation.new(SpringDescription.with_damping_ratio(mass, stiffness, 1.0 - 1.0e-3), 0.0, 1.0, 0.0)
+    assert close_to(slightly_under.x(time), 0.06155, 0.01)
+    assert close_to(slightly_under.dx(time), 0.2681, 0.01)
+}
+
+test "Pulse edge case: critically damped spring classification and values" {
+    let spring = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0), 0.0, 1.0, 0.0)
+    assert spring.spring_type() == SpringType.CriticallyDamped
+    assert spring.x(0.0) == 0.0
+    assert spring.dx(0.0) == 0.0
+    assert close_to(spring.x(0.1), 0.2642411176571153, 1.0e-9)
+    assert close_to(spring.dx(0.1), 3.6787944117144233, 1.0e-9)
+    assert close_to(spring.x(0.5), 0.9595723180054872, 1.0e-9)
+    assert !spring.is_done(0.0)
+    assert spring.is_done(10.0)
+}
+
+test "Pulse edge case: underdamped spring classification and values" {
+    let spring = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0, 0.1), 0.0, 1.0, 0.0)
+    assert spring.spring_type() == SpringType.UnderDamped
+    assert spring.x(0.0) == 0.0
+    assert close_to(spring.x(0.1), 0.4310281090539003, 1.0e-9)
+    assert close_to(spring.dx(0.1), 7.627576785102373, 1.0e-9)
+    assert close_to(spring.x(0.5), 0.9014493323814141, 1.0e-9)
+    assert close_to(spring.dx(0.5), -5.8869679350110475, 1.0e-9)
+}
+
+test "Pulse edge case: overdamped spring classification and values" {
+    let spring = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0, 2.0), 0.0, 1.0, 0.0)
+    assert spring.spring_type() == SpringType.OverDamped
+    assert close_to(spring.x(0.0), 0.0, 1.0e-9)
+    assert close_to(spring.x(0.1), 0.1777365760981906, 1.0e-9)
+    assert close_to(spring.dx(0.1), 2.1390913026027922, 1.0e-9)
+    assert close_to(spring.x(1.0), 0.9260959280903769, 1.0e-9)
+    assert close_to(spring.dx(1.0), 0.198025363855551, 1.0e-9)
+}
+
+// ---------------------------------------------------------------------------
+// ScrollSpringSimulation (spring_simulation.dart)
+// ---------------------------------------------------------------------------
+
+test "Pulse edge case: ScrollSpringSimulation snaps x to end when done" {
+    let description = SpringDescription.with_damping_ratio(1.0, 400.0)
+    let scroll = ScrollSpringSimulation.new(description, 0.0, 1.0, 0.0, Tolerance { distance: 0.1, velocity: 0.1 })
+
+    // At t=0 the spring is not done, so x is the natural start position.
+    assert close_to(scroll.x(0.0), 0.0, 1.0e-12)
+    // At t=0.4 the spring is done, so x is exactly `end`.
+    assert scroll.x(0.4) == 1.0
+    // dx is inherited from SpringSimulation and is NOT snapped to zero.
+    assert close_to(scroll.dx(0.4), 0.053674020464401895, 1.0e-9)
+    assert scroll.spring_type() == SpringType.CriticallyDamped
+}
+
+// ---------------------------------------------------------------------------
+// FrictionSimulation (friction_simulation_test.dart)
+// ---------------------------------------------------------------------------
+
+test "Friction simulation positive velocity" {
+    let friction = FrictionSimulation.new(0.135, 100.0, 100.0)
+
+    assert close_to(friction.x(0.0), 100.0, 1.0e-9)
+    assert close_to(friction.dx(0.0), 100.0, 1.0e-9)
+
+    assert close_to(friction.x(0.1), 110.0, 1.0)
+    assert close_to(friction.x(0.5), 131.0, 1.0)
+    assert close_to(friction.x(2.0), 149.0, 1.0)
+
+    assert close_to(friction.final_x(), 149.0, 1.0)
+
+    assert friction.time_at_x(100.0) == 0.0
+    assert close_to(friction.time_at_x(friction.x(0.1)), 0.1, 1.0e-9)
+    assert close_to(friction.time_at_x(friction.x(0.5)), 0.5, 1.0e-9)
+    assert close_to(friction.time_at_x(friction.x(2.0)), 2.0, 1.0e-9)
+
+    assert friction.time_at_x(-1.0) == std.f64.INFINITY
+    assert friction.time_at_x(200.0) == std.f64.INFINITY
+}
+
+test "Friction simulation negative velocity" {
+    let friction = FrictionSimulation.new(0.135, 100.0, -100.0)
+
+    assert close_to(friction.x(0.0), 100.0, 1.0e-9)
+    assert close_to(friction.dx(0.0), -100.0, 1.0e-9)
+
+    assert close_to(friction.x(0.1), 91.0, 1.0)
+    assert close_to(friction.x(0.5), 68.0, 1.0)
+    assert close_to(friction.x(2.0), 51.0, 1.0)
+
+    assert close_to(friction.final_x(), 50.0, 1.0)
+
+    assert friction.time_at_x(100.0) == 0.0
+    assert close_to(friction.time_at_x(friction.x(0.1)), 0.1, 1.0e-9)
+    assert close_to(friction.time_at_x(friction.x(0.5)), 0.5, 1.0e-9)
+    assert close_to(friction.time_at_x(friction.x(2.0)), 2.0, 1.0e-9)
+
+    assert friction.time_at_x(101.0) == std.f64.INFINITY
+    assert friction.time_at_x(40.0) == std.f64.INFINITY
+}
+
+test "Friction simulation constant deceleration" {
+    let friction = FrictionSimulation.new(0.135, 100.0, -100.0, TOLERANCE_DEFAULT, 100.0)
+
+    assert close_to(friction.x(0.0), 100.0, 1.0e-9)
+    assert close_to(friction.dx(0.0), -100.0, 1.0e-9)
+
+    assert close_to(friction.x(0.1), 91.0, 1.0)
+    assert close_to(friction.x(0.5), 80.0, 1.0)
+    assert close_to(friction.x(2.0), 80.0, 1.0)
+
+    assert close_to(friction.final_x(), 80.0, 1.0)
+
+    assert friction.time_at_x(100.0) == 0.0
+    assert close_to(friction.time_at_x(friction.x(0.1)), 0.1, 1.0e-9)
+    assert close_to(friction.time_at_x(friction.x(0.2)), 0.2, 1.0e-9)
+    assert close_to(friction.time_at_x(friction.x(0.3)), 0.3, 1.0e-9)
+
+    assert friction.time_at_x(101.0) == std.f64.INFINITY
+    assert friction.time_at_x(40.0) == std.f64.INFINITY
+}
+
+test "Pulse edge case: FrictionSimulation.through" {
+    let friction = FrictionSimulation.through(0.0, 100.0, 100.0, 0.0)
+    assert close_to(friction.x(0.0), 0.0, 1.0e-9)
+    assert close_to(friction.dx(0.0), 100.0, 1.0e-9)
+    assert close_to(friction.final_x(), 100.0, 1.0e-6)
+}
+
+test "Pulse edge case: BoundedFrictionSimulation clamps position" {
+    let friction = BoundedFrictionSimulation.new(0.135, 100.0, 100.0, 0.0, 140.0)
+
+    assert close_to(friction.x(0.0), 100.0, 1.0e-9)
+    assert close_to(friction.dx(0.0), 100.0, 1.0e-9)
+    // The unbounded final position (~149.94) is clamped to the 140.0 bound.
+    assert close_to(friction.x(100.0), 140.0, 1.0e-9)
+    assert friction.is_done(100.0)
+    assert !friction.is_done(0.0)
+}
+
+// ---------------------------------------------------------------------------
+// GravitySimulation (gravity_simulation_test.dart)
+// ---------------------------------------------------------------------------
+
+test "Gravity simulation 1" {
+    assert close_to(GravitySimulation.new(9.81, 10.0, 0.0, 0.0).x(10.0), 50.0 * 9.81 + 10.0, 1.0e-9)
+}
+
+test "Gravity simulation 2" {
+    let gravity = GravitySimulation.new(-10.0, 0.0, 6.0, 10.0)
+
+    assert gravity.x(0.0) == 0.0
+    assert gravity.dx(0.0) == 10.0
+    assert !gravity.is_done(0.0)
+
+    assert gravity.x(1.0) == 5.0
+    assert gravity.dx(1.0) == 0.0
+    assert !gravity.is_done(0.2)
+
+    assert gravity.x(2.0) == 0.0
+    assert gravity.dx(2.0) == -10.0
+    assert !gravity.is_done(2.0)
+
+    assert gravity.x(3.0) == -15.0
+    assert gravity.dx(3.0) == -20.0
+    assert gravity.is_done(3.0)
+}
+
+// ---------------------------------------------------------------------------
+// ClampedSimulation (clamped_simulation_test.dart)
+// ---------------------------------------------------------------------------
+
+test "Clamped simulation 1" {
+    let gravity = GravitySimulation.new(9.81, 10.0, 0.0, 0.0)
+    let clamped = ClampedSimulation.new(Simulation.Gravity(gravity), 20.0, 100.0, 7.0, 11.0)
+
+    assert clamped.x(0.0) == 20.0
+    assert clamped.dx(0.0) == 7.0
+    assert clamped.x(100.0) == 100.0
+    assert clamped.dx(100.0) == 11.0
+}
+
+test "Clamped simulation 2" {
+    let gravity = GravitySimulation.new(-10.0, 0.0, 6.0, 10.0)
+    let clamped = ClampedSimulation.new(Simulation.Gravity(gravity), 0.0, 2.5, -1.0, 1.0)
+
+    assert clamped.x(0.0) == 0.0
+    assert clamped.dx(0.0) == 1.0
+    assert !clamped.is_done(0.0)
+
+    assert clamped.x(1.0) == 2.5
+    assert clamped.dx(1.0) == 0.0
+    assert !clamped.is_done(0.2)
+
+    assert clamped.x(2.0) == 0.0
+    assert clamped.dx(2.0) == -1.0
+    assert !clamped.is_done(2.0)
+
+    assert clamped.x(3.0) == 0.0
+    assert clamped.dx(3.0) == -1.0
+    assert clamped.is_done(3.0)
+}
+
+// ---------------------------------------------------------------------------
+// Unified Simulation enum (simulation.dart)
+// ---------------------------------------------------------------------------
+
+test "Simulation enum evaluates any simulation polymorphically" {
+    let spring = Simulation.Spring(SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 100.0), 0.0, 1.0, 0.0))
+    assert close_to(Simulation.x(spring, 0.0), 0.0, 1.0e-9)
+    assert close_to(Simulation.dx(spring, 0.1), 3.6787944117144233, 1.0e-9)
+    assert !Simulation.is_done(spring, 0.0)
+
+    let friction = Simulation.Friction(FrictionSimulation.new(0.135, 100.0, 100.0))
+    assert close_to(Simulation.x(friction, 0.0), 100.0, 1.0e-9)
+    assert close_to(Simulation.dx(friction, 0.0), 100.0, 1.0e-9)
+
+    let gravity = Simulation.Gravity(GravitySimulation.new(-10.0, 0.0, 6.0, 10.0))
+    assert !Simulation.is_done(gravity, 0.0)
+    assert Simulation.is_done(gravity, 3.0)
+
+    let clamped = Simulation.Clamped(ClampedSimulation.new(Simulation.Gravity(GravitySimulation.new(9.81, 10.0, 0.0, 0.0)), 20.0, 100.0, 7.0, 11.0))
+    assert Simulation.x(clamped, 0.0) == 20.0
+    assert Simulation.dx(clamped, 100.0) == 11.0
+
+    // is_done is forwarded to the underlying simulation (endDistance 0 => always done).
+    assert Simulation.is_done(clamped, 0.0)
+}

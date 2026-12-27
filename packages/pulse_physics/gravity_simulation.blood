@@ -1,0 +1,35 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of `GravitySimulation` from packages/flutter/lib/src/physics/gravity_simulation.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+
+/// A simulation that applies a constant accelerating force.
+@derive(Copy, Eq, Show)
+pub struct GravitySimulation {
+    priv acceleration: f64
+    priv distance: f64
+    priv velocity: f64
+    priv end_distance: f64
+}
+
+/// `GravitySimulation(acceleration, distance, endDistance, velocity)`.
+pub fn GravitySimulation.new(acceleration: f64, distance: f64, end_distance: f64, velocity: f64) -> GravitySimulation {
+    GravitySimulation { acceleration, distance, velocity, end_distance }
+}
+
+/// `x + v*t + 0.5*a*t*t`.
+pub fn GravitySimulation.x(s: GravitySimulation, time: f64) -> f64 {
+    s.distance + s.velocity * time + 0.5 * s.acceleration * time * time
+}
+
+/// `v + t*a`.
+pub fn GravitySimulation.dx(s: GravitySimulation, time: f64) -> f64 {
+    s.velocity + time * s.acceleration
+}
+
+/// Done when `|x(time)| >= endDistance`.
+pub fn GravitySimulation.is_done(s: GravitySimulation, time: f64) -> bool {
+    std.f64.abs(s.x(time)) >= s.end_distance
+}

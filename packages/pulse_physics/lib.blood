@@ -1,8 +1,28 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
 namespace pulse_physics
 
-/// Placeholder marker replaced by T-011 (Tolerance, Simulation, Spring/Friction/Gravity/Scroll simulations).
+// pulse_physics: Blood port of Flutter's physics simulations (Tolerance, Simulation,
+// Spring/Friction/Gravity/Clamped/Scroll simulations).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   packages/flutter/lib/src/physics/tolerance.dart           -> tolerance.blood
+//   packages/flutter/lib/src/physics/utils.dart               -> utils.blood
+//   packages/flutter/lib/src/physics/simulation.dart          -> simulation.blood
+//   packages/flutter/lib/src/physics/spring_simulation.dart   -> spring_simulation.blood
+//   packages/flutter/lib/src/physics/friction_simulation.dart -> friction_simulation.blood
+//   packages/flutter/lib/src/physics/gravity_simulation.dart  -> gravity_simulation.blood
+//   packages/flutter/lib/src/physics/clamped_simulation.dart  -> clamped_simulation.blood
+//
+// API mapping: the abstract `Simulation` class becomes a closed `Simulation` enum;
+// `x`/`dx`/`isDone` methods become `x`/`dx`/`is_done`; `finalX` -> `final_x`,
+// `timeAtX` -> `time_at_x`, `SpringSimulation.type` -> `spring_type`.
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
-    pulse_foundation.near_equal(1.0, 1.0, 0.001)
+    let spring = SpringSimulation.new(SpringDescription.with_damping_ratio(1.0, 400.0, 1.0), 0.0, 1.0, 0.0)
+    near_equal(spring.x(0.0), 0.0, 0.001)
 }
 
 test "pulse_physics baseline smoke" {

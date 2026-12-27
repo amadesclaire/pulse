@@ -1,0 +1,42 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of `ClampedSimulation` from packages/flutter/lib/src/physics/clamped_simulation.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see THIRD_PARTY_NOTICES.md).
+//
+// Dart stores the wrapped `Simulation` by reference; Blood has no GC references, so the
+// inner simulation is stored behind a `std.Box<Simulation>` to break the
+// `ClampedSimulation <-> Simulation` size recursion (see simulation.blood).
+
+/// A simulation that applies limits to another simulation.
+@derive(Eq, Show)
+pub struct ClampedSimulation {
+    pub simulation: std.Box<Simulation>
+    pub x_min: f64
+    pub x_max: f64
+    pub dx_min: f64
+    pub dx_max: f64
+}
+
+/// `ClampedSimulation(simulation, {xMin: -inf, xMax: inf, dxMin: -inf, dxMax: inf})`.
+pub fn ClampedSimulation.new(move simulation: Simulation, x_min: f64 = std.f64.NEG_INFINITY, x_max: f64 = std.f64.INFINITY, dx_min: f64 = std.f64.NEG_INFINITY, dx_max: f64 = std.f64.INFINITY) -> ClampedSimulation {
+    assert x_max >= x_min
+    assert dx_max >= dx_min
+    ClampedSimulation { simulation: std.Box.new(simulation), x_min, x_max, dx_min, dx_max }
+}
+
+/// `clampDouble(simulation.x(time), xMin, xMax)`.
+pub fn ClampedSimulation.x(c: ClampedSimulation, time: f64) -> f64 {
+    clamp_double(Simulation.x(std.Box.view(c.simulation), time), c.x_min, c.x_max)
+}
+
+/// `clampDouble(simulation.dx(time), dxMin, dxMax)`.
+pub fn ClampedSimulation.dx(c: ClampedSimulation, time: f64) -> f64 {
+    clamp_double(Simulation.dx(std.Box.view(c.simulation), time), c.dx_min, c.dx_max)
+}
+
+/// The `isDone` logic is unaffected by the clamping; it reflects the underlying simulation.
+pub fn ClampedSimulation.is_done(c: ClampedSimulation, time: f64) -> bool {
+    Simulation.is_done(std.Box.view(c.simulation), time)
+}

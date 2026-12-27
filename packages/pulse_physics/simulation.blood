@@ -1,0 +1,60 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_physics
+
+// Port of the abstract `Simulation` base class from
+// packages/flutter/lib/src/physics/simulation.dart @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause, see THIRD_PARTY_NOTICES.md) as a closed tagged enum.
+//
+// Blood has no `dyn` trait objects, so the open `Simulation` interface becomes a closed
+// enum whose variants cover every concrete simulation. pulse_animation and scrolling
+// evaluate any simulation polymorphically through `Simulation.x`, `Simulation.dx`, and
+// `Simulation.is_done`. The `Clamped` variant recurses through `ClampedSimulation`
+// (which holds a `std.Box<Simulation>`), so the enum's size stays finite.
+
+/// The base class for all simulations (as a closed tagged enum).
+@derive(Eq, Show)
+pub enum Simulation {
+    Spring(SpringSimulation),
+    ScrollSpring(ScrollSpringSimulation),
+    Friction(FrictionSimulation),
+    BoundedFriction(BoundedFrictionSimulation),
+    Gravity(GravitySimulation),
+    Clamped(ClampedSimulation),
+}
+
+/// The position of the object in the simulation at the given time.
+pub fn Simulation.x(s: Simulation, time: f64) -> f64 {
+    match s {
+        .Spring(sim) => sim.x(time),
+        .ScrollSpring(sim) => sim.x(time),
+        .Friction(sim) => sim.x(time),
+        .BoundedFriction(sim) => sim.x(time),
+        .Gravity(sim) => sim.x(time),
+        .Clamped(sim) => sim.x(time),
+    }
+}
+
+/// The velocity of the object in the simulation at the given time.
+pub fn Simulation.dx(s: Simulation, time: f64) -> f64 {
+    match s {
+        .Spring(sim) => sim.dx(time),
+        .ScrollSpring(sim) => sim.dx(time),
+        .Friction(sim) => sim.dx(time),
+        .BoundedFriction(sim) => sim.dx(time),
+        .Gravity(sim) => sim.dx(time),
+        .Clamped(sim) => sim.dx(time),
+    }
+}
+
+/// Whether the simulation is "done" at the given time.
+pub fn Simulation.is_done(s: Simulation, time: f64) -> bool {
+    match s {
+        .Spring(sim) => sim.is_done(time),
+        .ScrollSpring(sim) => sim.is_done(time),
+        .Friction(sim) => sim.is_done(time),
+        .BoundedFriction(sim) => sim.is_done(time),
+        .Gravity(sim) => sim.is_done(time),
+        .Clamped(sim) => sim.is_done(time),
+    }
+}
