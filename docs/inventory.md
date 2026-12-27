@@ -52,11 +52,11 @@
 | Platform | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
 | macOS (`darwin/macos` + `darwin/common`) | 313 (shared darwin) | `embedders/pulse_macos_probe`, `embedders/pulse_macos` | T-003, T-010 | verified (host probe + Milestone 1 generic CoreGraphics/CoreText DisplayList rasterizer, AppKit `NSWindow`/`NSView`, pointer ring, `NSAccessibility` bridge & ValueChanged notifications; Metal GPU & keyboard/IME plugins pending) | [T-003.md](evidence/T-003.md), [T-010.md](evidence/T-010.md) |
-| iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | T-031 | scaffolded | — |
+| iOS (`darwin/ios`) | (in darwin) | `embedders/pulse_ios` | T-031 | verified (UIKit touch/safe-area/trait/VoiceOver/accessibility bridge, `IosEmbedderHost`, Obj-C `PulseIosViewController` + Simulator smoke app; live device runtime untested) | [T-031.md](evidence/T-031.md) |
 | Web (`web_sdk` + `skwasm`) | 50 | `embedders/pulse_web` | T-024 | verified (`@export` Web/Wasm ABI, `WebSurfaceHost`, Canvas2D/DOM ARIA runner `index.html` + `pulse_host.js`; temporary C state slot `native/slot.c` bridged & tracked; live browser run untested) | [T-024.md](evidence/T-024.md) |
 | Linux (`linux`) | 220 | `embedders/pulse_linux` | T-029 | scaffolded | — |
 | Windows (`windows`) | 187 | `embedders/pulse_windows` | T-030 | verified (Win32 VK keymap, DPI scaling, UIA a11y mapper, `WindowsEmbedderHost`, Win32/DIBSection C host; live Windows host runtime untested on macOS) | [T-030.md](evidence/T-030.md) |
-| Android (`android`) | 367 | `embedders/pulse_android` | T-031 | scaffolded | — |
+| Android (`android`) | 367 | `embedders/pulse_android` | T-031 | verified (Android `MotionEvent`/`KeyEvent`/Back/TalkBack `AccessibilityEvent` bridge, `AndroidEmbedderHost`, JNI `pulse_jni.c` + Kotlin `PulseActivity`/`SurfaceMapping`; live Android runtime untested on macOS) | [T-031.md](evidence/T-031.md) |
 | C Embedder API (`embedder`) | 108 | `embedders/pulse_embedder_abi` | T-025 | verified (`@export` C Embedder ABI, `--emit staticlib --emit-header`, verified end-to-end with `clang` C host binary; temporary C state store tracked) | [T-025.md](evidence/T-025.md) |
 
 ## 5. Reference Fixtures & Benchmarks
