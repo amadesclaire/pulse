@@ -7,13 +7,20 @@
     html, body { margin: 0; background: #111; color: #eee; font: 14px/1.4 sans-serif; }
     #stage { position: relative; width: 800px; height: 600px; margin: 16px; }
     canvas { display: block; width: 800px; height: 600px; background: #fff; touch-action: none; }
+    /* Flutter web GestureMode.pointerEvents: semantics overlay does not steal
+       canvas hits. Assistive-tech activation uses click / Enter / Space on the
+       mirrored role=button nodes (tappable.dart Tappable). */
     #semantics { position: absolute; inset: 0; pointer-events: none; }
     #semantics [role="button"] {
       position: absolute;
-      pointer-events: auto;
+      pointer-events: none;
       color: transparent;
       background: transparent;
       border: 0;
+    }
+    #semantics [role="button"]:focus {
+      outline: 2px solid #4c8dff;
+      outline-offset: 2px;
     }
     #status { margin: 0 16px 16px; }
   </style>

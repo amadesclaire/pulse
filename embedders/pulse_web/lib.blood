@@ -3,6 +3,8 @@ namespace pulse_web
 // T-024 WebAssembly embedder ABI. Host state is a std.hot HostSnap box whose
 // handle lives in native/slot.c: Blood 0.0.24 has no mutable globals, @export
 // functions cannot capture state, and CounterApp is not Storable.
+// Temporary C bridge: T-029 replaces native/slot.c once Blood has mutable
+// module globals or opaque ABI handles.
 
 extern service PulseWebSlot {
     fn load() -> u64 = "pulse_web_slot_load"
@@ -11,22 +13,6 @@ extern service PulseWebSlot {
 
 priv fn current_handle() -> u64 needs { PulseWebSlot } {
     PulseWebSlot.load()
-}
-
-priv fn load_snap(raw: u64) -> HostSnap {
-    std.hot.with_box<HostSnap, HostSnap>(raw, { snap => snap.clone() })
-}
-
-priv fn store_snap(raw: u64, move snap: HostSnap) {
-    let _stored = std.hot.with_box_mut<HostSnap, i32>(raw, { mut slot =>
-        slot.width = snap.width
-        slot.height = snap.height
-        slot.log = snap.log.clone()
-        slot.pixels = snap.pixels.clone()
-        slot.hash = snap.hash
-        slot.semantics_json = snap.semantics_json.clone()
-        0
-    })
 }
 
 @export("pulse_web_init") pub fn pulse_web_init(width: u32, height: u32) -> i32 needs { PulseWebSlot } {
@@ -67,10 +53,13 @@ priv fn store_snap(raw: u64, move snap: HostSnap) {
     if raw == 0 {
         return ERR_NOT_INIT
     }
-    let snap = load_snap(raw)
-    snap.log.push(HostCmd.Pointer { phase, x, y, timestamp_us })
-    store_snap(raw, move snap)
-    0
+    std.hot.with_box_mut<HostSnap, i32>(raw, { mut snap =>
+        snap.inflight.push(HostCmd.Pointer { phase, x, y, timestamp_us })
+        snap.last_x = x
+        snap.last_y = y
+        snap.gesture_dirty = true
+        0
+    })
 }
 
 @export("pulse_web_pump_frame") pub fn pulse_web_pump_frame(dt_us: i64) -> i32 needs { PulseWebSlot } {
@@ -78,22 +67,39 @@ priv fn store_snap(raw: u64, move snap: HostSnap) {
     if raw == 0 {
         return ERR_NOT_INIT
     }
-    let snap = load_snap(raw)
-    let result = try {
-        let host = replay_host(snap)?
-        if !host.app.has_scheduled_frame() {
+    let work = std.hot.with_box<HostSnap, HostWork>(raw, { snap => snap.work() })
+    let clock = work.clock_us + dt_us
+    if !work.needs_rebuild() {
+        return std.hot.with_box_mut<HostSnap, i32>(raw, { mut snap =>
+            snap.clock_us = clock
             0
-        } else {
-            let painted = host.pump_frame(dt_us)?
+        })
+    }
+    let result = try {
+        let host = restore_host(work)?
+        let painted = host.pump_frame(dt_us)?
+        let count = host.app.count()
+        let trimmed = trim_completed_gesture(work.inflight)
+        let pixels = host.surface.pixels.clone()
+        let hash = host.hash
+        let json = host.semantics_json.clone()
+        let laid_out = work.laid_out || painted == 1
+        std.hot.with_box_mut<HostSnap, i32>(raw, { mut snap =>
+            snap.clock_us = clock
+            snap.count = count
+            snap.inflight = trimmed.clone()
+            snap.gesture_dirty = false
             if painted == 1 {
-                snap.log.push(HostCmd.Pump { dt_us })
-                snap.pixels = host.surface.pixels.clone()
-                snap.hash = host.hash
-                snap.semantics_json = host.semantics_json.clone()
-                store_snap(raw, move snap)
+                snap.pixels = pixels.clone()
+                snap.hash = hash
+                snap.semantics_json = json.clone()
+                snap.painted_count = count
+                snap.laid_out = true
+            } else if laid_out {
+                snap.laid_out = true
             }
             painted
-        }
+        })
     } catch {
         pulse_foundation.FoundationError.InvalidArgument => ERR_FRAME,
         pulse_foundation.FoundationError.InvalidState => ERR_FRAME,

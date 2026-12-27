@@ -4,6 +4,14 @@
 // the semantics JSON into accessible DOM buttons.
 // Flutter counterpart: engine/src/flutter/lib/web_ui/lib/src/engine/pointer_binding.dart
 // and semantics/tappable.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Wasm load assumptions (unverified on this host: Apple Clang has no wasm32
+// backend and wasm-ld is absent):
+//   blood guide ffi lists `--export-memory` as a wasm ld_flags value; this
+//   toolchain rejects `blood build --export-memory` as an unknown flag.
+//   instantiateStreaming(response, {}) needs blood_alloc / blood_free / memory
+//   from the module; slot.c is linked into the same module, so an empty import
+//   object may suffice. Neither assumption was executed here.
 
 (function () {
   const WIDTH = 800;
@@ -12,6 +20,7 @@
   const semanticsRoot = document.getElementById("semantics");
   const status = document.getElementById("status");
   const ctx = canvas.getContext("2d");
+  let hostExports = null;
 
   function setStatus(text) {
     status.textContent = text;
@@ -60,6 +69,24 @@
     ctx.putImageData(image, 0, 0);
   }
 
+  function sendTapAt(e, x, y) {
+    const ts = BigInt(Math.round(performance.now() * 1000));
+    e.pulse_web_pointer_event(0, x, y, ts);
+    e.pulse_web_pointer_event(2, x, y, ts + 1n);
+  }
+
+  function buttonCenter(node) {
+    const r = node.rect || {};
+    const left = r.left || 0;
+    const top = r.top || 0;
+    const right = r.right || 0;
+    const bottom = r.bottom || 0;
+    return {
+      x: (left + right) / 2,
+      y: (top + bottom) / 2,
+    };
+  }
+
   function mirrorSemantics(e) {
     const bytes = copyOut(e, e.pulse_web_copy_semantics_json, 256);
     const json = new TextDecoder().decode(bytes);
@@ -85,6 +112,22 @@
       el.style.top = (r.top || 0) + "px";
       el.style.width = Math.max(0, (r.right || 0) - (r.left || 0)) + "px";
       el.style.height = Math.max(0, (r.bottom || 0) - (r.top || 0)) + "px";
+      const center = buttonCenter(node);
+      const activate = (ev) => {
+        if (ev) {
+          ev.preventDefault();
+        }
+        if (!hostExports) {
+          return;
+        }
+        sendTapAt(hostExports, center.x, center.y);
+      };
+      el.addEventListener("click", activate);
+      el.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          activate(ev);
+        }
+      });
       semanticsRoot.appendChild(el);
     }
   }
@@ -121,6 +164,10 @@
     }
     const { instance } = await WebAssembly.instantiateStreaming(response, {});
     const e = wasmExports(instance);
+    if (!e.memory) {
+      throw new Error("pulse_web.wasm did not export memory");
+    }
+    hostExports = e;
     const rc = e.pulse_web_init(WIDTH, HEIGHT) | 0;
     if (rc !== 0) {
       throw new Error("pulse_web_init failed: " + rc);

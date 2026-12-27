@@ -37,6 +37,19 @@ test "web ABI: init, first frame, counter tap, outside tap, truncation" {
 
         assert pulse_web_pump_frame(16000) == 0
         assert pulse_web_surface_hash() == hash0
+        json_cap = 64
+        let json_idle = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json_idle == json0
 
         assert pulse_web_pointer_event(0, 400.0, 307.0, 1000) == 0
         assert pulse_web_pointer_event(2, 400.0, 307.0, 2000) == 0
@@ -94,6 +107,10 @@ test "web ABI: cancel and move do not increment; invalid init rejected" {
     provide { PulseWebSlot } {
         assert pulse_web_init(0, 600) < 0
         assert pulse_web_init(800, 0) < 0
+        assert pulse_web_surface_width() == 0
+        assert pulse_web_pump_frame(16000) < 0
+        assert pulse_web_pointer_event(0, 400.0, 307.0, 1) < 0
+
         assert pulse_web_init(800, 600) == 0
         assert pulse_web_pump_frame(16000) == 1
         let hash0 = pulse_web_surface_hash()
@@ -132,5 +149,129 @@ test "web ABI: cancel and move do not increment; invalid init rejected" {
         assert json_after == json0
 
         assert pulse_web_pointer_event(9, 400.0, 307.0, 40) < 0
+    }
+}
+
+test "web ABI: drag away, idle clock, re-init, and repeated taps stay bounded" {
+    provide { PulseWebSlot } {
+        assert pulse_web_init(800, 600) == 0
+        assert pulse_web_pump_frame(16000) == 1
+        let hash0 = pulse_web_surface_hash()
+
+        let json_cap: u64 = 64
+        let json0 = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json0.contains("0")
+
+        // Press on the button, drag past touch slop to (700, 550), release:
+        // Flutter tap does not fire, so the counter stays 0.
+        assert pulse_web_pointer_event(0, 400.0, 307.0, 1000) == 0
+        assert pulse_web_pointer_event(1, 700.0, 550.0, 1500) == 0
+        assert pulse_web_pointer_event(2, 700.0, 550.0, 2000) == 0
+        assert pulse_web_pump_frame(16000) == 0
+        assert pulse_web_surface_hash() == hash0
+        json_cap = 64
+        let json_drag = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json_drag == json0
+
+        // Idle frames must keep the live clock moving without changing pixels.
+        let idle: u64 = 0
+        while idle < 8 {
+            assert pulse_web_pump_frame(16000) == 0
+            idle = idle + 1
+        }
+        assert pulse_web_surface_hash() == hash0
+
+        // 25 taps with moves in between, then idle frames. Count must be 25
+        // and later taps must still land; cost must not grow with history.
+        let tap: u64 = 0
+        let ts: i64 = 3000
+        while tap < 25 {
+            let m: u64 = 0
+            while m < 4 {
+                assert pulse_web_pointer_event(1, 400.0, 307.0, ts) == 0
+                ts = ts + 100
+                m = m + 1
+            }
+            assert pulse_web_pointer_event(0, 400.0, 307.0, ts) == 0
+            ts = ts + 100
+            assert pulse_web_pointer_event(2, 400.0, 307.0, ts) == 0
+            ts = ts + 100
+            assert pulse_web_pump_frame(16000) == 1
+            tap = tap + 1
+        }
+        json_cap = 64
+        let json25 = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json25.contains("25")
+        let hash25 = pulse_web_surface_hash()
+        assert hash25 != hash0
+
+        idle = 0
+        while idle < 12 {
+            assert pulse_web_pump_frame(16000) == 0
+            idle = idle + 1
+        }
+        assert pulse_web_surface_hash() == hash25
+        json_cap = 64
+        let json_idle25 = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json_idle25 == json25
+
+        // Re-init drops the previous slot contents and paints the first frame again.
+        assert pulse_web_init(800, 600) == 0
+        assert pulse_web_pump_frame(16000) == 1
+        assert pulse_web_surface_hash() == hash0
+        json_cap = 64
+        let json_reset = loop {
+            let buf = Vec.filled<u8>(json_cap, 0)
+            let n = pulse_web_copy_semantics_json(mut std.Vec.view_of_mut(mut buf))
+            assert n >= 0
+            let needed = n.to_u64()
+            if needed > json_cap {
+                json_cap = needed
+                continue
+            }
+            break std.text.from_utf8(std.Vec.slice(buf, 0, needed)) ?? ""
+        }
+        assert json_reset.contains("0")
+        assert json_reset == json0
     }
 }
