@@ -1,11 +1,109 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
 namespace pulse_scrolling
 
-/// Placeholder marker replaced by T-022 (ScrollPhysics, ScrollPosition, ScrollController, SliverConstraints/Geometry, virtualized ListView).
-pub fn package_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+@derive(Copy, Eq, Show)
+pub enum ScrollDirection { Idle, Forward, Reverse }
+
+@derive(Copy, Eq, Show)
+pub enum ScrollPhysicsKind { Clamping, Bouncing, NeverScrollable }
+
+@derive(Copy, Eq, Show)
+pub struct ScrollMetrics {
+    pub min_scroll_extent: f64
+    pub max_scroll_extent: f64
+    pub pixels: f64
+    pub viewport_dimension: f64
+    pub axis_direction: pulse_rendering.Axis
 }
 
-test "pulse_scrolling baseline smoke" {
-    assert package_ready()
+pub fn ScrollMetrics.extent_before(m: ScrollMetrics) -> f64 {
+    std.f64.max(m.pixels - m.min_scroll_extent, 0.0)
 }
+
+pub fn ScrollMetrics.extent_after(m: ScrollMetrics) -> f64 {
+    std.f64.max(m.max_scroll_extent - m.pixels, 0.0)
+}
+
+pub fn ScrollMetrics.at_edge(m: ScrollMetrics) -> bool {
+    m.pixels == m.min_scroll_extent || m.pixels == m.max_scroll_extent
+}
+
+pub fn ScrollMetrics.out_of_range(m: ScrollMetrics) -> bool {
+    m.pixels < m.min_scroll_extent || m.pixels > m.max_scroll_extent
+}
+
+fn outside(m: ScrollMetrics) -> f64 {
+    std.f64.max(0.0, std.f64.max(m.min_scroll_extent - m.pixels, m.pixels - m.max_scroll_extent))
+}
+
+pub fn ScrollMetrics.extent_inside(m: ScrollMetrics) -> f64 {
+    std.f64.max(0.0, m.viewport_dimension - outside(m))
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScrollNotification {
+    ScrollStart { metrics: ScrollMetrics },
+    ScrollUpdate { metrics: ScrollMetrics, delta: f64 },
+    Overscroll { metrics: ScrollMetrics, overscroll: f64 },
+    ScrollEnd { metrics: ScrollMetrics },
+}
+
+@derive(Copy, Eq, Show)
+pub struct ScrollPhysics {
+    pub kind: ScrollPhysicsKind
+}
+
+pub fn ScrollPhysics.new(kind: ScrollPhysicsKind) -> ScrollPhysics { ScrollPhysics { kind } }
+
+pub fn friction_factor(fraction: f64) -> f64 {
+    let remaining = 1.0 - fraction
+    0.52 * remaining * remaining
+}
+
+pub fn ScrollPhysics.apply_physics_to_user_offset(p: ScrollPhysics, m: ScrollMetrics, offset: f64) -> f64 {
+    if p.kind == .NeverScrollable { return 0.0 }
+    if p.kind != .Bouncing || !m.out_of_range() { return offset }
+    if m.viewport_dimension <= 0.0 { return 0.0 }
+    let distance = outside(m)
+    let easing = if m.pixels < m.min_scroll_extent { offset < 0.0 } else { offset > 0.0 }
+    let amount = std.f64.abs(offset)
+    let tension = if easing { distance - amount } else { distance }
+    let gamma = friction_factor(tension / m.viewport_dimension)
+    if gamma == 0.0 || amount < distance / gamma { return offset * gamma }
+    std.f64.copysign(distance + (amount - distance / gamma), offset)
+}
+
+pub fn ScrollPhysics.apply_boundary_conditions(p: ScrollPhysics, m: ScrollMetrics, value: f64) -> f64 {
+    if p.kind == .Bouncing { return 0.0 }
+    // Permit recovery from an existing overscroll without forcing a jump.
+    let low = std.f64.min(m.min_scroll_extent, m.pixels)
+    let high = std.f64.max(m.max_scroll_extent, m.pixels)
+    value - std.f64.clamp(value, low, high)
+}
+
+// Flutter toleranceFor at devicePixelRatio 1.
+const SCROLL_TOLERANCE: pulse_physics.Tolerance = pulse_physics.Tolerance { distance: 1.0, velocity: 20.0, time: 0.001 }
+
+fn spring_back(start: f64, end: f64, velocity: f64) -> pulse_physics.Simulation {
+    let spring = pulse_physics.SpringDescription.with_damping_ratio(0.5, 100.0, 1.1)
+    .ScrollSpring(pulse_physics.ScrollSpringSimulation.new(spring, start, end, velocity, SCROLL_TOLERANCE))
+}
+
+pub fn ScrollPhysics.create_ballistic_simulation(p: ScrollPhysics, m: ScrollMetrics, velocity: f64) -> Option<pulse_physics.Simulation> {
+    if p.kind == .NeverScrollable { return .None }
+    let low = m.min_scroll_extent
+    let high = m.max_scroll_extent
+    if m.out_of_range() {
+        let speed = if p.kind == .Bouncing { velocity } else { std.f64.min(0.0, velocity) }
+        return .Some(spring_back(m.pixels, std.f64.clamp(m.pixels, low, high), speed))
+    }
+    if std.f64.abs(velocity) < SCROLL_TOLERANCE.velocity { return .None }
+    if p.kind == .Bouncing {
+        return .Some(.Friction(pulse_physics.FrictionSimulation.new(0.135, m.pixels, velocity, SCROLL_TOLERANCE)))
+    }
+    if (velocity > 0.0 && m.pixels >= high) || (velocity < 0.0 && m.pixels <= low) { return .None }
+    .Some(.BoundedFriction(pulse_physics.BoundedFrictionSimulation.new(0.135, m.pixels, velocity, low, high)))
+}
+
+pub fn package_ready() -> bool { friction_factor(0.0) == 0.52 }

@@ -1,0 +1,178 @@
+// Copyright 2014 The Flutter Authors. All rights reserved.
+// Adapted for Pulse under LICENSE.flutter.
+namespace pulse_scrolling
+
+enum Activity {
+    Idle,
+    Drag,
+    Driven { from: f64, to: f64, seconds: f64, curve: pulse_animation.Curve },
+    Ballistic(pulse_physics.Simulation),
+}
+
+pub struct ScrollPosition {
+    pub metrics: ScrollMetrics
+    pub physics: ScrollPhysics
+    pub direction: ScrollDirection = .Idle
+    priv activity: Activity = .Idle
+    priv origin: Option<pulse_foundation.Duration> = .None
+    priv pending: Vec<ScrollNotification>
+}
+
+pub fn ScrollPosition.new(initial_scroll_offset: f64, physics: ScrollPhysics, viewport_dimension: f64, max_scroll_extent: f64) -> ScrollPosition {
+    assert viewport_dimension >= 0.0 && max_scroll_extent >= 0.0
+    let metrics = ScrollMetrics {
+        min_scroll_extent: 0.0, max_scroll_extent, pixels: initial_scroll_offset,
+        viewport_dimension, axis_direction: .Vertical
+    }
+    ScrollPosition { metrics, physics, pending: Vec.new<ScrollNotification>() }
+}
+
+pub fn ScrollPosition.is_scrolling(p: ScrollPosition) -> bool {
+    if p.activity is .Idle { return false }
+    true
+}
+
+fn begin(mut p: ScrollPosition, move activity: Activity) {
+    if !p.is_scrolling() { p.pending.push(.ScrollStart { metrics: p.metrics }) }
+    p.activity = move activity
+    p.origin = .None
+    p.direction = .Idle
+}
+
+fn finish(mut p: ScrollPosition) {
+    if p.is_scrolling() { p.pending.push(.ScrollEnd { metrics: p.metrics }) }
+    p.activity = .Idle
+    p.direction = .Idle
+    p.origin = .None
+}
+
+pub fn ScrollPosition.take_notifications(mut p: ScrollPosition) -> Vec<ScrollNotification> {
+    std.mem.take(mut p.pending)
+}
+
+fn set_pixels(mut p: ScrollPosition, value: f64) -> bool {
+    let excess = p.physics.apply_boundary_conditions(p.metrics, value)
+    let next = value - excess
+    let delta = next - p.metrics.pixels
+    if delta != 0.0 {
+        p.metrics.pixels = next
+        p.pending.push(.ScrollUpdate { metrics: p.metrics, delta })
+    }
+    if excess != 0.0 { p.pending.push(.Overscroll { metrics: p.metrics, overscroll: excess }) }
+    excess != 0.0
+}
+
+pub fn ScrollPosition.jump_to(mut p: ScrollPosition, value: f64) -> Vec<ScrollNotification> {
+    finish(mut p)
+    let delta = value - p.metrics.pixels
+    if delta != 0.0 {
+        p.metrics.pixels = value
+        p.pending.push(.ScrollStart { metrics: p.metrics })
+        p.pending.push(.ScrollUpdate { metrics: p.metrics, delta })
+        p.pending.push(.ScrollEnd { metrics: p.metrics })
+    }
+    if p.physics.create_ballistic_simulation(p.metrics, 0.0) is .Some(sim) {
+        begin(mut p, .Ballistic(sim.clone()))
+    }
+    p.take_notifications()
+}
+
+pub fn ScrollPosition.apply_user_drag(mut p: ScrollPosition, delta: f64) -> Vec<ScrollNotification> {
+    if delta != 0.0 && p.physics.kind != .NeverScrollable {
+        begin(mut p, .Drag)
+        p.direction = if delta > 0.0 { .Forward } else { .Reverse }
+        let target = p.metrics.pixels - p.physics.apply_physics_to_user_offset(p.metrics, delta)
+        set_pixels(mut p, target)
+    }
+    p.take_notifications()
+}
+
+pub fn ScrollPosition.animate_to(mut p: ScrollPosition, mut s: pulse_scheduler.SchedulerBinding, to: f64, duration: pulse_foundation.Duration, curve: pulse_animation.Curve) {
+    assert duration.in_microseconds > 0
+    let seconds = duration.in_microseconds.to_f64() / 1000000.0
+    let from = p.metrics.pixels
+    begin(mut p, .Driven { from, to, seconds, curve: curve.clone() })
+    s.schedule_frame()
+}
+
+pub fn ScrollPosition.start_fling(mut p: ScrollPosition, mut s: pulse_scheduler.SchedulerBinding, velocity: f64) -> bool {
+    if p.physics.create_ballistic_simulation(p.metrics, velocity) is .Some(sim) {
+        begin(mut p, .Ballistic(sim.clone()))
+        s.schedule_frame()
+        return true
+    }
+    finish(mut p)
+    false
+}
+
+// Sample the spring relative to the exact edge crossing, even on a late frame.
+fn sample_ballistic(sim: pulse_physics.Simulation, m: ScrollMetrics, t: f64) -> (f64, bool) {
+    if sim is .Friction(f) {
+        let edge = if f.dx(0.0) > 0.0 { m.max_scroll_extent } else { m.min_scroll_extent }
+        let crossing = f.time_at_x(edge)
+        if std.f64.is_finite(crossing) {
+            if t <= crossing { return (f.x(t), false) }
+            let spring = spring_back(edge, edge, std.f64.min(5000.0, f.dx(crossing)))
+            return (spring.x(t - crossing), spring.is_done(t - crossing))
+        }
+    }
+    if sim is .BoundedFriction(b) {
+        // BoundedFriction also reports done at the departure edge on frame zero.
+        return (b.x(t), t > 0.0 && (b.is_done(t) || std.f64.abs(b.dx(t)) < SCROLL_TOLERANCE.velocity))
+    }
+    (sim.x(t), sim.is_done(t))
+}
+
+pub fn ScrollPosition.tick(mut p: ScrollPosition, mut s: pulse_scheduler.SchedulerBinding, frame_timestamp: pulse_foundation.Duration) -> Vec<ScrollNotification> {
+    if p.activity is .Idle | .Drag { return p.take_notifications() }
+    if p.origin is .None { p.origin = .Some(frame_timestamp) }
+    let start = p.origin.unwrap_or(frame_timestamp)
+    let t = std.f64.max(0.0, frame_timestamp.sub(start).in_microseconds.to_f64() / 1000000.0)
+    let (value, done) = match p.activity {
+        .Driven { from, to, seconds, curve } => {
+            let fraction = std.f64.min(1.0, t / seconds)
+            let target = if fraction == 1.0 { to } else { from + (to - from) * curve.transform(fraction) }
+            (target, fraction == 1.0)
+        },
+        .Ballistic(sim) => sample_ballistic(sim, p.metrics, t),
+        _ => (p.metrics.pixels, true),
+    }
+    let blocked = set_pixels(mut p, value)
+    if blocked || done {
+        if p.activity is .Driven && p.metrics.out_of_range() {
+            p.start_fling(mut s, 0.0)
+        } else { finish(mut p) }
+    }
+    if p.is_scrolling() { s.schedule_frame() }
+    p.take_notifications()
+}
+
+pub struct ScrollController {
+    pub position: ScrollPosition
+}
+
+pub fn ScrollController.new(initial_scroll_offset: f64, physics: ScrollPhysics, viewport_dimension: f64, max_scroll_extent: f64) -> ScrollController {
+    ScrollController { position: ScrollPosition.new(initial_scroll_offset, physics, viewport_dimension, max_scroll_extent) }
+}
+
+pub fn ScrollController.jump_to(mut c: ScrollController, value: f64) -> Vec<ScrollNotification> {
+    c.position.jump_to(value)
+}
+
+pub fn ScrollController.animate_to(mut c: ScrollController, mut s: pulse_scheduler.SchedulerBinding, to: f64, duration: pulse_foundation.Duration, curve: pulse_animation.Curve) {
+    c.position.animate_to(mut s, to, duration, curve)
+}
+
+pub fn ScrollController.apply_user_drag(mut c: ScrollController, delta: f64) -> Vec<ScrollNotification> {
+    c.position.apply_user_drag(delta)
+}
+
+pub fn ScrollController.start_fling(mut c: ScrollController, mut s: pulse_scheduler.SchedulerBinding, velocity: f64) -> bool {
+    c.position.start_fling(mut s, velocity)
+}
+
+pub fn ScrollController.tick(mut c: ScrollController, mut s: pulse_scheduler.SchedulerBinding, frame_timestamp: pulse_foundation.Duration) -> Vec<ScrollNotification> {
+    c.position.tick(mut s, frame_timestamp)
+}
+
+pub fn ScrollController.is_scrolling(c: ScrollController) -> bool { c.position.is_scrolling() }
