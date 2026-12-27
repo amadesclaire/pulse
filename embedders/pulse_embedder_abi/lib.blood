@@ -1,11 +1,347 @@
 namespace pulse_embedder_abi
 
-/// Placeholder marker replaced by T-025 (Cross-platform C Embedder ABI matching Flutter embedder.h).
-pub fn abi_ready() -> bool {
-    let _o = pulse_geometry.OFFSET_ZERO
-    true
+// Cross-platform C embedder ABI matching Flutter
+// engine/src/flutter/shell/platform/embedder/embedder.h architecture:
+// a host creates an engine handle, sends pointer events, pumps frames, reads
+// the software-rasterized surface and semantics tree, exchanges platform
+// messages, then destroys the handle.
+//
+// Blood 0.0.24 has no module-level mutable bindings, and `provide` inside an
+// `@export` is per-call. Live handle state therefore lives in native/store.c.
+// Each pump rebuilds the engine from that log through the real
+// pulse_widgets layout / hit-test / gesture / paint / semantics pipeline and
+// the pulse_rasterizer software rasterizer.
+
+pub const PHASE_CANCEL: i32 = 0
+pub const PHASE_UP: i32 = 1
+pub const PHASE_DOWN: i32 = 2
+pub const PHASE_MOVE: i32 = 3
+pub const PHASE_ADD: i32 = 4
+pub const PHASE_REMOVE: i32 = 5
+pub const PHASE_HOVER: i32 = 6
+
+pub const ERR_INVALID_HANDLE: i32 = -1
+pub const ERR_INVALID_ARGS: i32 = -2
+pub const ERR_INTERNAL: i32 = -3
+pub const ERR_NOT_HANDLED: i32 = -4
+
+/// Binary channel with a registered echo handler (BinaryMessenger round-trip probe).
+pub const ECHO_CHANNEL: str = "pulse/echo"
+
+priv const OP_POINTER: i32 = 1
+priv const OP_PUMP: i32 = 2
+
+pub extern service StoreHost {
+    fn create(width: u32, height: u32) -> i32 = "pulse_embedder_store_create"
+    fn alive(handle: i32) -> i32 = "pulse_embedder_store_alive"
+    fn width(handle: i32) -> u32 = "pulse_embedder_store_width"
+    fn height(handle: i32) -> u32 = "pulse_embedder_store_height"
+    fn append_pointer(handle: i32, phase: i32, x: f64, y: f64, timestamp_us: i64) -> i32 = "pulse_embedder_store_append_pointer"
+    fn append_pump(handle: i32, dt_us: i64) -> i32 = "pulse_embedder_store_append_pump"
+    fn op_count(handle: i32) -> u64 = "pulse_embedder_store_op_count"
+    fn op_kind(handle: i32, index: u64) -> i32 = "pulse_embedder_store_op_kind"
+    fn op_phase(handle: i32, index: u64) -> i32 = "pulse_embedder_store_op_phase"
+    fn op_x(handle: i32, index: u64) -> f64 = "pulse_embedder_store_op_x"
+    fn op_y(handle: i32, index: u64) -> f64 = "pulse_embedder_store_op_y"
+    fn op_ts(handle: i32, index: u64) -> i64 = "pulse_embedder_store_op_ts"
+    fn op_dt(handle: i32, index: u64) -> i64 = "pulse_embedder_store_op_dt"
+    fn set_frame(handle: i32, hash: u64, rgba: [u8], json: [u8]) -> i32 = "pulse_embedder_store_set_frame"
+    fn frame_ready(handle: i32) -> i32 = "pulse_embedder_store_frame_ready"
+    fn hash(handle: i32) -> u64 = "pulse_embedder_store_hash"
+    fn copy_rgba(handle: i32, mut out: [u8]) -> i32 = "pulse_embedder_store_copy_rgba"
+    fn copy_json(handle: i32, mut out: [u8]) -> i32 = "pulse_embedder_store_copy_json"
+    fn destroy(handle: i32) -> i32 = "pulse_embedder_store_destroy"
 }
 
-test "pulse_embedder_abi baseline smoke" {
-    assert abi_ready()
+priv fn echo_binary(move message: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    message
+}
+
+priv fn json_escape_into(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34)
+    for b in std.bytes.of_str(s) {
+        if b == 34 {
+            out.push_str("\\\"")
+        } else if b == 92 {
+            out.push_str("\\\\")
+        } else if b == 10 {
+            out.push_str("\\n")
+        } else if b == 13 {
+            out.push_str("\\r")
+        } else if b == 9 {
+            out.push_str("\\t")
+        } else if b < 32 {
+            out.push_str("\\u00")
+            let hi = b / 16
+            let lo = b % 16
+            out.push_byte(if hi < 10 { 48 + hi } else { 87 + hi })
+            out.push_byte(if lo < 10 { 48 + lo } else { 87 + lo })
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte(34)
+}
+
+priv fn semantics_json(update: pulse_semantics.SemanticsUpdate) -> Vec<u8> fails { std.Malformed } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"nodes\":[")
+    let first = true
+    for n in update.nodes {
+        if !first {
+            out.push_byte(44)
+        }
+        first = false
+        out.push_str("{\"id\":")
+        out.push_str("${n.id.raw}")
+        out.push_str(",\"label\":")
+        json_escape_into(mut out, n.label)
+        out.push_str(",\"value\":")
+        json_escape_into(mut out, n.value)
+        out.push_str(",\"hint\":")
+        json_escape_into(mut out, n.hint)
+        out.push_str(",\"is_button\":")
+        if n.flags.is_button {
+            out.push_str("true")
+        } else {
+            out.push_str("false")
+        }
+        out.push_str(",\"rect\":{\"left\":")
+        out.push_str("${n.rect.left}")
+        out.push_str(",\"top\":")
+        out.push_str("${n.rect.top}")
+        out.push_str(",\"right\":")
+        out.push_str("${n.rect.right}")
+        out.push_str(",\"bottom\":")
+        out.push_str("${n.rect.bottom}")
+        out.push_str("}}")
+    }
+    out.push_str("]}")
+    out.into_vec()
+}
+
+priv fn pointer_event(phase: i32, x: f64, y: f64, timestamp_us: i64, last: pulse_geometry.Offset) -> Option<pulse_gestures.PointerEvent> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let event = match phase {
+        0 => pulse_gestures.PointerEvent.cancel(1, pos),
+        1 => pulse_gestures.PointerEvent.up(1, pos),
+        2 => pulse_gestures.PointerEvent.down(1, pos),
+        3 => pulse_gestures.PointerEvent.move_ev(1, pos, pos.sub(last)),
+        _ => pulse_gestures.PointerEvent.down(1, pos),
+    }
+    if phase == PHASE_ADD || phase == PHASE_REMOVE || phase == PHASE_HOVER {
+        return .None
+    }
+    if phase < PHASE_CANCEL || phase > PHASE_MOVE {
+        return .None
+    }
+    .Some(pulse_gestures.PointerEvent {
+        timestamp: pulse_foundation.Duration.from_microseconds(timestamp_us),
+        ..event
+    })
+}
+
+priv fn raster_scene(dl: pulse_display_list.DisplayList, width: u32, height: u32) -> pulse_rasterizer.Surface {
+    let builder = pulse_compositor.SceneBuilder.new()
+    builder.add_picture(pulse_geometry.OFFSET_ZERO, dl.clone())
+    let scene = builder.build()
+    pulse_rasterizer.rasterize_scene(scene, width, height, pulse_display_list.COLOR_WHITE)
+}
+
+priv fn rebuild_and_cache(handle: i32) -> i32 needs { StoreHost } {
+    if StoreHost.alive(handle) == 0 {
+        return ERR_INVALID_HANDLE
+    }
+    let width = StoreHost.width(handle)
+    let height = StoreHost.height(handle)
+    let app = pulse_widgets.CounterApp.new()
+    app.binding.viewport_size = pulse_geometry.Size.new(width.to_f64(), height.to_f64())
+    let attached = try {
+        app.attach()?
+        true
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => false,
+        pulse_foundation.FoundationError.InvalidState => false,
+        pulse_foundation.FoundationError.NotFound => false,
+        pulse_foundation.FoundationError.Disposed => false,
+    }
+    if !attached {
+        return ERR_INTERNAL
+    }
+    let n = StoreHost.op_count(handle)
+    let last = pulse_geometry.OFFSET_ZERO
+    let painted = false
+    for i in 0..n {
+        let kind = StoreHost.op_kind(handle, i)
+        if kind == OP_POINTER {
+            let phase = StoreHost.op_phase(handle, i)
+            let x = StoreHost.op_x(handle, i)
+            let y = StoreHost.op_y(handle, i)
+            let ts = StoreHost.op_ts(handle, i)
+            if pointer_event(phase, x, y, ts, last) is .Some(event) {
+                let _taps = app.binding.handle_pointer_event(event)
+                last = pulse_geometry.Offset.new(x, y)
+            }
+        } else if kind == OP_PUMP {
+            let dt = StoreHost.op_dt(handle, i)
+            let before = app.binding.frame_number()
+            let pumped = try {
+                app.pump_frame(pulse_foundation.Duration.from_microseconds(dt))?
+                true
+            } catch {
+                pulse_foundation.FoundationError.InvalidArgument => false,
+                pulse_foundation.FoundationError.InvalidState => false,
+                pulse_foundation.FoundationError.NotFound => false,
+                pulse_foundation.FoundationError.Disposed => false,
+            }
+            if !pumped {
+                return ERR_INTERNAL
+            }
+            painted = app.binding.frame_number() > before
+            if painted {
+                let surface = raster_scene(app.last_display_list(), width, height)
+                let json = try {
+                    semantics_json(app.last_semantics())?
+                } catch {
+                    std.Malformed => Vec.new<u8>(),
+                }
+                if json.is_empty() {
+                    return ERR_INTERNAL
+                }
+                let stored = StoreHost.set_frame(handle, surface.fnv1a_hash(), surface.pixels.view_of(), json.view_of())
+                if stored < 0 {
+                    return stored
+                }
+            }
+        }
+    }
+    if painted { 1 } else { 0 }
+}
+
+pub fn create(width: u32, height: u32) -> i32 needs { StoreHost } {
+    if width == 0 || height == 0 {
+        return ERR_INVALID_ARGS
+    }
+    StoreHost.create(width, height)
+}
+
+pub fn send_pointer(handle: i32, phase: i32, x: f64, y: f64, timestamp_us: i64) -> i32 needs { StoreHost } {
+    if StoreHost.alive(handle) == 0 {
+        return ERR_INVALID_HANDLE
+    }
+    if phase < PHASE_CANCEL || phase > PHASE_HOVER {
+        return ERR_INVALID_ARGS
+    }
+    StoreHost.append_pointer(handle, phase, x, y, timestamp_us)
+}
+
+pub fn pump_frame(handle: i32, dt_us: i64) -> i32 needs { StoreHost } {
+    if StoreHost.alive(handle) == 0 {
+        return ERR_INVALID_HANDLE
+    }
+    let appended = StoreHost.append_pump(handle, dt_us)
+    if appended < 0 {
+        return appended
+    }
+    rebuild_and_cache(handle)
+}
+
+pub fn surface_hash(handle: i32) -> u64 needs { StoreHost } {
+    StoreHost.hash(handle)
+}
+
+pub fn copy_rgba(handle: i32, mut out: [u8]) -> i32 needs { StoreHost } {
+    StoreHost.copy_rgba(handle, mut out)
+}
+
+pub fn copy_semantics_json(handle: i32, mut out: [u8]) -> i32 needs { StoreHost } {
+    StoreHost.copy_json(handle, mut out)
+}
+
+pub fn send_platform_message(handle: i32, channel: [u8], payload: [u8], mut reply: [u8]) -> i32 needs { StoreHost } {
+    if StoreHost.alive(handle) == 0 {
+        return ERR_INVALID_HANDLE
+    }
+    let channel_name = try {
+        std.bytes.to_str(channel)?
+    } catch {
+        std.Malformed => "",
+    }
+    if channel_name.is_empty() {
+        return ERR_INVALID_ARGS
+    }
+    // BinaryMessenger analog: pulse_services.ChannelRouter records the send and
+    // dispatches the registered binary handler (Flutter BinaryMessenger.send).
+    let router = pulse_services.ChannelRouter.new()
+    // Only ECHO_CHANNEL has a handler; any other channel gets no reply, which
+    // embedder.h hosts observe as a null/"not implemented" response.
+    router.set_binary_message_handler(ECHO_CHANNEL.clone(), echo_binary)
+    let bytes = Vec.new<u8>()
+    for b in payload {
+        bytes.push(b)
+    }
+    match router.send(channel_name, .Some(move bytes)) {
+        .None => ERR_NOT_HANDLED,
+        .Some(out) => {
+            let need = out.len()
+            if reply.len() >= need {
+                for i in 0..need {
+                    reply[i] = out[i]
+                }
+            }
+            need.to_i32()
+        },
+    }
+}
+
+pub fn destroy(handle: i32) -> i32 needs { StoreHost } {
+    StoreHost.destroy(handle)
+}
+
+@export("pulse_embedder_create") pub fn pulse_embedder_create(width: u32, height: u32) -> i32 {
+    provide { StoreHost } {
+        create(width, height)
+    }
+}
+
+@export("pulse_embedder_send_pointer") pub fn pulse_embedder_send_pointer(handle: i32, phase: i32, x: f64, y: f64, timestamp_us: i64) -> i32 {
+    provide { StoreHost } {
+        send_pointer(handle, phase, x, y, timestamp_us)
+    }
+}
+
+@export("pulse_embedder_pump_frame") pub fn pulse_embedder_pump_frame(handle: i32, dt_us: i64) -> i32 {
+    provide { StoreHost } {
+        pump_frame(handle, dt_us)
+    }
+}
+
+@export("pulse_embedder_surface_hash") pub fn pulse_embedder_surface_hash(handle: i32) -> u64 {
+    provide { StoreHost } {
+        surface_hash(handle)
+    }
+}
+
+@export("pulse_embedder_copy_rgba") pub fn pulse_embedder_copy_rgba(handle: i32, mut out: [u8]) -> i32 {
+    provide { StoreHost } {
+        copy_rgba(handle, mut out)
+    }
+}
+
+@export("pulse_embedder_copy_semantics_json") pub fn pulse_embedder_copy_semantics_json(handle: i32, mut out: [u8]) -> i32 {
+    provide { StoreHost } {
+        copy_semantics_json(handle, mut out)
+    }
+}
+
+@export("pulse_embedder_send_platform_message") pub fn pulse_embedder_send_platform_message(handle: i32, channel: [u8], payload: [u8], mut reply: [u8]) -> i32 {
+    provide { StoreHost } {
+        send_platform_message(handle, channel, payload, mut reply)
+    }
+}
+
+@export("pulse_embedder_destroy") pub fn pulse_embedder_destroy(handle: i32) -> i32 {
+    provide { StoreHost } {
+        destroy(handle)
+    }
 }
