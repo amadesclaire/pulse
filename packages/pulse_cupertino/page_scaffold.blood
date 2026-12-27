@@ -1,0 +1,29 @@
+namespace pulse_cupertino
+
+// CupertinoPageScaffold: a page with an optional navigation bar above a content
+// child, filled with the scaffold background color.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/page_scaffold.dart  CupertinoPageScaffold:
+//     a DecoratedBox painted with `scaffoldBackgroundColor` (L90) with the
+//     navigation bar pinned to the top and the child below.
+//
+// Pulse builds a real `WidgetNode` tree: DecoratedBox(scaffold background) over a
+// full-height Column (cross-axis stretch) of `[navigationBar?, child]`.
+
+/// `CupertinoPageScaffold`: optional `navigation_bar` at the top, `child` below.
+pub fn cupertino_page_scaffold(navigation_bar: Option<pulse_widgets.WidgetNode>, child: pulse_widgets.WidgetNode, theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    if navigation_bar is .Some(nb) {
+        children.push(nb.clone())
+    }
+    children.push(child.clone())
+    let column = pulse_widgets.column(
+        pulse_rendering.MainAxisSize.Max,
+        pulse_rendering.MainAxisAlignment.Start,
+        pulse_rendering.CrossAxisAlignment.Stretch,
+        move children,
+    )
+    let background = pulse_rendering.BoxDecoration { color: .Some(theme.scaffold_background_color) }
+    pulse_widgets.decorated_box(background, column)
+}

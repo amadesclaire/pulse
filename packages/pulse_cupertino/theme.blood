@@ -1,0 +1,53 @@
+namespace pulse_cupertino
+
+// CupertinoThemeData: a simplified Pulse port of Flutter's `CupertinoThemeData`.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/theme.dart
+//     `_kDefaultTheme` (L22) defaults: primaryColor = CupertinoColors.systemBlue,
+//       scaffoldBackgroundColor = CupertinoColors.systemBackground,
+//       barBackgroundColor = withBrightness(color: Color(0xF0F9F9F9), darkColor: Color(0xF01D1D1D)),
+//       textTheme text color = CupertinoColors.label (light 0xFF000000, dark 0xFFFFFFFF).
+//
+// Pulse resolves each CupertinoDynamicColor to a single ARGB32 `Color` up front
+// (there is no BuildContext / MediaQuery brightness resolution yet), so the theme
+// carries the resolved light or dark value in a `brightness_dark` flag.
+
+/// iOS HIG styling for Cupertino widgets.
+@derive(Copy, Eq, Show)
+pub struct CupertinoThemeData {
+    /// True when the dark appearance is selected (Flutter `Brightness.dark`).
+    pub brightness_dark: bool
+    /// `primaryColor`: the tint used on interactive elements.
+    pub primary_color: pulse_display_list.Color
+    /// `scaffoldBackgroundColor`: the page background.
+    pub scaffold_background_color: pulse_display_list.Color
+    /// `barBackgroundColor`: the navigation bar background.
+    pub bar_background_color: pulse_display_list.Color
+    /// `textTheme.textStyle.color`: the primary text color.
+    pub text_color: pulse_display_list.Color
+}
+
+/// The light appearance (`CupertinoThemeData.light()`): white background,
+/// black text, `Color(0xF0F9F9F9)` bar, activeBlue tint.
+pub fn CupertinoThemeData.light() -> CupertinoThemeData {
+    CupertinoThemeData {
+        brightness_dark: false,
+        primary_color: ACTIVE_BLUE,
+        scaffold_background_color: SYSTEM_BACKGROUND,
+        bar_background_color: pulse_display_list.Color { value: 0xF0F9F9F9 },
+        text_color: LABEL,
+    }
+}
+
+/// The dark appearance (`CupertinoThemeData.dark()`): black background,
+/// white text, `Color(0xF01D1D1D)` bar, activeBlue tint.
+pub fn CupertinoThemeData.dark() -> CupertinoThemeData {
+    CupertinoThemeData {
+        brightness_dark: true,
+        primary_color: ACTIVE_BLUE,
+        scaffold_background_color: DARK_SYSTEM_BACKGROUND,
+        bar_background_color: pulse_display_list.Color { value: 0xF01D1D1D },
+        text_color: DARK_LABEL,
+    }
+}

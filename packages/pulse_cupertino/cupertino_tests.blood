@@ -1,0 +1,370 @@
+namespace pulse_cupertino
+
+// Behavioral widget tests for pulse_cupertino (T-021).
+//
+// Expected values come from:
+//   packages/flutter/lib/src/cupertino/colors.dart      CupertinoColors ARGB constants
+//   packages/flutter/lib/src/cupertino/theme.dart       CupertinoThemeData defaults
+//   packages/flutter/lib/src/cupertino/nav_bar.dart     _kNavBarPersistentHeight = 44.0
+//   packages/flutter/lib/src/cupertino/button.dart      kMinInteractiveDimensionCupertino = 44.0
+//   packages/flutter/lib/src/cupertino/switch.dart      _kTrackWidth = 51.0, _kTrackHeight = 31.0
+// @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter).
+// Switch tests pump through `WidgetsBinding.pump_frame` and inspect
+// `last_semantics()`. Flutter switch.dart L753 sets `Semantics(toggled: widget.value)`.
+// `WidgetKind.Semantics` has no `is_toggled` field, so these tests assert the
+// spoken `"on"`/`"off"` value the widget can actually write; they do not claim
+// `flags.is_toggled` is delivered.
+//
+// Viewport 800x600, dpr 1.0, flutter_test font metrics (each glyph is font_size x font_size).
+
+priv fn dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn rect(l: f64, t: f64, r: f64, b: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(l, t, r, b)
+}
+
+priv fn color(v: u32) -> pulse_display_list.Color {
+    pulse_display_list.Color { value: v }
+}
+
+// ---------------------------------------------------------------------------
+// Semantics / display-list inspection helpers
+// ---------------------------------------------------------------------------
+
+priv fn header_node(update: pulse_semantics.SemanticsUpdate) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.flags.is_header {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+priv fn button_node(update: pulse_semantics.SemanticsUpdate) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.flags.is_button {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+priv fn switch_node(update: pulse_semantics.SemanticsUpdate) -> Option<pulse_semantics.SemanticsData> {
+    for n in update.nodes {
+        if n.label == "Wi-Fi" {
+            return .Some(n.clone())
+        }
+    }
+    .None
+}
+
+/// True when any DrawRect / DrawRRect uses `color`.
+priv fn has_fill_color(dl: pulse_display_list.DisplayList, want: pulse_display_list.Color) -> bool {
+    for op in dl.ops {
+        if op is .DrawRect { paint, .. } {
+            if paint.color == want {
+                return true
+            }
+        }
+        if op is .DrawRRect { paint, .. } {
+            if paint.color == want {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// True when a white DrawRRect thumb of `size` x `size` is present
+/// (Flutter `_kThumbRadius = 14.0` → 28px diameter).
+priv fn has_white_thumb(dl: pulse_display_list.DisplayList, size: f64) -> bool {
+    for op in dl.ops {
+        if op is .DrawRRect { rrect, paint } {
+            if paint.color == pulse_display_list.COLOR_WHITE && rrect.width() == size && rrect.height() == size {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn down_up(mut b: pulse_widgets.WidgetsBinding, pos: pulse_geometry.Offset) -> Vec<pulse_widgets.ActionTap> {
+    let down = b.handle_pointer_event(pulse_gestures.PointerEvent.down(1, pos))
+    let up = b.handle_pointer_event(pulse_gestures.PointerEvent.up(1, pos))
+    let all = Vec.new<pulse_widgets.ActionTap>()
+    for e in down {
+        all.push(e.clone())
+    }
+    for e in up {
+        all.push(e.clone())
+    }
+    all
+}
+
+priv fn tap_kinds(events: Vec<pulse_widgets.ActionTap>) -> Vec<pulse_widgets.TapKind> {
+    let out = Vec.new<pulse_widgets.TapKind>()
+    for e in events {
+        out.push(e.kind)
+    }
+    out
+}
+
+priv fn tap_kind_list(xs: [pulse_widgets.TapKind]) -> Vec<pulse_widgets.TapKind> {
+    let out = Vec.new<pulse_widgets.TapKind>()
+    for x in xs {
+        out.push(x)
+    }
+    out
+}
+
+priv fn column_min(children: [pulse_widgets.WidgetNode]) -> pulse_widgets.WidgetNode {
+    let list = Vec.new<pulse_widgets.WidgetNode>()
+    for c in children {
+        list.push(c.clone())
+    }
+    pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Start, move list)
+}
+
+// ---------------------------------------------------------------------------
+// CupertinoColors
+// ---------------------------------------------------------------------------
+
+test "CupertinoColors match Flutter's exact ARGB constants" {
+    assert ACTIVE_BLUE == color(0xFF007AFF)
+    assert SYSTEM_GREEN == color(0xFF34C759)
+    assert SYSTEM_RED == color(0xFFFF3B30)
+    assert SYSTEM_GREY == color(0xFF8E8E93)
+    assert SYSTEM_BACKGROUND == color(0xFFFFFFFF)
+    assert DARK_SYSTEM_BACKGROUND == color(0xFF000000)
+    assert LABEL == color(0xFF000000)
+    assert DARK_LABEL == color(0xFFFFFFFF)
+    assert SEPARATOR == color(0x493C3C43)
+}
+
+// ---------------------------------------------------------------------------
+// CupertinoThemeData
+// ---------------------------------------------------------------------------
+
+test "CupertinoThemeData.light and dark resolve the expected colors" {
+    let light = CupertinoThemeData.light()
+    let dark = CupertinoThemeData.dark()
+
+    assert !light.brightness_dark
+    assert dark.brightness_dark
+    assert light.primary_color == ACTIVE_BLUE
+    assert dark.primary_color == ACTIVE_BLUE
+    assert light.scaffold_background_color == SYSTEM_BACKGROUND
+    assert dark.scaffold_background_color == DARK_SYSTEM_BACKGROUND
+    assert light.text_color == LABEL
+    assert dark.text_color == DARK_LABEL
+    assert light.bar_background_color == color(0xF0F9F9F9)
+    assert dark.bar_background_color == color(0xF01D1D1D)
+}
+
+// ---------------------------------------------------------------------------
+// CupertinoNavigationBar
+// ---------------------------------------------------------------------------
+
+test "navigation bar renders a 44px header with the title" {
+    let b = pulse_widgets.WidgetsBinding.new()
+    let theme = CupertinoThemeData.light()
+    let nav = cupertino_navigation_bar("Home", theme)
+    let scaffold = cupertino_page_scaffold(.Some(nav), pulse_widgets.text("content"), theme)
+    b.attach_root(scaffold)?
+    let frame = b.pump_frame(dt())?
+
+    let .Some(header) = header_node(frame.semantics_update) else {
+        assert false
+        return
+    }
+    assert header.flags.is_header
+    assert header.label == "Home"
+    assert header.rect == rect(0.0, 0.0, 800.0, 44.0)
+    assert header.rect.height() == 44.0
+    assert header.rect.width() == 800.0
+    // The bar paints its translucent background over the scaffold.
+    assert has_fill_color(frame.display_list, color(0xF0F9F9F9))
+}
+
+// ---------------------------------------------------------------------------
+// CupertinoButton
+// ---------------------------------------------------------------------------
+
+test "button has a 44px minimum tap target and fires a tap" {
+    let b = pulse_widgets.WidgetsBinding.new()
+    let theme = CupertinoThemeData.light()
+    let button = cupertino_button("Increment", 1, true, true, theme)
+    let scaffold = cupertino_page_scaffold(.None, column_min([button]), theme)
+    b.attach_root(scaffold)?
+    let frame = b.pump_frame(dt())?
+
+    let .Some(btn) = button_node(frame.semantics_update) else {
+        assert false
+        return
+    }
+    assert btn.flags.is_button
+    assert btn.flags.is_enabled
+    assert btn.rect.height() >= 44.0
+    assert btn.rect.width() >= 44.0
+    // Filled button paints the primary color.
+    assert has_fill_color(frame.display_list, ACTIVE_BLUE)
+
+    let center = btn.rect.center()
+    let events = down_up(mut b, center)
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    assert events[2].action_id == 1
+}
+
+test "disabled button is not a tap target and reports is_enabled false" {
+    let b = pulse_widgets.WidgetsBinding.new()
+    let theme = CupertinoThemeData.light()
+    let button = cupertino_button("Increment", 1, true, false, theme)
+    let scaffold = cupertino_page_scaffold(.None, column_min([button]), theme)
+    b.attach_root(scaffold)?
+    let frame = b.pump_frame(dt())?
+
+    let .Some(btn) = button_node(frame.semantics_update) else {
+        assert false
+        return
+    }
+    assert btn.flags.is_button
+    assert !btn.flags.is_enabled
+    assert !b.recognizer_live(1)
+    let events = down_up(mut b, btn.rect.center())
+    assert events.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// CupertinoSwitch
+// ---------------------------------------------------------------------------
+
+test "switch renders a 51x31 pill with a green active track and spoken on/off" {
+    let b = pulse_widgets.WidgetsBinding.new()
+    let theme = CupertinoThemeData.light()
+    b.attach_root(column_min([cupertino_switch(true, "Wi-Fi", 2, theme)]))?
+    let frame = b.pump_frame(dt())?
+
+    let .Some(sw) = switch_node(frame.semantics_update) else {
+        assert false
+        return
+    }
+    assert sw.rect == rect(0.0, 0.0, 51.0, 31.0)
+    assert sw.value == "on"
+    assert sw.label == "Wi-Fi"
+    assert has_fill_color(frame.display_list, SYSTEM_GREEN)
+    assert has_white_thumb(frame.display_list, 28.0)
+    // Binding snapshot matches the pumped frame (no post-processed clone).
+    let .Some(live) = switch_node(b.last_semantics()) else {
+        assert false
+        return
+    }
+    assert live.value == "on"
+    assert live.rect == sw.rect
+
+    // Off: grey track, "off" value, 28px thumb.
+    let b2 = pulse_widgets.WidgetsBinding.new()
+    b2.attach_root(column_min([cupertino_switch(false, "Wi-Fi", 2, theme)]))?
+    let off = b2.pump_frame(dt())?
+    let .Some(sw2) = switch_node(off.semantics_update) else {
+        assert false
+        return
+    }
+    assert sw2.value == "off"
+    assert !has_fill_color(off.display_list, SYSTEM_GREEN)
+    assert has_fill_color(off.display_list, color(0x28787880))
+    assert has_white_thumb(off.display_list, 28.0)
+
+    // Dark inactive track is secondarySystemFill dark 0x51787880.
+    let b3 = pulse_widgets.WidgetsBinding.new()
+    b3.attach_root(column_min([cupertino_switch(false, "Wi-Fi", 2, CupertinoThemeData.dark())]))?
+    let dark_off = b3.pump_frame(dt())?
+    assert has_fill_color(dark_off.display_list, color(0x51787880))
+    assert !has_fill_color(dark_off.display_list, SYSTEM_GREEN)
+}
+
+test "tapping the switch toggles its semantics value" {
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.register_stateful_widget(10, pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: switch_host_build })
+    b.register_tap_handler(2, pulse_widgets.TapHandler { state_id: 20, on_tap: toggle })
+    b.attach_root(column_min([pulse_widgets.stateful_host(20, 10)]))?
+    let first = b.pump_frame(dt())?
+
+    let .Some(off) = switch_node(first.semantics_update) else {
+        assert false
+        return
+    }
+    assert off.value == "off"
+
+    let events = down_up(mut b, off.rect.center())
+    assert tap_kinds(events) == tap_kind_list([.Down, .Up, .Tap])
+    assert b.state(20) == .Some(1)
+
+    let second = b.pump_frame(dt())?
+    let .Some(on) = switch_node(second.semantics_update) else {
+        assert false
+        return
+    }
+    assert on.value == "on"
+    assert has_fill_color(second.display_list, SYSTEM_GREEN)
+    let .Some(live) = switch_node(b.last_semantics()) else {
+        assert false
+        return
+    }
+    assert live.value == "on"
+}
+
+priv fn switch_host_build(state: i64) -> pulse_widgets.WidgetNode {
+    cupertino_switch(state == 1, "Wi-Fi", 2, CupertinoThemeData.light())
+}
+
+priv fn toggle(state: i64) -> i64 {
+    if state == 0 { 1 } else { 0 }
+}
+
+// ---------------------------------------------------------------------------
+// CupertinoPageScaffold (theme colors)
+// ---------------------------------------------------------------------------
+
+priv fn build_scaffold(theme: CupertinoThemeData) -> pulse_widgets.WidgetNode {
+    let nav = cupertino_navigation_bar("Home", theme)
+    let button = cupertino_button("Go", 1, true, true, theme)
+    let sw = cupertino_switch(true, "Wi-Fi", 2, theme)
+    let children = Vec.new<pulse_widgets.WidgetNode>()
+    children.push(button)
+    children.push(sw)
+    let body = pulse_widgets.column(pulse_rendering.MainAxisSize.Min, pulse_rendering.MainAxisAlignment.Start, pulse_rendering.CrossAxisAlignment.Start, move children)
+    cupertino_page_scaffold(.Some(nav), body, theme)
+}
+
+test "page scaffold renders nav bar, button and switch with light/dark theme colors" {
+    let light = pulse_widgets.WidgetsBinding.new()
+    light.attach_root(build_scaffold(CupertinoThemeData.light()))?
+    let fl = light.pump_frame(dt())?
+    // Light: white scaffold, translucent bar, blue filled button, green switch track.
+    assert has_fill_color(fl.display_list, SYSTEM_BACKGROUND)
+    assert has_fill_color(fl.display_list, color(0xF0F9F9F9))
+    assert has_fill_color(fl.display_list, ACTIVE_BLUE)
+    assert has_fill_color(fl.display_list, SYSTEM_GREEN)
+    assert header_node(fl.semantics_update).is_some()
+    assert button_node(fl.semantics_update).is_some()
+    let .Some(light_sw) = switch_node(fl.semantics_update) else {
+        assert false
+        return
+    }
+    assert light_sw.value == "on"
+
+    let dark = pulse_widgets.WidgetsBinding.new()
+    dark.attach_root(build_scaffold(CupertinoThemeData.dark()))?
+    let fd = dark.pump_frame(dt())?
+    // Dark: black scaffold, dark translucent bar (title text is white).
+    assert has_fill_color(fd.display_list, DARK_SYSTEM_BACKGROUND)
+    assert has_fill_color(fd.display_list, color(0xF01D1D1D))
+    assert header_node(fd.semantics_update).is_some()
+    let .Some(dark_sw) = switch_node(fd.semantics_update) else {
+        assert false
+        return
+    }
+    assert dark_sw.value == "on"
+}

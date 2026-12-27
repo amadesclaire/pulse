@@ -1,0 +1,42 @@
+namespace pulse_cupertino
+
+// CupertinoColors: the subset of Flutter's `CupertinoColors` palette needed by
+// the Pulse Cupertino widgets.
+//
+// Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
+//   packages/flutter/lib/src/cupertino/colors.dart
+//     activeBlue  = systemBlue       (light `Color.fromARGB(255, 0, 122, 255)`)
+//     systemGreen                    (`Color.fromARGB(255, 52, 199, 89)`)
+//     systemRed                      (`Color.fromARGB(255, 255, 59, 48)`)
+//     systemGrey                     (`Color.fromARGB(255, 142, 142, 147)`)
+//     systemBackground               (light `Color.fromARGB(255, 255, 255, 255)`,
+//                                     dark  `Color.fromARGB(255, 0, 0, 0)`)
+//     label                          (light `Color.fromARGB(255, 0, 0, 0)`,
+//                                     dark  `Color.fromARGB(255, 255, 255, 255)`)
+//     separator                      (light `Color.fromARGB(73, 60, 60, 67)`)
+//
+// Each dynamic color is represented here by its resolved light / dark ARGB32
+// value (Pulse stores the sRGB ARGB32 value, see pulse_display_list.Color).
+
+/// `CupertinoColors.activeBlue` (= systemBlue light): 0xFF007AFF.
+pub const ACTIVE_BLUE: pulse_display_list.Color = pulse_display_list.Color { value: 0xFF007AFF }
+/// `CupertinoColors.systemGreen` (light): 0xFF34C759.
+pub const SYSTEM_GREEN: pulse_display_list.Color = pulse_display_list.Color { value: 0xFF34C759 }
+/// `CupertinoColors.systemRed` (light): 0xFFFF3B30.
+pub const SYSTEM_RED: pulse_display_list.Color = pulse_display_list.Color { value: 0xFFFF3B30 }
+/// `CupertinoColors.systemGrey` (light): 0xFF8E8E93.
+pub const SYSTEM_GREY: pulse_display_list.Color = pulse_display_list.Color { value: 0xFF8E8E93 }
+/// `CupertinoColors.systemBackground` (light): 0xFFFFFFFF.
+pub const SYSTEM_BACKGROUND: pulse_display_list.Color = pulse_display_list.Color { value: 0xFFFFFFFF }
+/// `CupertinoColors.systemBackground` (dark): 0xFF000000.
+pub const DARK_SYSTEM_BACKGROUND: pulse_display_list.Color = pulse_display_list.Color { value: 0xFF000000 }
+/// `CupertinoColors.label` (light): 0xFF000000.
+pub const LABEL: pulse_display_list.Color = pulse_display_list.Color { value: 0xFF000000 }
+/// `CupertinoColors.label` (dark): 0xFFFFFFFF.
+pub const DARK_LABEL: pulse_display_list.Color = pulse_display_list.Color { value: 0xFFFFFFFF }
+/// `CupertinoColors.separator` (light): 0x493C3C43.
+///
+/// Upstream `colors.dart` L606 reads `Color.fromARGB(73, 60, 60, 67)`, i.e. alpha
+/// 0x49 (73). The T-021 ticket text writes `SEPARATOR (0x4A3C3C43)` (alpha 0x4A);
+/// the pinned Flutter source is the executable reference, so Pulse uses 0x493C3C43.
+pub const SEPARATOR: pulse_display_list.Color = pulse_display_list.Color { value: 0x493C3C43 }
