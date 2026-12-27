@@ -38,19 +38,48 @@ priv fn describe(kind: RenderObjectKind, is_root: bool) -> Option<pulse_semantic
     }
 }
 
-priv fn collect_semantics(o: PipelineOwner, id: pulse_foundation.NodeId, parent_render: Option<pulse_foundation.NodeId>, origin: pulse_geometry.Offset, is_root: bool, mut out: Vec<SemanticsEntry>) {
+priv fn collect_semantics(o: PipelineOwner, id: pulse_foundation.NodeId, parent_render: Option<pulse_foundation.NodeId>, origin: pulse_geometry.Offset, is_root: bool, sx: f64, sy: f64, mut out: Vec<SemanticsEntry>) {
     let n = o.tree.nodes[ix(id)]
     if n.kind is .Opacity { alpha: 0, always_include_semantics: false } { return }
-    let global = origin.add(n.parent_data.offset)
+    // `origin` is the parent's global origin; `sx`/`sy` scale this node's local space.
+    // The offset lives in the parent's space, so it uses the same scale as this node
+    // unless a FittedBox child is placed with the FittedBox's outer scale below.
+    let global = origin.add(pulse_geometry.Offset.new(n.parent_data.offset.dx * sx, n.parent_data.offset.dy * sy))
+    collect_semantics_at(o, id, parent_render, global, is_root, sx, sy, mut out)
+}
+
+priv fn collect_semantics_at(o: PipelineOwner, id: pulse_foundation.NodeId, parent_render: Option<pulse_foundation.NodeId>, global: pulse_geometry.Offset, is_root: bool, sx: f64, sy: f64, mut out: Vec<SemanticsEntry>) {
+    let n = o.tree.nodes[ix(id)]
+    if n.kind is .Opacity { alpha: 0, always_include_semantics: false } { return }
+    let painted = pulse_geometry.Size.new(n.size.width * sx, n.size.height * sy)
     let next_parent: Option<pulse_foundation.NodeId> = match describe(n.kind, is_root) {
         .Some(config) => {
-            out.push(SemanticsEntry { render: id, parent_render, rect: global.and_size(n.size), config })
+            out.push(SemanticsEntry { render: id, parent_render, rect: global.and_size(painted), config })
             .Some(id)
         },
         .None => parent_render,
     }
-    for child in n.children {
-        collect_semantics(o, child, next_parent, global, false, mut out)
+    if n.kind is .FittedBox { fit, alignment, .. } {
+        if !n.children.is_empty() && !n.size.is_empty() {
+            let child = n.children[0]
+            let cs = o.tree.nodes[ix(child)].size
+            if !cs.is_empty() {
+                let pd = fitted_box_paint_data(fit, alignment, cs, n.size)
+                // Child offset is FittedBox-local (`pd.translation`); scale it by the
+                // FittedBox's own paint scale, then collect the child at the fitted scale.
+                let child_n = o.tree.nodes[ix(child)]
+                let child_global = global.add(pulse_geometry.Offset.new(child_n.parent_data.offset.dx * sx, child_n.parent_data.offset.dy * sy))
+                collect_semantics_at(o, child, next_parent, child_global, false, sx * pd.scale_x, sy * pd.scale_y, mut out)
+            }
+        }
+    } else if n.kind is .IndexedStack { index, .. } {
+        if indexed_child(o, id, index) is .Some(child) {
+            collect_semantics(o, child, next_parent, global, false, sx, sy, mut out)
+        }
+    } else {
+        for child in n.children {
+            collect_semantics(o, child, next_parent, global, false, sx, sy, mut out)
+        }
     }
 }
 
@@ -59,7 +88,7 @@ priv fn collect_semantics(o: PipelineOwner, id: pulse_foundation.NodeId, parent_
 pub fn PipelineOwner.flush_semantics(mut o: PipelineOwner, mut sem: pulse_semantics.SemanticsOwner) -> pulse_semantics.SemanticsUpdate {
     let entries = Vec.new<SemanticsEntry>()
     if o.tree.root is .Some(root) {
-        collect_semantics(o, root, .None, pulse_geometry.OFFSET_ZERO, true, mut entries)
+        collect_semantics(o, root, .None, pulse_geometry.OFFSET_ZERO, true, 1.0, 1.0, mut entries)
     }
     let new_root: Option<pulse_foundation.NodeId> = if entries.is_empty() { .None } else { .Some(entries[0].render) }
 

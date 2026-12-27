@@ -191,6 +191,34 @@ pub fn PipelineOwner.global_rect(o: PipelineOwner, id: pulse_foundation.NodeId) 
     origin.and_size(o.tree.nodes[i].size)
 }
 
+/// `RenderBox.localToGlobal`: maps a point from `id`'s local coordinates into
+/// the root view, applying each ancestor's paint transform. `RenderFittedBox`
+/// scales by `_updatePaintData` (`painting/box_fit.dart` / proxy_box.dart).
+pub fn PipelineOwner.local_to_global(o: PipelineOwner, id: pulse_foundation.NodeId, local: pulse_geometry.Offset) -> pulse_geometry.Offset {
+    if slot(o, id).is_none() {
+        return local
+    }
+    loop (cur: pulse_foundation.NodeId = id, point: pulse_geometry.Offset = local) {
+        let n = o.tree.nodes[ix(cur)]
+        match n.parent {
+            .None => break point.add(n.parent_data.offset),
+            .Some(p) => {
+                let parent = o.tree.nodes[ix(p)]
+                let next = if parent.kind is .FittedBox { fit, alignment, .. } {
+                    let pd = fitted_box_paint_data(fit, alignment, n.size, parent.size)
+                    pulse_geometry.Offset.new(
+                        n.parent_data.offset.dx + point.dx * pd.scale_x,
+                        n.parent_data.offset.dy + point.dy * pd.scale_y,
+                    )
+                } else {
+                    point.add(n.parent_data.offset)
+                }
+                continue(p, next)
+            },
+        }
+    }
+}
+
 /// Depth below the topmost ancestor (`RenderObject.depth`).
 priv fn depth_of(o: PipelineOwner, id: pulse_foundation.NodeId) -> u64 {
     loop (cur: pulse_foundation.NodeId = id, d: u64 = 0) {
@@ -330,6 +358,8 @@ priv fn invalidation_for(old: RenderObjectKind, new: RenderObjectKind) -> Invali
         .DecoratedBox { .. } => Invalidation { paint: true },
         .PointerListener { .. } => Invalidation {},
         .SemanticsAnnotations { .. } => Invalidation { semantics: true },
+        // RenderIndexedStack.index: markNeedsLayout + markNeedsSemanticsUpdate.
+        .IndexedStack { .. } => Invalidation { layout: true, paint: true, semantics: true },
         _ => Invalidation { layout: true },
     }
 }
@@ -605,6 +635,18 @@ priv fn perform_layout(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pul
                 },
                 .None => c.smallest(),
             }
+        },
+        .Wrap { direction, alignment, spacing, run_alignment, run_spacing, cross_axis_alignment } => {
+            layout_wrap(mut o, id, c, direction, alignment, spacing, run_alignment, run_spacing, cross_axis_alignment, m)
+        },
+        .AspectRatio { aspect_ratio } => layout_aspect_ratio(mut o, child, c, aspect_ratio, m),
+        .FractionallySizedBox { width_factor, height_factor, alignment } => {
+            layout_fractional(mut o, child, c, width_factor, height_factor, alignment, m)
+        },
+        .FittedBox { fit, alignment, .. } => layout_fitted_box(mut o, id, child, c, fit, alignment, m),
+        .IndexedStack { positions, alignment, fit, .. } => layout_stack(mut o, id, c, positions, alignment, fit, m),
+        .Image { pixel_width, pixel_height, scale, width, height, .. } => {
+            image_size_for_constraints(pixel_width, pixel_height, scale, width, height, c)
         },
     }
     o.tree.nodes[i].size = size

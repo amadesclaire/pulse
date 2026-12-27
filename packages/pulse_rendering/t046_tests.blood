@@ -1,0 +1,613 @@
+namespace pulse_rendering
+
+// T-046 behavioral tests. Expected values follow flutter/flutter
+// @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   test/widgets/wrap_test.dart "Basic Wrap test (LTR)"
+//   test/widgets/aspect_ratio_test.dart "Aspect ratio control test"
+//   test/widgets/fractionally_sized_box_test.dart "FractionallySizedBox"
+//   test/widgets/fitted_box_test.dart "Can size according to aspect ratio"
+//   rendering/stack.dart RenderIndexedStack
+//   rendering/image.dart RenderImage._sizeForConstraints
+//   painting/box_fit.dart applyBoxFit
+
+priv fn t046_measurer() -> pulse_display_list.FixedMetricTextMeasurer {
+    pulse_display_list.FixedMetricTextMeasurer.flutter_test()
+}
+
+priv fn t046_sized(w: f64, h: f64) -> RenderObjectKind {
+    RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(w), .Some(h)) }
+}
+
+priv fn t046_view(w: f64, h: f64) -> RenderObjectKind {
+    RenderObjectKind.View { viewport_size: pulse_geometry.Size.new(w, h), device_pixel_ratio: 1.0 }
+}
+
+priv fn wrap_ltr() -> RenderObjectKind {
+    RenderObjectKind.Wrap {
+        direction: Axis.Horizontal,
+        alignment: WrapAlignment.Start,
+        spacing: 0.0,
+        run_alignment: WrapAlignment.Start,
+        run_spacing: 0.0,
+        cross_axis_alignment: WrapCrossAlignment.Start,
+    }
+}
+
+priv fn mount_wrap(mut o: PipelineOwner, move kind: RenderObjectKind) -> (pulse_foundation.NodeId, Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let w = o.create_node(move kind)
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    for _i in 0..4 {
+        kids.push(o.create_node(t046_sized(300.0, 100.0)))
+    }
+    o.set_child(v, .Some(w))?
+    o.set_children(w, kids.clone())?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    (w, kids)
+}
+
+test "Basic Wrap test (LTR) start alignment" {
+    let o = PipelineOwner.new()
+    let (_w, kids) = mount_wrap(mut o, wrap_ltr())?
+    assert o.offset(kids[0]) == .Some(pulse_geometry.Offset.new(0.0, 0.0))
+    assert o.offset(kids[1]) == .Some(pulse_geometry.Offset.new(300.0, 0.0))
+    assert o.offset(kids[2]) == .Some(pulse_geometry.Offset.new(0.0, 100.0))
+    assert o.offset(kids[3]) == .Some(pulse_geometry.Offset.new(300.0, 100.0))
+}
+
+test "Basic Wrap test (LTR) center alignment" {
+    let o = PipelineOwner.new()
+    let kind = RenderObjectKind.Wrap {
+        direction: Axis.Horizontal,
+        alignment: WrapAlignment.Center,
+        spacing: 0.0,
+        run_alignment: WrapAlignment.Start,
+        run_spacing: 0.0,
+        cross_axis_alignment: WrapCrossAlignment.Start,
+    }
+    let (_w, kids) = mount_wrap(mut o, move kind)?
+    assert o.offset(kids[0]) == .Some(pulse_geometry.Offset.new(100.0, 0.0))
+    assert o.offset(kids[1]) == .Some(pulse_geometry.Offset.new(400.0, 0.0))
+    assert o.offset(kids[2]) == .Some(pulse_geometry.Offset.new(100.0, 100.0))
+    assert o.offset(kids[3]) == .Some(pulse_geometry.Offset.new(400.0, 100.0))
+}
+
+test "Basic Wrap test (LTR) end alignment" {
+    let o = PipelineOwner.new()
+    let kind = RenderObjectKind.Wrap {
+        direction: Axis.Horizontal,
+        alignment: WrapAlignment.End,
+        spacing: 0.0,
+        run_alignment: WrapAlignment.Start,
+        run_spacing: 0.0,
+        cross_axis_alignment: WrapCrossAlignment.Start,
+    }
+    let (_w, kids) = mount_wrap(mut o, move kind)?
+    assert o.offset(kids[0]) == .Some(pulse_geometry.Offset.new(200.0, 0.0))
+    assert o.offset(kids[1]) == .Some(pulse_geometry.Offset.new(500.0, 0.0))
+    assert o.offset(kids[2]) == .Some(pulse_geometry.Offset.new(200.0, 100.0))
+    assert o.offset(kids[3]) == .Some(pulse_geometry.Offset.new(500.0, 100.0))
+}
+
+test "Wrap spacing starts a new run" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(245.0, 200.0))
+    let w = o.create_node(RenderObjectKind.Wrap {
+        direction: Axis.Horizontal,
+        alignment: WrapAlignment.Start,
+        spacing: 5.0,
+        run_alignment: WrapAlignment.Start,
+        run_spacing: 5.0,
+        cross_axis_alignment: WrapCrossAlignment.Start,
+    })
+    let a = o.create_node(t046_sized(80.0, 80.0))
+    let b = o.create_node(t046_sized(80.0, 80.0))
+    let c = o.create_node(t046_sized(80.0, 80.0))
+    o.set_child(v, .Some(w))?
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    kids.push(a)
+    kids.push(b)
+    kids.push(c)
+    o.set_children(w, move kids)?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    // 80+5+80 = 165 fits in 245; third child wraps. Matches wrap_test.dart intrinsic case.
+    assert o.offset(a) == .Some(pulse_geometry.Offset.new(0.0, 0.0))
+    assert o.offset(b) == .Some(pulse_geometry.Offset.new(85.0, 0.0))
+    assert o.offset(c) == .Some(pulse_geometry.Offset.new(0.0, 85.0))
+}
+
+test "Aspect ratio control test" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(500.0, 500.0))
+    let c = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    let box = o.create_node(RenderObjectKind.ConstrainedBox {
+        additional_constraints: pulse_geometry.BoxConstraints.loose(pulse_geometry.Size.new(500.0, 500.0)),
+    })
+    let ar = o.create_node(RenderObjectKind.AspectRatio { aspect_ratio: 2.0 })
+    let child = o.create_node(t046_sized(0.0, 0.0))
+    o.set_child(v, .Some(c))?
+    o.set_child(c, .Some(box))?
+    o.set_child(box, .Some(ar))?
+    o.set_child(ar, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(ar) == .Some(pulse_geometry.Size.new(500.0, 250.0))
+    o.update_node(ar, RenderObjectKind.AspectRatio { aspect_ratio: 0.5 })?
+    o.flush_layout(t046_measurer())
+    assert o.size(ar) == .Some(pulse_geometry.Size.new(250.0, 500.0))
+}
+
+test "FractionallySizedBox sizes child to factors of parent max" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(100.0, 100.0))
+    let frac = o.create_node(RenderObjectKind.FractionallySizedBox {
+        width_factor: .Some(0.5),
+        height_factor: .Some(0.25),
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+    })
+    let child = o.create_node(t046_sized(0.0, 0.0))
+    o.set_child(v, .Some(frac))?
+    o.set_child(frac, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(child) == .Some(pulse_geometry.Size.new(50.0, 25.0))
+    assert o.offset(child) == .Some(pulse_geometry.Offset.new(25.0, 37.5))
+}
+
+test "FittedBox sizes according to aspect ratio" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let center = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    let box = o.create_node(RenderObjectKind.ConstrainedBox {
+        additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(200.0), .None),
+    })
+    let fitted = o.create_node(RenderObjectKind.FittedBox {
+        fit: BoxFit.Contain,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        clip: false,
+    })
+    let child = o.create_node(t046_sized(100.0, 50.0))
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(box))?
+    o.set_child(box, .Some(fitted))?
+    o.set_child(fitted, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(fitted) == .Some(pulse_geometry.Size.new(200.0, 100.0))
+    assert o.size(child) == .Some(pulse_geometry.Size.new(100.0, 50.0))
+}
+
+test "applyBoxFit contain and cover" {
+    let contain = apply_box_fit(BoxFit.Contain, pulse_geometry.Size.new(100.0, 50.0), pulse_geometry.Size.new(200.0, 200.0))
+    assert contain.destination == pulse_geometry.Size.new(200.0, 100.0)
+    let cover = apply_box_fit(BoxFit.Cover, pulse_geometry.Size.new(100.0, 50.0), pulse_geometry.Size.new(200.0, 200.0))
+    assert cover.source == pulse_geometry.Size.new(50.0, 50.0)
+    assert cover.destination == pulse_geometry.Size.new(200.0, 200.0)
+}
+
+test "IndexedStack lays out every child and sizes to the largest" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(200.0, 200.0))
+    let positions = Vec.new<Position>()
+    positions.push(Position {})
+    positions.push(Position {})
+    let center = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    let stack = o.create_node(RenderObjectKind.IndexedStack {
+        positions,
+        alignment: pulse_geometry.ALIGNMENT_TOP_LEFT,
+        fit: StackFit.Loose,
+        clip: true,
+        index: .Some(1),
+    })
+    let a = o.create_node(t046_sized(40.0, 20.0))
+    let b = o.create_node(t046_sized(80.0, 60.0))
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(stack))?
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    kids.push(a)
+    kids.push(b)
+    o.set_children(stack, move kids)?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(stack) == .Some(pulse_geometry.Size.new(80.0, 60.0))
+    assert o.size(a) == .Some(pulse_geometry.Size.new(40.0, 20.0))
+    assert o.size(b) == .Some(pulse_geometry.Size.new(80.0, 60.0))
+}
+
+test "IndexedStack hit tests only the visible child" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(200.0, 200.0))
+    let positions = Vec.new<Position>()
+    positions.push(Position {})
+    positions.push(Position {})
+    let stack = o.create_node(RenderObjectKind.IndexedStack {
+        positions,
+        alignment: pulse_geometry.ALIGNMENT_TOP_LEFT,
+        fit: StackFit.Loose,
+        clip: true,
+        index: .Some(0),
+    })
+    let a = o.create_node(RenderObjectKind.PointerListener { behavior: HitTestBehavior.Opaque, tap_target_id: .None })
+    let a_box = o.create_node(t046_sized(80.0, 60.0))
+    let b = o.create_node(RenderObjectKind.PointerListener { behavior: HitTestBehavior.Opaque, tap_target_id: .None })
+    let b_box = o.create_node(t046_sized(80.0, 60.0))
+    o.set_child(a, .Some(a_box))?
+    o.set_child(b, .Some(b_box))?
+    o.set_child(v, .Some(stack))?
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    kids.push(a)
+    kids.push(b)
+    o.set_children(stack, move kids)?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    let hit = o.hit_test(pulse_geometry.Offset.new(10.0, 10.0))
+    let path = hit.path()
+    let saw_a = false
+    let saw_b = false
+    for e in path {
+        if e.target == a { saw_a = true }
+        if e.target == b { saw_b = true }
+    }
+    assert saw_a && !saw_b
+}
+
+test "RenderImage sizes from pixel dimensions and scale" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let img = o.create_node(RenderObjectKind.Image {
+        pixel_width: 10,
+        pixel_height: 20,
+        scale: 1.0,
+        width: .None,
+        height: .None,
+        fit: .None,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        color: pulse_display_list.COLOR_RED,
+    })
+    let center = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(img))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(img) == .Some(pulse_geometry.Size.new(10.0, 20.0))
+}
+
+// ---------------------------------------------------------------------------
+// Review fixes (claude-T-046-a2): RenderFittedBox._updatePaintData and
+// RenderIndexedStack.index invalidation.
+// ---------------------------------------------------------------------------
+
+/// Center > SizedBox(w?, h?) > FittedBox(fit, center, clip) > SizedBox(cw, ch).
+priv fn mount_fitted(mut o: PipelineOwner, w: Option<f64>, h: Option<f64>, fit: BoxFit, cw: f64, ch: f64) -> (pulse_foundation.NodeId, pulse_foundation.NodeId) fails { pulse_foundation.FoundationError } {
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let center = o.create_node(RenderObjectKind.PositionedBox { alignment: pulse_geometry.ALIGNMENT_CENTER, width_factor: .None, height_factor: .None })
+    let box = o.create_node(RenderObjectKind.ConstrainedBox { additional_constraints: pulse_geometry.BoxConstraints.tight_for(w, h) })
+    let fitted = o.create_node(RenderObjectKind.FittedBox { fit, alignment: pulse_geometry.ALIGNMENT_CENTER, clip: true })
+    let child = o.create_node(t046_sized(cw, ch))
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(box))?
+    o.set_child(box, .Some(fitted))?
+    o.set_child(fitted, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    (fitted, child)
+}
+
+priv fn clip_count(dl: pulse_display_list.DisplayList) -> u64 {
+    let n: u64 = 0
+    for op in dl.ops {
+        if op is .ClipRect { .. } { n = n + 1 }
+    }
+    n
+}
+
+test "BoxFit.scaleDown matches size of child" {
+    // fitted_box_test.dart: child 100x50 in width 200 -> box 200x50, child at (50, 0).
+    let o = PipelineOwner.new()
+    let (fitted, child) = mount_fitted(mut o, .Some(200.0), .None, BoxFit.ScaleDown, 100.0, 50.0)?
+    assert o.size(fitted) == .Some(pulse_geometry.Size.new(200.0, 50.0))
+    assert o.offset(child) == .Some(pulse_geometry.Offset.new(50.0, 0.0))
+    // Child 400x200 -> box 200x100, child origin at the box origin (scale 0.5).
+    let o2 = PipelineOwner.new()
+    let (fitted2, child2) = mount_fitted(mut o2, .Some(200.0), .None, BoxFit.ScaleDown, 400.0, 200.0)?
+    assert o2.size(fitted2) == .Some(pulse_geometry.Size.new(200.0, 100.0))
+    assert o2.offset(child2) == .Some(pulse_geometry.OFFSET_ZERO)
+    let pd = fitted_box_paint_data(BoxFit.ScaleDown, pulse_geometry.ALIGNMENT_CENTER, pulse_geometry.Size.new(400.0, 200.0), pulse_geometry.Size.new(200.0, 100.0))
+    assert pd.scale_x == 0.5 && pd.scale_y == 0.5 && !pd.has_visual_overflow
+}
+
+test "FittedBox layers - none - clip" {
+    // fitted_box_test.dart: a ClipRectLayer exists iff a < c || b < d.
+    let values = [10.0f64, 50.0, 100.0]
+    for a in values {
+        for b in values {
+            for c in values {
+                for d in values {
+                    let o = PipelineOwner.new()
+                    let (fitted, child) = mount_fitted(mut o, .Some(a), .Some(b), BoxFit.None, c, d)?
+                    let dl = o.flush_paint()
+                    let expect_clip = a < c || b < d
+                    assert (clip_count(dl) == 1) == expect_clip
+                    // BoxFit.none never scales: child centered in the box.
+                    assert o.offset(child) == .Some(pulse_geometry.Offset.new((a - c) / 2.0, (b - d) / 2.0))
+                    let _f = fitted
+                }
+            }
+        }
+    }
+}
+
+test "FittedBox contain scales the child paint and maps local (100, 50) to (200, 100)" {
+    // fitted_box_test.dart "Can size according to aspect ratio":
+    // child 100x50 in a 200-wide FittedBox becomes 200x100, and
+    // child.localToGlobal(100, 50) == box.localToGlobal(200, 100).
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let center = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    let box = o.create_node(RenderObjectKind.ConstrainedBox {
+        additional_constraints: pulse_geometry.BoxConstraints.tight_for(.Some(200.0), .None),
+    })
+    let fitted = o.create_node(RenderObjectKind.FittedBox {
+        fit: BoxFit.Contain,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        clip: false,
+    })
+    let child = o.create_node(RenderObjectKind.Image {
+        pixel_width: 100,
+        pixel_height: 50,
+        scale: 1.0,
+        width: .None,
+        height: .None,
+        fit: .None,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        color: pulse_display_list.COLOR_RED,
+    })
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(box))?
+    o.set_child(box, .Some(fitted))?
+    o.set_child(fitted, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(fitted) == .Some(pulse_geometry.Size.new(200.0, 100.0))
+    assert o.size(child) == .Some(pulse_geometry.Size.new(100.0, 50.0))
+    let inside = o.local_to_global(child, pulse_geometry.Offset.new(100.0, 50.0))
+    let outside = o.local_to_global(fitted, pulse_geometry.Offset.new(200.0, 100.0))
+    assert outside == pulse_geometry.Offset.new(500.0, 350.0)
+    assert inside == outside
+    let dl = o.flush_paint()
+    let painted = pulse_geometry.RECT_ZERO
+    let saw = false
+    for op in dl.ops {
+        if op is .DrawRect { rect, paint } {
+            if paint.color == pulse_display_list.COLOR_RED {
+                painted = rect
+                saw = true
+            }
+        }
+    }
+    assert saw
+    assert painted.width() == 200.0 && painted.height() == 100.0
+    // A point in the scaled child, outside the unscaled 100x50 layout box, hits the image.
+    let hit = o.hit_test(pulse_geometry.Offset.new(450.0, 325.0))
+    let saw_child = false
+    for e in hit.path() {
+        if e.target == child { saw_child = true }
+    }
+    assert saw_child
+}
+
+test "FittedBox scaleDown paints a larger child at half size" {
+    // 400x200 child in width 200 -> box 200x100, scale 0.5, child paint 200x100.
+    let o = PipelineOwner.new()
+    let (fitted, child) = mount_fitted(mut o, .Some(200.0), .None, BoxFit.ScaleDown, 400.0, 200.0)?
+    assert o.size(fitted) == .Some(pulse_geometry.Size.new(200.0, 100.0))
+    o.update_node(child, RenderObjectKind.Image {
+        pixel_width: 400,
+        pixel_height: 200,
+        scale: 1.0,
+        width: .None,
+        height: .None,
+        fit: .None,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        color: pulse_display_list.COLOR_RED,
+    })?
+    o.flush_layout(t046_measurer())
+    let inside = o.local_to_global(child, pulse_geometry.Offset.new(400.0, 200.0))
+    let outside = o.local_to_global(fitted, pulse_geometry.Offset.new(200.0, 100.0))
+    assert inside == outside
+    let dl = o.flush_paint()
+    let painted = pulse_geometry.RECT_ZERO
+    for op in dl.ops {
+        if op is .DrawRect { rect, paint } {
+            if paint.color == pulse_display_list.COLOR_RED { painted = rect }
+        }
+    }
+    assert painted.width() == 200.0 && painted.height() == 100.0
+}
+
+/// Reconstruct a DrawRect's origin in the root view by walking Save/Translate/Restore.
+/// DisplayList records rects in the current local space; Translate ops carry placement.
+priv fn t046_draw_rect_origin(dl: pulse_display_list.DisplayList, color: pulse_display_list.Color) -> pulse_geometry.Rect fails { std.NotFound } {
+    let stack_x = Vec.new<f64>()
+    let stack_y = Vec.new<f64>()
+    let x = 0.0
+    let y = 0.0
+    for op in dl.ops {
+        if op is .Save {
+            stack_x.push(x)
+            stack_y.push(y)
+        }
+        if op is .Restore {
+            x = stack_x.pop()?
+            y = stack_y.pop()?
+        }
+        if op is .Translate { dx, dy } {
+            x = x + dx
+            y = y + dy
+        }
+        if op is .DrawRect { rect, paint } {
+            if paint.color == color {
+                return pulse_geometry.Rect.from_ltrb(x + rect.left, y + rect.top, x + rect.right, y + rect.bottom)
+            }
+        }
+    }
+    fail std.NotFound {}
+}
+
+test "FittedBox letterboxed contain paints the child at the layout origin" {
+    // Reviewer repro: View 800x600 > Center > SizedBox(200, 200) >
+    // FittedBox(contain, center) > Image 100x50 red.
+    // Flutter: child localToGlobal(0,0) = (300, 250); painted rect (300, 250)-(500, 350).
+    // Translation is dest.topLeft = (0, 50) in FittedBox space and must not be scaled again.
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let center = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    let box = o.create_node(t046_sized(200.0, 200.0))
+    let fitted = o.create_node(RenderObjectKind.FittedBox {
+        fit: BoxFit.Contain,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        clip: false,
+    })
+    let child = o.create_node(RenderObjectKind.Image {
+        pixel_width: 100,
+        pixel_height: 50,
+        scale: 1.0,
+        width: .None,
+        height: .None,
+        fit: .None,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        color: pulse_display_list.COLOR_RED,
+    })
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(box))?
+    o.set_child(box, .Some(fitted))?
+    o.set_child(fitted, .Some(child))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(fitted) == .Some(pulse_geometry.Size.new(200.0, 200.0))
+    assert o.offset(child) == .Some(pulse_geometry.Offset.new(0.0, 50.0))
+    assert o.local_to_global(child, pulse_geometry.OFFSET_ZERO) == pulse_geometry.Offset.new(300.0, 250.0)
+    let painted = t046_draw_rect_origin(o.flush_paint(), pulse_display_list.COLOR_RED)?
+    assert painted == pulse_geometry.Rect.from_ltrb(300.0, 250.0, 500.0, 350.0)
+    let hit = o.hit_test(pulse_geometry.Offset.new(400.0, 260.0))
+    let saw_child = false
+    for e in hit.path() {
+        if e.target == child { saw_child = true }
+    }
+    assert saw_child
+}
+
+test "FittedBox letterboxed contain places the child semantics rect on the painted pixels" {
+    // Same geometry as the paint repro; SemanticsAnnotations is the FittedBox child so
+    // flush_semantics records a rect. Expected global rect is (300, 250) 200x100.
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(800.0, 600.0))
+    let center = o.create_node(RenderObjectKind.PositionedBox {
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        width_factor: .None,
+        height_factor: .None,
+    })
+    let box = o.create_node(t046_sized(200.0, 200.0))
+    let fitted = o.create_node(RenderObjectKind.FittedBox {
+        fit: BoxFit.Contain,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        clip: false,
+    })
+    let child = o.create_node(RenderObjectKind.SemanticsAnnotations {
+        config: pulse_semantics.SemanticsConfiguration { label: "fitted-child" },
+    })
+    let img = o.create_node(RenderObjectKind.Image {
+        pixel_width: 100,
+        pixel_height: 50,
+        scale: 1.0,
+        width: .None,
+        height: .None,
+        fit: .None,
+        alignment: pulse_geometry.ALIGNMENT_CENTER,
+        color: pulse_display_list.COLOR_RED,
+    })
+    o.set_child(v, .Some(center))?
+    o.set_child(center, .Some(box))?
+    o.set_child(box, .Some(fitted))?
+    o.set_child(fitted, .Some(child))?
+    o.set_child(child, .Some(img))?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    assert o.size(child) == .Some(pulse_geometry.Size.new(100.0, 50.0))
+    assert o.offset(child) == .Some(pulse_geometry.Offset.new(0.0, 50.0))
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let update = o.flush_semantics(mut sem)
+    let sid = o.semantics_id(child) ?? pulse_foundation.NODE_ID_NONE
+    let found = false
+    let rect = pulse_geometry.RECT_ZERO
+    for n in update.nodes {
+        if n.id == sid {
+            found = true
+            rect = n.rect
+        }
+    }
+    assert found
+    assert rect == pulse_geometry.Rect.from_ltrb(300.0, 250.0, 500.0, 350.0)
+}
+
+test "FittedBox cover paint transform matches _updatePaintData" {
+    // 10x50 child covering 100x10: source 10x1 centered at y=24.5, scale 10.
+    let pd = fitted_box_paint_data(BoxFit.Cover, pulse_geometry.ALIGNMENT_CENTER, pulse_geometry.Size.new(10.0, 50.0), pulse_geometry.Size.new(100.0, 10.0))
+    assert pd.scale_x == 10.0 && pd.scale_y == 10.0
+    assert pd.translation == pulse_geometry.Offset.new(0.0, -245.0)
+    assert pd.has_visual_overflow
+    // Empty child: identity, no overflow (FittedBox with zero size child does not throw).
+    let empty = fitted_box_paint_data(BoxFit.Contain, pulse_geometry.ALIGNMENT_CENTER, pulse_geometry.SIZE_ZERO, pulse_geometry.Size.new(100.0, 10.0))
+    assert empty.scale_x == 1.0 && !empty.has_visual_overflow
+}
+
+test "IndexedStack index change marks layout, paint, and semantics dirty" {
+    let o = PipelineOwner.new()
+    let v = o.create_node(t046_view(200.0, 200.0))
+    let positions = Vec.new<Position>()
+    positions.push(Position {})
+    positions.push(Position {})
+    let stack = o.create_node(RenderObjectKind.IndexedStack { positions: positions.clone(), alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: StackFit.Loose, clip: true, index: .Some(0) })
+    let kids = Vec.new<pulse_foundation.NodeId>()
+    kids.push(o.create_node(t046_sized(40.0, 20.0)))
+    kids.push(o.create_node(t046_sized(80.0, 60.0)))
+    o.set_child(v, .Some(stack))?
+    o.set_children(stack, move kids)?
+    o.set_root(.Some(v))?
+    o.flush_layout(t046_measurer())
+    let _dl = o.flush_paint()
+    let sem = pulse_semantics.SemanticsOwner.new()
+    let _u = o.flush_semantics(mut sem)
+    assert !o.needs_layout(stack) && !o.needs_semantics_update(stack)
+    o.update_node(stack, RenderObjectKind.IndexedStack { positions, alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: StackFit.Loose, clip: true, index: .None })?
+    assert o.needs_layout(stack) && o.needs_paint(stack) && o.needs_semantics_update(stack)
+    o.flush_layout(t046_measurer())
+    // index == null paints nothing.
+    assert o.flush_paint().ops.len() == 0
+}

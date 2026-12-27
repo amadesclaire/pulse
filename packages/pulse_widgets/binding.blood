@@ -238,6 +238,26 @@ pub fn WidgetsBinding.root_element_id(b: WidgetsBinding) -> Option<pulse_foundat
 }
 
 /// Pre-order search for the first mounted element with `widget_tag`.
+pub fn WidgetsBinding.find_by_key(b: WidgetsBinding, key: pulse_foundation.Key) -> Option<pulse_foundation.NodeId> {
+    if b.root_element is .Some(root) {
+        return find_key_under(b, root, key)
+    }
+    .None
+}
+
+priv fn find_key_under(b: WidgetsBinding, id: pulse_foundation.NodeId, key: pulse_foundation.Key) -> Option<pulse_foundation.NodeId> {
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    if el.mounted && el.widget_key == key && key != pulse_foundation.Key.None {
+        return .Some(id)
+    }
+    for child in el.children {
+        if find_key_under(b, child, key) is .Some(found) {
+            return .Some(found)
+        }
+    }
+    .None
+}
+
 pub fn WidgetsBinding.find_by_tag(b: WidgetsBinding, tag: u64) -> Option<pulse_foundation.NodeId> {
     if b.root_element is .Some(root) {
         return find_tag_from(b, root, tag)
@@ -959,6 +979,27 @@ priv fn create_and_attach_render(mut b: WidgetsBinding, id: pulse_foundation.Nod
 }
 
 priv fn render_kind_for(b: WidgetsBinding, id: pulse_foundation.NodeId, widget: WidgetNode) -> pulse_rendering.RenderObjectKind {
+    match widget.layout {
+        .Wrap { direction, alignment, spacing, run_alignment, run_spacing, cross_axis_alignment } => {
+            return pulse_rendering.RenderObjectKind.Wrap { direction, alignment, spacing, run_alignment, run_spacing, cross_axis_alignment }
+        },
+        .AspectRatio { aspect_ratio } => return pulse_rendering.RenderObjectKind.AspectRatio { aspect_ratio },
+        .FractionallySizedBox { width_factor, height_factor, alignment } => {
+            return pulse_rendering.RenderObjectKind.FractionallySizedBox { width_factor, height_factor, alignment }
+        },
+        .FittedBox { fit, alignment, clip } => return pulse_rendering.RenderObjectKind.FittedBox { fit, alignment, clip },
+        .IndexedStack { index } => {
+            if widget.kind is .Stack { alignment, fit, clip, children } {
+                let positions = Vec.new<pulse_rendering.Position>()
+                for child in children { positions.push(child.position) }
+                return pulse_rendering.RenderObjectKind.IndexedStack { positions, alignment, fit, clip, index }
+            }
+        },
+        .Image { pixel_width, pixel_height, scale, width, height, fit, alignment, color } => {
+            return pulse_rendering.RenderObjectKind.Image { pixel_width, pixel_height, scale, width, height, fit, alignment, color }
+        },
+        .Plain | .MediaQuery { .. } | .Hero { .. } => {},
+    }
     match widget.kind {
         .Text { data, style, text_align } => pulse_rendering.RenderObjectKind.Paragraph {
             text: data.clone(),
@@ -1089,7 +1130,7 @@ priv fn sync_render_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId)
     let kind = b.pipeline.kind(rid)
     if kind is .Some(k) {
         match k {
-            .Flex { .. } | .Stack { .. } | .FittedFlex { .. } => {
+            .Flex { .. } | .Stack { .. } | .FittedFlex { .. } | .Wrap { .. } | .IndexedStack { .. } => {
                 b.pipeline.set_children(rid, move ros)?
             },
             .Paragraph { .. } => {},

@@ -1,0 +1,82 @@
+namespace pulse_widgets
+
+// widgets/heroes.dart subset: linear rect flights keyed by hero tag.
+
+@derive(Copy, Eq, Show)
+pub enum HeroFlightDirection {
+    Push,
+    Pop,
+}
+
+@derive(Eq, Show)
+priv struct HeroFlight {
+    from: pulse_geometry.Rect
+    to: pulse_geometry.Rect
+    direction: HeroFlightDirection
+}
+
+pub struct HeroController {
+    priv flights: Map<u64, HeroFlight> = Map.new<u64, HeroFlight>()
+}
+
+pub fn HeroController.new() -> HeroController {
+    HeroController {}
+}
+
+priv fn lerp_rect(a: pulse_geometry.Rect, b: pulse_geometry.Rect, t: f64) -> pulse_geometry.Rect {
+    pulse_geometry.Rect.from_ltrb(
+        a.left + (b.left - a.left) * t,
+        a.top + (b.top - a.top) * t,
+        a.right + (b.right - a.right) * t,
+        a.bottom + (b.bottom - a.bottom) * t,
+    )
+}
+
+pub fn HeroController.start_flight(mut c: HeroController, tag: u64, from: pulse_geometry.Rect, to: pulse_geometry.Rect, direction: HeroFlightDirection) {
+    c.flights.insert(tag, HeroFlight { from, to, direction })
+}
+
+pub fn HeroController.flight_rect(c: HeroController, tag: u64, t: f64) -> Option<pulse_geometry.Rect> {
+    match c.flights.lookup(tag) {
+        .Some(flight) => {
+            let u = if flight.direction == HeroFlightDirection.Pop { 1.0 - t } else { t }
+            .Some(lerp_rect(flight.from, flight.to, std.f64.clamp(u, 0.0, 1.0)))
+        },
+        .None => .None,
+    }
+}
+
+pub fn HeroController.end_flight(mut c: HeroController, tag: u64) {
+    let _ = c.flights.remove(tag)
+}
+
+/// `Hero._allHeroesFor(context)`: every mounted `hero(tag, ..)` element under
+/// the root, keyed by tag. Fails `InvalidState` on a duplicate tag ("There are
+/// multiple heroes that share the same tag within a subtree.").
+pub fn WidgetsBinding.heroes(b: WidgetsBinding) -> Map<u64, pulse_foundation.NodeId> fails { pulse_foundation.FoundationError } {
+    let out = Map.new<u64, pulse_foundation.NodeId>()
+    if b.root_element is .Some(root) {
+        collect_heroes(b, root, mut out)?
+    }
+    out
+}
+
+priv fn collect_heroes(b: WidgetsBinding, id: pulse_foundation.NodeId, mut out: Map<u64, pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let el = b.elements.lookup(id).unwrap_or(Element {})
+    if !el.mounted { return }
+    if b.widgets.lookup(id) is .Some(w) {
+        if w.layout is .Hero { tag } {
+            if out.contains(tag) { fail pulse_foundation.FoundationError.InvalidState }
+            out.insert(tag, id)
+        }
+    }
+    for child in el.children { collect_heroes(b, child, mut out)? }
+}
+
+/// Global rect of the hero's RenderObject (`_boundingBoxFor`), or none when
+/// no hero with `tag` is mounted.
+pub fn WidgetsBinding.hero_rect(b: WidgetsBinding, tag: u64) -> Option<pulse_geometry.Rect> fails { pulse_foundation.FoundationError } {
+    let .Some(id) = b.heroes()?.lookup(tag) else { return .None }
+    let .Some(rid) = b.elements.lookup(id).unwrap_or(Element {}).render_object_id else { return .None }
+    .Some(b.pipeline.global_rect(rid))
+}

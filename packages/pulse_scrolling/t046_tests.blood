@@ -1,0 +1,132 @@
+namespace pulse_scrolling
+
+test "fixed cross axis count lays out equal tiles" {
+    let layout = grid_layout_fixed(4, 0.0, 0.0, 1.0, .None, 400.0, false)
+    assert layout.cross_axis_count == 4
+    assert layout.child_cross_axis_extent == 100.0
+    assert layout.child_main_axis_extent == 100.0
+    let g0 = layout.geometry_for_child_index(0)
+    let g1 = layout.geometry_for_child_index(1)
+    let g4 = layout.geometry_for_child_index(4)
+    assert g0.scroll_offset == 0.0 && g0.cross_axis_offset == 0.0
+    assert g1.cross_axis_offset == 100.0
+    assert g4.scroll_offset == 100.0
+    assert layout.compute_max_scroll_offset(8) == 200.0
+}
+
+test "max cross axis extent chooses column count" {
+    // 500 / 150 => ceil(500/150) = 4 columns of 125, matching sliver_grid.dart.
+    let layout = grid_layout_max_extent(150.0, 0.0, 0.0, 1.0, .None, 500.0, false)
+    assert layout.cross_axis_count == 4
+    assert layout.child_cross_axis_extent == 125.0
+}
+
+test "grid visible range covers intersecting rows only" {
+    let layout = grid_layout_fixed(2, 0.0, 0.0, 1.0, .None, 200.0, false)
+    let c = SliverConstraints {
+        scroll_offset: 250.0,
+        overlap: 0.0,
+        remaining_paint_extent: 100.0,
+        cross_axis_extent: 200.0,
+        viewport_main_axis_extent: 100.0,
+        cache_origin: 0.0,
+        remaining_cache_extent: 100.0,
+    }
+    let range = compute_grid_visible_range(20, layout, c)
+    // stride 100, offset 250 -> min index 2*(250~/100)=4; max index 2*ceil(350/100)-1 = 7
+    assert range.first_index == 4
+    assert range.last_index_exclusive == 8
+    let view = build_grid_view_widget(20, layout, 250.0, 100.0, 0.0, 200.0)
+    let kids = pulse_widgets.widget_children(view)
+    assert kids.len() >= 1
+}
+
+test "GridView.count builds a padded stack of visible tiles" {
+    let view = grid_view_count(2, 8, 0.0, 100.0, 200.0)
+    assert pulse_widgets.widget_children(view).len() >= 1
+}
+
+priv fn t046_text_origin(dl: pulse_display_list.DisplayList, label: str) -> pulse_geometry.Offset fails { std.NotFound } {
+    let stack_x = Vec.new<f64>()
+    let stack_y = Vec.new<f64>()
+    let x = 0.0
+    let y = 0.0
+    for op in dl.ops {
+        if op is .Save {
+            stack_x.push(x)
+            stack_y.push(y)
+        }
+        if op is .Restore {
+            x = stack_x.pop()?
+            y = stack_y.pop()?
+        }
+        if op is .Translate { dx, dy } {
+            x = x + dx
+            y = y + dy
+        }
+        if op is .DrawText { text, offset, .. } {
+            if text == label {
+                return pulse_geometry.Offset.new(x + offset.dx, y + offset.dy)
+            }
+        }
+    }
+    fail std.NotFound {}
+}
+
+test "GridView spacing places tiles on the regular tile stride" {
+    // Reviewer repro: 2 columns, spacing 10, width 210 -> child 100, stride 110.
+    // Flutter SliverGridRegularTileLayout puts Item 1 at x=110 and Item 2 at y=110.
+    let layout = grid_layout_fixed(2, 10.0, 10.0, 1.0, .None, 210.0, false)
+    assert layout.child_cross_axis_extent == 100.0
+    assert layout.cross_axis_stride == 110.0
+    assert layout.main_axis_stride == 110.0
+    let g1 = layout.geometry_for_child_index(1)
+    let g2 = layout.geometry_for_child_index(2)
+    assert g1.cross_axis_offset == 110.0
+    assert g2.scroll_offset == 110.0
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.viewport_size = pulse_geometry.Size.new(210.0, 400.0)
+    b.attach_root(build_grid_view_widget(4, layout, 0.0, 400.0, 0.0, 210.0))?
+    let frame = b.pump_frame(pulse_foundation.Duration.from_milliseconds(16))?
+    let p0 = t046_text_origin(frame.display_list, "Item 0")?
+    let p1 = t046_text_origin(frame.display_list, "Item 1")?
+    let p2 = t046_text_origin(frame.display_list, "Item 2")?
+    assert p0 == pulse_geometry.Offset.new(0.0, 0.0)
+    assert p1 == pulse_geometry.Offset.new(110.0, 0.0)
+    assert p2 == pulse_geometry.Offset.new(0.0, 110.0)
+}
+
+test "GridView reverse cross axis places index 0 on the trailing edge" {
+    let layout = grid_layout_fixed(2, 10.0, 10.0, 1.0, .None, 210.0, true)
+    let g0 = layout.geometry_for_child_index(0)
+    let g1 = layout.geometry_for_child_index(1)
+    assert g0.cross_axis_offset == 110.0
+    assert g1.cross_axis_offset == 0.0
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.viewport_size = pulse_geometry.Size.new(210.0, 400.0)
+    b.attach_root(build_grid_view_widget(4, layout, 0.0, 400.0, 0.0, 210.0))?
+    let frame = b.pump_frame(pulse_foundation.Duration.from_milliseconds(16))?
+    let p0 = t046_text_origin(frame.display_list, "Item 0")?
+    let p1 = t046_text_origin(frame.display_list, "Item 1")?
+    assert p0 == pulse_geometry.Offset.new(110.0, 0.0)
+    assert p1 == pulse_geometry.Offset.new(0.0, 0.0)
+}
+
+test "GridView spacing keeps stride after a one-row scroll" {
+    let layout = grid_layout_fixed(2, 10.0, 10.0, 1.0, .None, 210.0, false)
+    let b = pulse_widgets.WidgetsBinding.new()
+    b.viewport_size = pulse_geometry.Size.new(210.0, 400.0)
+    b.attach_root(build_grid_view_widget(4, layout, 110.0, 100.0, 0.0, 210.0))?
+    let frame = b.pump_frame(pulse_foundation.Duration.from_milliseconds(16))?
+    let p2 = t046_text_origin(frame.display_list, "Item 2")?
+    let p3 = t046_text_origin(frame.display_list, "Item 3")?
+    assert p2 == pulse_geometry.Offset.new(0.0, 0.0)
+    assert p3 == pulse_geometry.Offset.new(110.0, 0.0)
+    let missing_first_row: bool = try {
+        let _p0 = t046_text_origin(frame.display_list, "Item 0")?
+        true
+    } catch {
+        std.NotFound => false,
+    }
+    assert !missing_first_row
+}

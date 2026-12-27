@@ -1,0 +1,61 @@
+namespace pulse_rendering
+
+// painting/box_fit.dart applyBoxFit @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+pub fn apply_box_fit(fit: BoxFit, input: pulse_geometry.Size, output: pulse_geometry.Size) -> FittedSizes {
+    if input.height <= 0.0 || input.width <= 0.0 || output.height <= 0.0 || output.width <= 0.0 {
+        return FittedSizes { source: pulse_geometry.SIZE_ZERO, destination: pulse_geometry.SIZE_ZERO }
+    }
+    match fit {
+        .Fill => FittedSizes { source: input, destination: output },
+        .Contain => {
+            let dest = if output.width / output.height > input.width / input.height {
+                pulse_geometry.Size.new(input.width * output.height / input.height, output.height)
+            } else {
+                pulse_geometry.Size.new(output.width, input.height * output.width / input.width)
+            }
+            FittedSizes { source: input, destination: dest }
+        },
+        .Cover => {
+            let src = if output.width / output.height > input.width / input.height {
+                pulse_geometry.Size.new(input.width, input.width * output.height / output.width)
+            } else {
+                pulse_geometry.Size.new(input.height * output.width / output.height, input.height)
+            }
+            FittedSizes { source: src, destination: output }
+        },
+        .FitWidth => {
+            if output.width / output.height > input.width / input.height {
+                let src = pulse_geometry.Size.new(input.width, input.width * output.height / output.width)
+                FittedSizes { source: src, destination: output }
+            } else {
+                let dest = pulse_geometry.Size.new(output.width, input.height * output.width / input.width)
+                FittedSizes { source: input, destination: dest }
+            }
+        },
+        .FitHeight => {
+            if output.width / output.height > input.width / input.height {
+                let dest = pulse_geometry.Size.new(input.width * output.height / input.height, output.height)
+                FittedSizes { source: input, destination: dest }
+            } else {
+                let src = pulse_geometry.Size.new(input.height * output.width / output.height, input.height)
+                FittedSizes { source: src, destination: output }
+            }
+        },
+        .None => {
+            let src = pulse_geometry.Size.new(pulse_geometry.dart_min(input.width, output.width), pulse_geometry.dart_min(input.height, output.height))
+            FittedSizes { source: src, destination: src }
+        },
+        .ScaleDown => {
+            let dest = input
+            let aspect = input.width / input.height
+            if dest.height > output.height {
+                dest = pulse_geometry.Size.new(output.height * aspect, output.height)
+            }
+            if dest.width > output.width {
+                dest = pulse_geometry.Size.new(output.width, output.width / aspect)
+            }
+            FittedSizes { source: input, destination: dest }
+        },
+    }
+}

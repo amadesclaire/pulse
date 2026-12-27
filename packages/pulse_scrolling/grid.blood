@@ -1,0 +1,161 @@
+namespace pulse_scrolling
+
+// rendering/sliver_grid.dart regular tile layout and widgets/scroll_view.dart GridView.
+// flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+@derive(Copy, Eq, Show)
+pub struct SliverGridGeometry {
+    pub scroll_offset: f64
+    pub cross_axis_offset: f64
+    pub main_axis_extent: f64
+    pub cross_axis_extent: f64
+}
+
+@derive(Copy, Eq, Show)
+pub struct SliverGridLayout {
+    pub cross_axis_count: u64
+    pub main_axis_stride: f64
+    pub cross_axis_stride: f64
+    pub child_main_axis_extent: f64
+    pub child_cross_axis_extent: f64
+    pub reverse_cross_axis: bool
+}
+
+pub fn SliverGridLayout.geometry_for_child_index(layout: SliverGridLayout, index: u64) -> SliverGridGeometry {
+    let cross_axis_start = (index % layout.cross_axis_count).to_f64() * layout.cross_axis_stride
+    let cross = if layout.reverse_cross_axis {
+        layout.cross_axis_count.to_f64() * layout.cross_axis_stride - cross_axis_start - layout.child_cross_axis_extent - (layout.cross_axis_stride - layout.child_cross_axis_extent)
+    } else {
+        cross_axis_start
+    }
+    SliverGridGeometry {
+        scroll_offset: (index / layout.cross_axis_count).to_f64() * layout.main_axis_stride,
+        cross_axis_offset: cross,
+        main_axis_extent: layout.child_main_axis_extent,
+        cross_axis_extent: layout.child_cross_axis_extent,
+    }
+}
+
+pub fn SliverGridLayout.get_min_child_index_for_scroll_offset(layout: SliverGridLayout, scroll_offset: f64) -> u64 {
+    if layout.main_axis_stride > 1e-10 {
+        layout.cross_axis_count * (scroll_offset / layout.main_axis_stride).to_u64()
+    } else {
+        0
+    }
+}
+
+pub fn SliverGridLayout.get_max_child_index_for_scroll_offset(layout: SliverGridLayout, scroll_offset: f64) -> u64 {
+    if layout.main_axis_stride > 0.0 {
+        let main_axis_count = std.f64.ceil(scroll_offset / layout.main_axis_stride).to_u64()
+        if layout.cross_axis_count * main_axis_count == 0 { 0 } else { layout.cross_axis_count * main_axis_count - 1 }
+    } else {
+        0
+    }
+}
+
+pub fn SliverGridLayout.compute_max_scroll_offset(layout: SliverGridLayout, child_count: u64) -> f64 {
+    if child_count == 0 { return 0.0 }
+    let main_axis_count = ((child_count - 1) / layout.cross_axis_count) + 1
+    let main_axis_spacing = layout.main_axis_stride - layout.child_main_axis_extent
+    layout.main_axis_stride * main_axis_count.to_f64() - main_axis_spacing
+}
+
+pub fn grid_layout_fixed(cross_axis_count: u64, main_axis_spacing: f64, cross_axis_spacing: f64, child_aspect_ratio: f64, main_axis_extent: Option<f64>, cross_axis_extent: f64, reverse_cross_axis: bool) -> SliverGridLayout {
+    assert cross_axis_count > 0
+    let usable = pulse_geometry.dart_max(0.0, cross_axis_extent - cross_axis_spacing * (cross_axis_count - 1).to_f64())
+    let child_cross = usable / cross_axis_count.to_f64()
+    let child_main = main_axis_extent ?? (child_cross / child_aspect_ratio)
+    SliverGridLayout {
+        cross_axis_count,
+        main_axis_stride: child_main + main_axis_spacing,
+        cross_axis_stride: child_cross + cross_axis_spacing,
+        child_main_axis_extent: child_main,
+        child_cross_axis_extent: child_cross,
+        reverse_cross_axis,
+    }
+}
+
+pub fn grid_layout_max_extent(max_cross_axis_extent: f64, main_axis_spacing: f64, cross_axis_spacing: f64, child_aspect_ratio: f64, main_axis_extent: Option<f64>, cross_axis_extent: f64, reverse_cross_axis: bool) -> SliverGridLayout {
+    let counted = std.f64.ceil(cross_axis_extent / (max_cross_axis_extent + cross_axis_spacing)).to_u64()
+    let cross_axis_count = if counted < 1 { 1 } else { counted }
+    grid_layout_fixed(cross_axis_count, main_axis_spacing, cross_axis_spacing, child_aspect_ratio, main_axis_extent, cross_axis_extent, reverse_cross_axis)
+}
+
+@derive(Copy, Eq, Show)
+pub struct GridVisibleRange {
+    pub first_index: u64
+    pub last_index_exclusive: u64
+    pub geometry: SliverGeometry
+}
+
+pub fn compute_grid_visible_range(item_count: u64, layout: SliverGridLayout, constraints: SliverConstraints) -> GridVisibleRange {
+    let total = layout.compute_max_scroll_offset(item_count)
+    let origin = constraints.scroll_offset + constraints.cache_origin
+    let start = std.f64.clamp(origin, 0.0, total)
+    let end = std.f64.clamp(origin + constraints.remaining_cache_extent, start, total)
+    let paint_start = std.f64.clamp(constraints.scroll_offset, 0.0, total)
+    let paint = std.f64.clamp(constraints.scroll_offset + constraints.remaining_paint_extent, paint_start, total) - paint_start
+    let first = if item_count == 0 || start == total { item_count } else { layout.get_min_child_index_for_scroll_offset(start) }
+    let last_inclusive = if item_count == 0 { 0 } else { layout.get_max_child_index_for_scroll_offset(end) }
+    let last_exclusive = if item_count == 0 || end == start { first } else if last_inclusive + 1 < item_count { last_inclusive + 1 } else { item_count }
+    GridVisibleRange {
+        first_index: if first < item_count { first } else { item_count },
+        last_index_exclusive: last_exclusive,
+        geometry: SliverGeometry {
+            scroll_extent: total,
+            paint_extent: paint,
+            max_paint_extent: total,
+            layout_extent: paint,
+            cache_extent: end - start,
+            visible: paint > 0.0,
+        },
+    }
+}
+
+pub fn build_grid_view_widget(item_count: u64, layout: SliverGridLayout, scroll_offset: f64, viewport_height: f64, cache_extent: f64, cross_axis_extent: f64) -> pulse_widgets.WidgetNode {
+    let range = compute_grid_visible_range(item_count, layout, SliverConstraints {
+        scroll_offset,
+        overlap: 0.0,
+        remaining_paint_extent: viewport_height,
+        cross_axis_extent,
+        viewport_main_axis_extent: viewport_height,
+        cache_origin: -cache_extent,
+        remaining_cache_extent: viewport_height + 2.0 * cache_extent,
+    })
+    let tiles = Vec.new<pulse_widgets.WidgetNode>()
+    if range.first_index < range.last_index_exclusive {
+        let first_row = range.first_index / layout.cross_axis_count
+        let first_row_origin = first_row.to_f64() * layout.main_axis_stride
+        let content_height = 0.0
+        for index in range.first_index..range.last_index_exclusive {
+            if index >= item_count {
+                break
+            }
+            // Place each tile at SliverGridRegularTileLayout.getGeometryForChildIndex,
+            // including cross/main spacing and reverseCrossAxis.
+            let g = layout.geometry_for_child_index(index)
+            let tile = pulse_widgets.sized_box(.Some(g.cross_axis_extent), .Some(g.main_axis_extent), pulse_widgets.text("Item $index"))
+            let keyed = pulse_widgets.with_key(move tile, .ValueInt(index.to_i64()))
+            let top = g.scroll_offset - first_row_origin
+            tiles.push(pulse_widgets.positioned(pulse_rendering.Position {
+                left: .Some(g.cross_axis_offset),
+                top: .Some(top),
+                width: .Some(g.cross_axis_extent),
+                height: .Some(g.main_axis_extent),
+            }, move keyed))
+            let bottom = top + g.main_axis_extent
+            if bottom > content_height {
+                content_height = bottom
+            }
+        }
+        let grid = pulse_widgets.sized_box(.Some(cross_axis_extent), .Some(content_height), pulse_widgets.stack(move tiles))
+        let y = first_row_origin - scroll_offset
+        return pulse_widgets.padding(pulse_geometry.EdgeInsets.from_ltrb(0.0, y, 0.0, 0.0), move grid)
+    }
+    pulse_widgets.column(.Min, .Start, .Start, move tiles)
+}
+
+pub fn grid_view_count(cross_axis_count: u64, item_count: u64, scroll_offset: f64, viewport_height: f64, cross_axis_extent: f64) -> pulse_widgets.WidgetNode {
+    let layout = grid_layout_fixed(cross_axis_count, 0.0, 0.0, 1.0, .None, cross_axis_extent, false)
+    build_grid_view_widget(item_count, layout, scroll_offset, viewport_height, 0.0, cross_axis_extent)
+}

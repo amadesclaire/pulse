@@ -25,7 +25,42 @@ pub struct WidgetNode {
     pub flex: u64 = 0
     pub loose: bool = false
     pub position: pulse_rendering.Position = pulse_rendering.Position {}
+    /// Extra layout role. `WidgetKind` stays closed so existing exhaustive
+    /// matches in other packages keep compiling; constructors set this field.
+    pub layout: WidgetLayout = WidgetLayout.Plain
     pub kind: WidgetKind
+}
+
+/// Layout roles that reuse an existing `WidgetKind` child shape.
+@derive(Eq, Show)
+pub enum WidgetLayout {
+    Plain,
+    Wrap { direction: pulse_rendering.Axis, alignment: pulse_rendering.WrapAlignment, spacing: f64, run_alignment: pulse_rendering.WrapAlignment, run_spacing: f64, cross_axis_alignment: pulse_rendering.WrapCrossAlignment },
+    AspectRatio { aspect_ratio: f64 },
+    FractionallySizedBox { width_factor: Option<f64>, height_factor: Option<f64>, alignment: pulse_geometry.Alignment },
+    FittedBox { fit: pulse_rendering.BoxFit, alignment: pulse_geometry.Alignment, clip: bool },
+    IndexedStack { index: Option<u64> },
+    Image { pixel_width: i64, pixel_height: i64, scale: f64, width: Option<f64>, height: Option<f64>, fit: Option<pulse_rendering.BoxFit>, alignment: pulse_geometry.Alignment, color: pulse_display_list.Color },
+    MediaQuery { data: MediaQueryData },
+    Hero { tag: u64 },
+}
+
+/// Runtime-type tag for `WidgetLayout`. `can_update` compares only this tag
+/// (Flutter `Widget.canUpdate` compares runtimeType and key, never the
+/// configuration), so changing e.g. `IndexedStack.index` or `MediaQuery.data`
+/// updates the existing element and keeps descendant State.
+pub fn WidgetLayout.tag(l: WidgetLayout) -> u64 {
+    match l {
+        .Plain => 0,
+        .Wrap { .. } => 1,
+        .AspectRatio { .. } => 2,
+        .FractionallySizedBox { .. } => 3,
+        .FittedBox { .. } => 4,
+        .IndexedStack { .. } => 5,
+        .Image { .. } => 6,
+        .MediaQuery { .. } => 7,
+        .Hero { .. } => 8,
+    }
 }
 
 /// Closed set of Milestone 1 widgets.
@@ -95,7 +130,7 @@ pub fn widget_tag_view() -> u64 { 0 }
 /// names its StatefulWidget class, so hosts with different tags are different
 /// runtimeTypes.
 pub fn can_update(old_widget: WidgetNode, new_widget: WidgetNode) -> bool {
-    if old_widget.kind.tag() != new_widget.kind.tag() || old_widget.key != new_widget.key {
+    if old_widget.kind.tag() != new_widget.kind.tag() || old_widget.key != new_widget.key || old_widget.layout.tag() != new_widget.layout.tag() {
         return false
     }
     if old_widget.kind is .StatefulHost { tag: old_tag, .. } {
