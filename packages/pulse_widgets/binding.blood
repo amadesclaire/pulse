@@ -361,8 +361,22 @@ pub fn WidgetsBinding.handle_begin_frame(mut b: WidgetsBinding) {
 
 pub fn WidgetsBinding.handle_draw_frame(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
     let _persistent = b.scheduler.draw_frame_persistent()
-    draw_pipeline(mut b)?
+    // Flutter SchedulerBinding.handleDrawFrame restores Idle in `finally`
+    // (scheduler/binding.dart L1364–1365), including when a persistent callback
+    // throws. A failed build must not leave the scheduler mid-frame.
+    let draw_err: Option<pulse_foundation.FoundationError> = try {
+        draw_pipeline(mut b)?
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
     let _post = b.scheduler.draw_frame_post()
+    if draw_err is .Some(err) {
+        fail_foundation(err)?
+    }
 }
 
 priv fn draw_pipeline(mut b: WidgetsBinding) fails { pulse_foundation.FoundationError } {
@@ -1155,9 +1169,52 @@ priv fn update_multi_children(mut b: WidgetsBinding, id: pulse_foundation.NodeId
     let new_widgets = widget_children(widget)
     reject_duplicate_sibling_keys(new_widgets)?
     let old_children = b.elements.lookup(id).unwrap_or(Element {}).children.clone()
-    let next = update_children(mut b, id, old_children, new_widgets)?
+    let built: Option<Vec<pulse_foundation.NodeId>> = .None
+    let update_err: Option<pulse_foundation.FoundationError> = try {
+        built = .Some(update_children(mut b, id, old_children, new_widgets)?)
+        .None
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => .Some(pulse_foundation.FoundationError.InvalidArgument),
+        pulse_foundation.FoundationError.InvalidState => .Some(pulse_foundation.FoundationError.InvalidState),
+        pulse_foundation.FoundationError.NotFound => .Some(pulse_foundation.FoundationError.NotFound),
+        pulse_foundation.FoundationError.Disposed => .Some(pulse_foundation.FoundationError.Disposed),
+    }
+    if update_err is .Some(err) {
+        rollback_failed_multi_child_update(mut b, id, old_children)?
+        fail_foundation(err)?
+    }
+    let next = built.unwrap_or(Vec.new<pulse_foundation.NodeId>())
     set_children_ids(mut b, id, move next)
     sync_render_children(mut b, id)?
+}
+
+/// Children inflated during a failed `updateChildren` are not yet on the
+/// parent's children list. Unmount those newcomers, restore the still-mounted
+/// old children, and resync the RenderObject so a later replacement cannot
+/// leak GestureRecognizers.
+priv fn rollback_failed_multi_child_update(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, old_children: Vec<pulse_foundation.NodeId>) fails { pulse_foundation.FoundationError } {
+    let live = Vec.new<pulse_foundation.NodeId>()
+    for cid in b.elements.keys_view() {
+        if b.elements.lookup(cid) is .Some(e) {
+            if e.parent is .Some(pid) && pid == parent_id {
+                live.push(cid)
+            }
+        }
+    }
+    for cid in live {
+        if !old_children.contains(cid) {
+            unmount_element(mut b, cid)?
+        }
+    }
+    let restored = Vec.new<pulse_foundation.NodeId>()
+    for cid in old_children {
+        if b.elements.lookup(cid) is .Some(e) && e.mounted {
+            restored.push(cid)
+        }
+    }
+    set_children_ids(mut b, parent_id, move restored)
+    sync_render_children(mut b, parent_id)?
+    compact_gestures_if_idle(mut b)
 }
 
 /// `Element.updateChildren` (framework.dart L4186-4320).

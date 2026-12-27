@@ -904,3 +904,74 @@ test "review: failed root replacement rolls back the new GestureDetector and rec
     assert has_text(frame.display_list, "ok")
     assert b.live_recognizer_count(7) == 0
 }
+
+// ---------------------------------------------------------------------------
+// Review r5 regressions: scheduler cleanup after a failed frame, and Column
+// update rollback of newly inflated children
+// ---------------------------------------------------------------------------
+
+priv fn dup_keys_on_one(state: i64) -> WidgetNode {
+    if state == 0 {
+        return text("ok")
+    }
+    let kids = Vec.new<WidgetNode>()
+    kids.push(with_key(text("a"), key_str("dup")))
+    kids.push(with_key(text("b"), key_str("dup")))
+    column_min(kids)
+}
+
+test "review: recover pump after a failed rebuild restores the scheduler" {
+    // Review r5 P1: handle_draw_frame propagated build errors before
+    // draw_frame_post restored Idle. A later pump trapped at
+    // pulse_scheduler/lib.blood:129 (assert phase == Idle). Flutter restores
+    // the scheduler phase in finally (scheduler/binding.dart L1364–1365).
+    let b = WidgetsBinding.new()
+    b.register_stateful_widget(77, StatefulWidgetSpec { initial_state: 0, build: dup_keys_on_one })
+    b.attach_root(stateful_host(5, 77))?
+    let first = b.pump_frame(dt())?
+    assert has_text(first.display_list, "ok")
+    b.set_state(5, add_one)?
+    let outcome: u64 = try {
+        let _ = b.pump_frame(dt())?
+        0
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => 1,
+        pulse_foundation.FoundationError.NotFound => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    b.attach_root(text("recovered"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "recovered")
+}
+
+test "review: update Column with a later sibling failure rolls back the new GestureDetector" {
+    // Review r5 P1: updating an empty Column inflated a GestureDetector, then
+    // a later unregistered StatefulHost failed NotFound. The detector was
+    // never recorded on the parent, so replacing the root left
+    // live_recognizer_count(7) == 1.
+    let b = WidgetsBinding.new()
+    b.attach_root(column_min([]))?
+    let _ = b.pump_frame(dt())?
+    let kids = Vec.new<WidgetNode>()
+    kids.push(gesture_detector(7, sized_box(.Some(100.0), .Some(40.0), text("a"))))
+    kids.push(stateful_host(9, 99))
+    let outcome: u64 = try {
+        b.attach_root(column_min(kids))?
+        0
+    } catch {
+        pulse_foundation.FoundationError.NotFound => 1,
+        pulse_foundation.FoundationError.InvalidArgument => 2,
+        pulse_foundation.FoundationError.InvalidState => 3,
+        pulse_foundation.FoundationError.Disposed => 4,
+    }
+    assert outcome == 1
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+    b.attach_root(text("ok"))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "ok")
+    assert b.live_recognizer_count(7) == 0
+    assert b.registered_recognizer_count() == 0
+}
