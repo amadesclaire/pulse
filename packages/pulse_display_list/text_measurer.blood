@@ -1,0 +1,190 @@
+namespace pulse_display_list
+
+// Deterministic text measurement matching Flutter's test fonts.
+//
+// Reference: packages/flutter/lib/src/painting/text_painter.dart (TextPainter.layout,
+// width, height, computeLineMetrics, maxIntrinsicWidth) running SkParagraph with the
+// flutter_test bundled fonts, @ 6655482ec06e547f90abf8ae7590466f4415978d. Every glyph of
+// those fonts is a font_size x font_size square; "FlutterTest" (the flutter_test default)
+// has ascent 0.75em / descent 0.25em, "Ahem" has 0.8em / 0.2em. Expected values are
+// captured from the pinned SDK in reference/fixtures/text_metrics_cases.json.
+//
+// Line breaking (observed from the fixtures, matching SkParagraph's greedy breaker):
+//   * '\n' is a hard break; empty text has no lines but still one line of height.
+//   * soft breaks happen after runs of spaces; trailing spaces hang (they never cause a
+//     break and are excluded from a line's width) but count in maxIntrinsicWidth.
+//   * a word wider than max_width is broken per glyph, at least one glyph per line.
+//   * TextPainter.width = min(maxIntrinsicWidth, max_width).
+// Deviations: glyphs are Unicode scalar values (not grapheme clusters / shaped runs);
+// font_weight does not change metrics (true for the test fonts); minIntrinsicWidth is
+// not ported (SkParagraph's value depends on the layout width, see evidence).
+
+/// Width/height of a laid out paragraph plus the first line's ascent/descent.
+@derive(Copy, Eq, Show)
+pub struct TextMetrics {
+    pub width: f64
+    pub height: f64
+    pub ascent: f64
+    pub descent: f64
+}
+
+/// `dart:ui` `LineMetrics` subset.
+@derive(Copy, Eq, Show)
+pub struct LineMetrics {
+    pub width: f64
+    pub ascent: f64
+    pub descent: f64
+    pub height: f64
+    pub baseline: f64
+}
+
+/// A full layout result: metrics, per-line metrics and intrinsic widths.
+@derive(Eq, Show)
+pub struct TextLayout {
+    pub metrics: TextMetrics
+    pub lines: Vec<LineMetrics>
+    pub max_intrinsic_width: f64
+    pub longest_line: f64
+}
+
+/// Measures text with a fixed square-glyph font (Ahem / FlutterTest model).
+@derive(Copy, Eq, Show)
+pub struct FixedMetricTextMeasurer {
+    /// Ascent as a fraction of the line height (descent is the remainder).
+    pub ascent_ratio: f64
+}
+
+/// Ascent ratio of the "Ahem" test font (800/1000 units).
+pub const AHEM_ASCENT_RATIO: f64 = 0.8
+/// Ascent ratio of the "FlutterTest" font (flutter_test default font family).
+pub const FLUTTER_TEST_ASCENT_RATIO: f64 = 0.75
+
+/// Measurer for Flutter's "Ahem" test font.
+pub fn FixedMetricTextMeasurer.ahem() -> FixedMetricTextMeasurer {
+    FixedMetricTextMeasurer { ascent_ratio: AHEM_ASCENT_RATIO }
+}
+
+/// Measurer for the "FlutterTest" font that flutter_test uses by default.
+pub fn FixedMetricTextMeasurer.flutter_test() -> FixedMetricTextMeasurer {
+    FixedMetricTextMeasurer { ascent_ratio: FLUTTER_TEST_ASCENT_RATIO }
+}
+
+/// Lays out `text` and returns its `TextMetrics` (see `layout_text`).
+pub fn FixedMetricTextMeasurer.measure_text(m: FixedMetricTextMeasurer, text: str, style: TextStyle, max_width: f64) -> TextMetrics requires max_width >= 0.0 {
+    m.layout_text(text, style, max_width).metrics
+}
+
+/// Line-breaking state for one paragraph. Counts are in glyphs; every glyph advances
+/// `font_size + letter_spacing`.
+@derive(Copy)
+priv struct LineCursor {
+    /// Glyphs on the current line, including hanging spaces.
+    full: u64
+    /// Glyphs on the current line, excluding hanging spaces.
+    visible: u64
+}
+
+priv fn push_line(mut lines: Vec<LineMetrics>, visible: u64, advance: f64, ascent: f64, descent: f64, line_height: f64) {
+    let index = lines.len().to_f64()
+    lines.push(LineMetrics {
+        width: visible.to_f64() * advance,
+        ascent,
+        descent,
+        height: line_height,
+        baseline: ascent + index * line_height,
+    })
+}
+
+/// Lays out `text` like `TextPainter(...)..layout(maxWidth: max_width)`.
+/// Pass `std.f64.INFINITY` for unconstrained layout.
+pub fn FixedMetricTextMeasurer.layout_text(m: FixedMetricTextMeasurer, text: str, style: TextStyle, max_width: f64) -> TextLayout requires max_width >= 0.0 {
+    let line_height = style.font_size * style.height
+    let ascent = line_height * m.ascent_ratio
+    let descent = line_height - ascent
+    let advance = style.font_size + style.letter_spacing
+    // Glyphs that fit on one line when a word must be broken (at least one).
+    let per_line: u64 = if advance <= 0.0 || !max_width.is_finite() {
+        std.u64.MAX
+    } else {
+        let n = std.f64.floor(max_width / advance)
+        if n < 1.0 { 1 } else { n.to_u64() }
+    }
+    let lines = Vec.new<LineMetrics>()
+    let max_intrinsic_glyphs: u64 = 0
+
+    if !text.is_empty() {
+        for hard_line in text.split("\n") {
+            let cur = LineCursor { full: 0, visible: 0 }
+            let total: u64 = 0
+            // Current segment: a run of non-space glyphs followed by a run of spaces.
+            let word: u64 = 0
+            let spaces: u64 = 0
+            let space_flags = Vec.new<bool>()
+            for c in hard_line.chars() {
+                let code: u32 = c
+                space_flags.push(code == 32)
+            }
+            let n = space_flags.len()
+            let i: u64 = 0
+            while i <= n {
+                let at_end = i == n
+                let is_space = !at_end && space_flags[i]
+                // A non-space glyph after spaces (or the end) closes the current segment.
+                if at_end || (!is_space && spaces > 0) {
+                    if word > 0 || spaces > 0 {
+                        // Soft break before this segment if its word does not fit.
+                        if cur.full > 0 && (cur.full + word).to_f64() * advance > max_width {
+                            push_line(mut lines, cur.visible, advance, ascent, descent, line_height)
+                            cur = LineCursor { full: 0, visible: 0 }
+                        }
+                        if word > 0 {
+                            if (cur.full + word).to_f64() * advance > max_width {
+                                // Only reachable on an empty line: break the word per glyph.
+                                let remaining = word
+                                while remaining > per_line {
+                                    push_line(mut lines, per_line, advance, ascent, descent, line_height)
+                                    remaining = remaining - per_line
+                                }
+                                cur = LineCursor { full: remaining, visible: remaining }
+                            } else {
+                                cur = LineCursor { full: cur.full + word, visible: cur.full + word }
+                            }
+                        }
+                        cur = LineCursor { full: cur.full + spaces, visible: cur.visible }
+                        total = total + word + spaces
+                    }
+                    word = 0
+                    spaces = 0
+                }
+                if !at_end {
+                    if is_space {
+                        spaces = spaces + 1
+                    } else {
+                        word = word + 1
+                    }
+                }
+                i = i + 1
+            }
+            push_line(mut lines, cur.visible, advance, ascent, descent, line_height)
+            if total > max_intrinsic_glyphs {
+                max_intrinsic_glyphs = total
+            }
+        }
+    }
+
+    let max_intrinsic_width = max_intrinsic_glyphs.to_f64() * advance
+    let longest: f64 = 0.0
+    for l in lines {
+        if l.width > longest {
+            longest = l.width
+        }
+    }
+    let line_count = if lines.is_empty() { 1u64 } else { lines.len() }
+    let width = if max_intrinsic_width < max_width { max_intrinsic_width } else { max_width }
+    TextLayout {
+        metrics: TextMetrics { width, height: line_count.to_f64() * line_height, ascent, descent },
+        lines,
+        max_intrinsic_width,
+        longest_line: longest,
+    }
+}

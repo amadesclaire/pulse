@@ -1,0 +1,74 @@
+namespace pulse_display_list
+
+// Ports of `TextDirection`, `TextAlign`, `FontWeight` (engine/src/flutter/lib/ui/text.dart)
+// and the Pulse subset of `TextStyle` (packages/flutter/lib/src/painting/text_style.dart)
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Deviation: Flutter's TextStyle fields are nullable and inherit; Pulse stores resolved
+// values. Defaults: color 0xFF000000 (dart:ui paragraph default), fontSize 14.0
+// (`kDefaultFontSize`, text_painter.dart), fontWeight w400, height 1.0 (equal to the
+// natural line height of the flutter_test fonts), letterSpacing 0.0.
+
+/// `dart:ui` `TextDirection`.
+@derive(Copy, Eq, Show)
+pub enum TextDirection {
+    Ltr,
+    Rtl,
+}
+
+/// `dart:ui` `TextAlign`.
+@derive(Copy, Eq, Show)
+pub enum TextAlign {
+    Left,
+    Right,
+    Center,
+    Justify,
+    Start,
+    End,
+}
+
+/// `dart:ui` `FontWeight` (thickness 100..900).
+@derive(Copy, Eq, Ord, Show)
+pub struct FontWeight {
+    pub value: u16
+}
+
+pub const FONT_WEIGHT_W100: FontWeight = FontWeight { value: 100 }
+pub const FONT_WEIGHT_W200: FontWeight = FontWeight { value: 200 }
+pub const FONT_WEIGHT_W300: FontWeight = FontWeight { value: 300 }
+pub const FONT_WEIGHT_W400: FontWeight = FontWeight { value: 400 }
+pub const FONT_WEIGHT_W500: FontWeight = FontWeight { value: 500 }
+pub const FONT_WEIGHT_W600: FontWeight = FontWeight { value: 600 }
+pub const FONT_WEIGHT_W700: FontWeight = FontWeight { value: 700 }
+pub const FONT_WEIGHT_W800: FontWeight = FontWeight { value: 800 }
+pub const FONT_WEIGHT_W900: FontWeight = FontWeight { value: 900 }
+/// `FontWeight.normal` (w400).
+pub const FONT_WEIGHT_NORMAL: FontWeight = FontWeight { value: 400 }
+/// `FontWeight.bold` (w700).
+pub const FONT_WEIGHT_BOLD: FontWeight = FontWeight { value: 700 }
+
+/// `kDefaultFontSize` from text_painter.dart.
+pub const DEFAULT_FONT_SIZE: f64 = 14.0
+
+/// Resolved subset of `TextStyle`.
+@derive(Copy, Eq, Show)
+pub struct TextStyle {
+    pub color: Color = COLOR_BLACK
+    pub font_size: f64 = 14.0
+    pub font_weight: FontWeight = FONT_WEIGHT_NORMAL
+    pub height: f64 = 1.0
+    pub letter_spacing: f64 = 0.0
+}
+
+/// A TextStyle with every field at its default.
+pub fn TextStyle.new() -> TextStyle {
+    TextStyle { color: COLOR_BLACK, font_size: DEFAULT_FONT_SIZE, font_weight: FONT_WEIGHT_NORMAL, height: 1.0, letter_spacing: 0.0 }
+}
+
+pub fn TextStyle.with_color(s: TextStyle, color: Color) -> TextStyle {
+    TextStyle { color, font_size: s.font_size, font_weight: s.font_weight, height: s.height, letter_spacing: s.letter_spacing }
+}
+
+pub fn TextStyle.with_font_size(s: TextStyle, font_size: f64) -> TextStyle {
+    TextStyle { color: s.color, font_size, font_weight: s.font_weight, height: s.height, letter_spacing: s.letter_spacing }
+}

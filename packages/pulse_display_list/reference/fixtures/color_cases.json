@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "generator": "flutter_display_list_ref",
+  "flutter": {
+    "revision": "6655482ec06e547f90abf8ae7590466f4415978d"
+  },
+  "case_count": 17,
+  "cases": [
+    {
+      "name": "value_teal",
+      "operation": "Color(0xFF42A5F5)",
+      "argb32": 4282557941,
+      "alpha": 255,
+      "red": 66,
+      "green": 165,
+      "blue": 245,
+      "opacity": 1.0
+    },
+    {
+      "name": "from_argb",
+      "operation": "Color.fromARGB(0x80, 0x12, 0x34, 0x56)",
+      "argb32": 2148676694,
+      "alpha": 128,
+      "red": 18,
+      "green": 52,
+      "blue": 86,
+      "opacity": 0.5019607843137255
+    },
+    {
+      "name": "from_rgbo_half",
+      "operation": "Color.fromRGBO(66, 165, 245, 0.5)",
+      "argb32": 2151851509,
+      "alpha": 128,
+      "red": 66,
+      "green": 165,
+      "blue": 245,
+      "opacity": 0.5019607843137255
+    },
+    {
+      "name": "from_rgbo_one",
+      "operation": "Color.fromRGBO(1, 2, 3, 1.0)",
+      "argb32": 4278256131,
+      "alpha": 255,
+      "red": 1,
+      "green": 2,
+      "blue": 3,
+      "opacity": 1.0
+    },
+    {
+      "name": "from_rgbo_zero",
+      "operation": "Color.fromRGBO(1, 2, 3, 0.0)",
+      "argb32": 66051,
+      "alpha": 0,
+      "red": 1,
+      "green": 2,
+      "blue": 3,
+      "opacity": 0.0
+    },
+    {
+      "name": "from_rgbo_third",
+      "operation": "Color.fromRGBO(10, 20, 30, 0.333)",
+      "argb32": 1426723870,
+      "alpha": 85,
+      "red": 10,
+      "green": 20,
+      "blue": 30,
+      "opacity": 0.3333333333333333
+    },
+    {
+      "name": "from_rgbo_over",
+      "operation": "Color.fromRGBO(10, 20, 30, 1.5)",
+      "argb32": 4278850590,
+      "alpha": 255,
+      "red": 10,
+      "green": 20,
+      "blue": 30,
+      "opacity": 1.0
+    },
+    {
+      "name": "with_alpha",
+      "operation": "Color(0xFF42A5F5).withAlpha(0x40)",
+      "argb32": 1078109685,
+      "alpha": 64,
+      "red": 66,
+      "green": 165,
+      "blue": 245,
+      "opacity": 0.25098039215686274
+    },
+    {
+      "name": "with_opacity_half",
+      "operation": "Color(0xFF42A5F5).withOpacity(0.5)",
+      "argb32": 2151851509,
+      "alpha": 128,
+      "red": 66,
+      "green": 165,
+      "blue": 245,
+      "opacity": 0.5019607843137255
+    },
+    {
+      "name": "with_opacity_quarter",
+      "operation": "Color(0xFF42A5F5).withOpacity(0.25)",
+      "argb32": 1078109685,
+      "alpha": 64,
+      "red": 66,
+      "green": 165,
+      "blue": 245,
+      "opacity": 0.25098039215686274
+    },
+    {
+      "name": "lerp_0",
+      "operation": "Color.lerp(0xFFFF0000, 0x800000FF, 0.0)",
+      "argb32": 4294901760,
+      "alpha": 255,
+      "red": 255,
+      "green": 0,
+      "blue": 0,
+      "opacity": 1.0
+    },
+    {
+      "name": "lerp_quarter",
+      "operation": "Color.lerp(0xFFFF0000, 0x800000FF, 0.25)",
+      "argb32": 3753836608,
+      "alpha": 223,
+      "red": 191,
+      "green": 0,
+      "blue": 64,
+      "opacity": 0.8745098039215686
+    },
+    {
+      "name": "lerp_half",
+      "operation": "Color.lerp(0xFFFF0000, 0x800000FF, 0.5)",
+      "argb32": 3229614208,
+      "alpha": 192,
+      "red": 128,
+      "green": 0,
+      "blue": 128,
+      "opacity": 0.7529411764705882
+    },
+    {
+      "name": "lerp_1",
+      "operation": "Color.lerp(0xFFFF0000, 0x800000FF, 1.0)",
+      "argb32": 2147483903,
+      "alpha": 128,
+      "red": 0,
+      "green": 0,
+      "blue": 255,
+      "opacity": 0.5019607843137255
+    },
+    {
+      "name": "lerp_extrapolate_high",
+      "operation": "Color.lerp(0xFFFF0000, 0x800000FF, 1.5)",
+      "argb32": 1090519295,
+      "alpha": 65,
+      "red": 0,
+      "green": 0,
+      "blue": 255,
+      "opacity": 0.2549019607843137
+    },
+    {
+      "name": "lerp_extrapolate_low",
+      "operation": "Color.lerp(0xFFFF0000, 0x800000FF, -0.5)",
+      "argb32": 4294901760,
+      "alpha": 255,
+      "red": 255,
+      "green": 0,
+      "blue": 0,
+      "opacity": 1.0
+    },
+    {
+      "name": "lerp_teal_white_third",
+      "operation": "Color.lerp(0xFF42A5F5, 0xFFFFFFFF, 1/3)",
+      "argb32": 4286694392,
+      "alpha": 255,
+      "red": 129,
+      "green": 195,
+      "blue": 248,
+      "opacity": 1.0
+    }
+  ]
+}

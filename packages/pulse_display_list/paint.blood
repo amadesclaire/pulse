@@ -1,0 +1,38 @@
+namespace pulse_display_list
+
+// Port of `PaintingStyle` and the Pulse-supported subset of `Paint` from
+// engine/src/flutter/lib/ui/painting.dart @ 6655482ec06e547f90abf8ae7590466f4415978d.
+// Defaults match dart:ui `Paint()`: color 0xFF000000, style fill, strokeWidth 0.0,
+// isAntiAlias true. Blend mode is always srcOver; stroke join is miter, cap butt
+// (shaders, filters, blend modes, caps and joins are not ported yet).
+
+/// `dart:ui` `PaintingStyle`.
+@derive(Copy, Eq, Show)
+pub enum PaintingStyle {
+    Fill,
+    Stroke,
+}
+
+/// The ported subset of `dart:ui` `Paint`.
+@derive(Copy, Eq, Show)
+pub struct Paint {
+    pub color: Color
+    pub style: PaintingStyle
+    pub stroke_width: f64
+    pub is_anti_alias: bool
+}
+
+/// `Paint()` with dart:ui defaults.
+pub fn Paint.new() -> Paint {
+    Paint { color: COLOR_BLACK, style: PaintingStyle.Fill, stroke_width: 0.0, is_anti_alias: true }
+}
+
+/// `Paint()..color = color` (fill).
+pub fn Paint.fill(color: Color) -> Paint {
+    Paint { color, style: PaintingStyle.Fill, stroke_width: 0.0, is_anti_alias: true }
+}
+
+/// `Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = width`.
+pub fn Paint.stroke(color: Color, stroke_width: f64) -> Paint {
+    Paint { color, style: PaintingStyle.Stroke, stroke_width, is_anti_alias: true }
+}

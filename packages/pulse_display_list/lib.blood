@@ -1,6 +1,24 @@
 namespace pulse_display_list
 
-/// Placeholder marker replaced by T-005 (Color, Paint, TextStyle, DisplayList, Canvas).
+// pulse_display_list: Blood port of the dart:ui painting primitives, a deterministic text
+// measurer and the DisplayList / Canvas recorder used by Pulse's rendering pipeline.
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   engine/src/flutter/lib/ui/painting.dart                 -> color.blood, paint.blood
+//   engine/src/flutter/lib/ui/text.dart                     -> text_style.blood
+//   packages/flutter/lib/src/painting/text_style.dart       -> text_style.blood
+//   packages/flutter/lib/src/painting/text_painter.dart     -> text_measurer.blood
+//   engine/src/flutter/display_list/dl_builder.{h,cc}       -> display_list.blood
+//   engine/src/flutter/display_list/utils/dl_matrix_clip_tracker.cc -> display_list.blood
+//
+// API mapping: dart:ui getters become zero-argument methods (`color.alpha()`), static
+// constants become SCREAMING_CASE constants (`FontWeight.bold` -> FONT_WEIGHT_BOLD), the
+// PictureRecorder + Canvas pair is one `Canvas` value consumed by `Canvas.build`, and
+// `Picture` is the immutable `DisplayList`. Reference fixtures live in reference/fixtures and
+// are regenerated only from the pinned Flutter SDK (reference/generate_fixtures.sh).
+
+/// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {
     let _o = pulse_geometry.OFFSET_ZERO
     true
