@@ -1,0 +1,10 @@
+namespace pulse_widgets
+
+/// Placeholder marker replaced by T-009 (Widget/Element/State/BuildOwner/WidgetsBinding + Milestone 1 widgets).
+pub fn package_ready() -> bool {
+    pulse_rendering.package_ready()
+}
+
+test "pulse_widgets baseline smoke" {
+    assert package_ready()
+}

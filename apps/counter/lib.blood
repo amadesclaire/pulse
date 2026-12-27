@@ -1,0 +1,14 @@
+namespace pulse_counter_app
+
+/// Placeholder marker replaced by T-010 (Milestone 1 macOS & headless counter app).
+pub fn app_ready() -> bool {
+    pulse_macos.embedder_ready()
+}
+
+pub fn main() -> u8 {
+    if app_ready() { 0 } else { 1 }
+}
+
+test "pulse_counter_app baseline smoke" {
+    assert app_ready()
+}

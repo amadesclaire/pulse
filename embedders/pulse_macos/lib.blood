@@ -1,0 +1,10 @@
+namespace pulse_macos
+
+/// Placeholder marker replaced by T-010 (macOS DisplayList rasterizer, AppKit window loop, NSAccessibility bridge).
+pub fn embedder_ready() -> bool {
+    pulse_widgets.package_ready()
+}
+
+test "pulse_macos baseline smoke" {
+    assert embedder_ready()
+}

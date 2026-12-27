@@ -1,0 +1,12 @@
+namespace pulse_rendering
+
+/// Placeholder marker replaced by T-008 (RenderBox tree, PipelineOwner, hit testing, painting, semantics flush).
+pub fn package_ready() -> bool {
+    let _o = pulse_geometry.OFFSET_ZERO
+    let _c = pulse_display_list.COLOR_BLACK
+    true
+}
+
+test "pulse_rendering baseline smoke" {
+    assert package_ready()
+}

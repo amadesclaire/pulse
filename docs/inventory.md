@@ -11,14 +11,14 @@
 |---|---:|---|---|---|---|
 | `foundation` | 42 / 32 | `packages/pulse_foundation` | T-000 (partial) | implemented (subset: Duration, NodeId, Key, near_equal; remaining symbols pending) | [T-000-bootstrap.md](evidence/T-000-bootstrap.md) |
 | `scheduler` | 5 / 9 | `packages/pulse_scheduler` | T-002 | verified (`SchedulerPhase`, `Priority`, `SchedulerBinding`, `Ticker`, `FakeClock`, `TestScheduler`) | [T-002.md](evidence/T-002.md) |
-| `physics` | 7 / 9 | `packages/pulse_physics` | T-011 | missing (scaffolded) | — |
-| `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | missing (scaffolded) | — |
+| `physics` | 7 / 9 | `packages/pulse_physics` | T-011 | verified (`Tolerance`, `SpringSimulation`, `ScrollSpringSimulation`, `FrictionSimulation`, `BoundedFrictionSimulation`, `GravitySimulation`, `ClampedSimulation`, `Simulation`) | [T-011.md](evidence/T-011.md) |
+| `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | queued (unblocked by T-011) | — |
 | `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006 | verified (`PointerEvent`, `HitTestResult`, `GestureArenaManager`, `TapGestureRecognizer`, `GestureBinding`; drag/scale/long-press pending) | [T-006.md](evidence/T-006.md) |
 | `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005 | implemented (subset verified: `EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer`; decorations/images pending) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
-| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001 (BoxConstraints) / Wave 3 | implemented (subset verified: `BoxConstraints`; RenderBox tree pending) | [T-001.md](evidence/T-001.md) |
-| `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | missing (scaffolded) | — |
-| `services` | 53 / 43 | `packages/pulse_services` | T-013 | missing (scaffolded) | — |
-| `widgets` | 186 / 387 | `packages/pulse_widgets` | TBD (Wave 2) | missing | — |
+| `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001, T-008 | implemented (subset verified: `BoxConstraints`; RenderBox tree queued in T-008) | [T-001.md](evidence/T-001.md) |
+| `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | verified (`SemanticsFlags`, `SemanticsAction`, `SemanticsConfiguration`, `SemanticsNode`, `SemanticsOwner`, `SemanticsDiff`, `shouldFormSemanticsNode` parity) | [T-007.md](evidence/T-007.md) |
+| `services` | 53 / 43 | `packages/pulse_services` | T-013 | in progress | — |
+| `widgets` | 186 / 387 | `packages/pulse_widgets` | T-009 | scaffolded (depends on T-008) | — |
 | `material` | 198 / 195 | `packages/pulse_material` | TBD | missing | — |
 | `cupertino` | 52 / 55 | `packages/pulse_cupertino` | TBD | missing | — |
 | `widget_previews` | 1 / 0 | `packages/pulse_widget_previews` | TBD | missing | — |
@@ -64,7 +64,7 @@
 | Deliverable | Target | Owner Ticket | Status | Evidence |
 |---|---|---|---|---|
 | Pinned Flutter reference traces (counter app, hit test, tap gesture, frame order, semantics) | `reference/traces/` | T-004 | verified (3 deterministic JSON fixtures + byte-for-byte `--verify` harness) | [T-004.md](evidence/T-004.md) |
-| Milestone 1 macOS Counter App + headless parity test | `apps/counter/` | TBD (Wave 2/3) | missing | — |
+| Milestone 1 macOS Counter App + headless parity test | `embedders/pulse_macos`, `apps/counter/` | T-010 | scaffolded (depends on T-009) | — |
 
 ## 6. External SDK & OS Dependencies Inventory
 
