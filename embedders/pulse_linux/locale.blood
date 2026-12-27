@@ -1,0 +1,46 @@
+namespace pulse_linux
+
+// POSIX locale string parsing.
+//
+// Upstream: shell/platform/linux/fl_engine.cc `parse_locale` (L130), which
+// decomposes the `LANG` / `LC_ALL` value into components using the order
+//   language[_territory][.codeset][@modifier]
+// by stripping, in order, the last '@' (modifier), last '.' (codeset), then
+// last '_' (territory). Pulse keeps language + territory and drops codeset and
+// modifier, mapping them onto pulse_localizations.Locale.
+
+priv const BYTE_AT: u64 = 64
+priv const BYTE_DOT: u64 = 46
+priv const BYTE_UNDERSCORE: u64 = 95
+
+/// Last index of `target` in `s`, or `.None` (`strrchr`).
+priv fn rfind_byte(s: str, target: u64) -> Option<u64> {
+    let i = s.len()
+    while i > 0 {
+        i = i - 1
+        if s.byte(i).to_u64() == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Parse a POSIX locale string into a `pulse_localizations.Locale`.
+///
+/// `en_US.UTF-8` -> en/US, `fr_FR.UTF-8` -> fr/FR, `ar_EG.UTF-8` -> ar/EG,
+/// `C` / `POSIX` -> language only (country None). Codeset and `@modifier` are
+/// dropped, exactly as Flutter's Linux embedder does before handing the
+/// language/territory pair to the framework.
+pub fn parse_posix_locale(s: str) -> pulse_localizations.Locale {
+    let working = s.clone()
+    if rfind_byte(working, BYTE_AT) is .Some(i) {
+        working = working[0..i].clone()
+    }
+    if rfind_byte(working, BYTE_DOT) is .Some(i) {
+        working = working[0..i].clone()
+    }
+    if rfind_byte(working, BYTE_UNDERSCORE) is .Some(i) {
+        return pulse_localizations.Locale.from_subtags(working[0..i].clone(), .None, .Some(working[i + 1..working.len()].clone()))
+    }
+    pulse_localizations.Locale.from_subtags(working, .None, .None)
+}

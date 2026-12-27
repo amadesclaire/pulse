@@ -1,0 +1,388 @@
+namespace pulse_linux
+
+// Behavioral tests for the Linux desktop embedder bridge (T-029).
+//
+// Expected values come from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d:
+//   shell/platform/linux/fl_key_mapping.g.cc      (gtk_keyval_to_logical_key_map)
+//   shell/platform/linux/fl_key_embedder_responder.cc (event_to_logical_key / to_lower)
+//   shell/platform/linux/fl_engine.cc             (parse_locale)
+//   shell/platform/linux/fl_accessible_node.cc    (role / state set)
+//   reference/traces/fixtures/counter_tap_trace.json (800x600, button center (400, 307))
+//
+// The counter end-to-end is the same reference app the C ABI host drives; the
+// LinuxEmbedderHost runs it headlessly here (no GTK), so these tests pass on
+// macOS and Linux.
+
+priv fn dt() -> pulse_foundation.Duration {
+    pulse_foundation.Duration.from_milliseconds(16)
+}
+
+priv fn mk_metrics() -> DisplayMetrics {
+    DisplayMetrics {
+        width_px: 800.0,
+        height_px: 600.0,
+        scale_factor: 1.0,
+        locale: "en_US.UTF-8",
+    }
+}
+
+priv fn button_flags() -> pulse_semantics.SemanticsFlags {
+    pulse_semantics.SemanticsFlags { is_button: true, is_enabled: true, is_focusable: true }
+}
+
+priv fn mk_data(id: u64, label: str, value: str, flags: pulse_semantics.SemanticsFlags) -> pulse_semantics.SemanticsData {
+    pulse_semantics.SemanticsData {
+        id: pulse_foundation.NodeId.new(id),
+        rect: pulse_geometry.Rect.from_ltrb(0.0, 0.0, 120.0, 48.0),
+        label: label.clone(),
+        value: value.clone(),
+        hint: "",
+        flags,
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    }
+}
+
+priv fn has_state(states: Vec<str>, want: str) -> bool {
+    for s in states {
+        if s == want { return true }
+    }
+    false
+}
+
+priv fn button_value(nodes: Vec<AtkNodeSnapshot>) -> Option<str> {
+    for n in nodes {
+        if n.role == "push-button" { return .Some(n.value.clone()) }
+    }
+    .None
+}
+
+priv fn button_name(nodes: Vec<AtkNodeSnapshot>) -> Option<str> {
+    for n in nodes {
+        if n.role == "push-button" { return .Some(n.name.clone()) }
+    }
+    .None
+}
+
+priv fn has_value_changed(events: Vec<AtkEvent>, old: str, new: str) -> bool {
+    for e in events {
+        if e is .ValueChanged { old_value, new_value, .. } {
+            if old_value == old && new_value == new { return true }
+        }
+    }
+    false
+}
+
+priv fn has_node_added(events: Vec<AtkEvent>, want: str) -> bool {
+    for e in events {
+        if e is .NodeAdded { role, .. } {
+            if role == want { return true }
+        }
+    }
+    false
+}
+
+priv fn has_node_removed(events: Vec<AtkEvent>, want: u64) -> bool {
+    for e in events {
+        if e is .NodeRemoved { id } {
+            if id == pulse_foundation.NodeId.new(want) { return true }
+        }
+    }
+    false
+}
+
+priv fn mk_atk(id: u64, role: str, name: str, value: str, states: Vec<str>) -> AtkNodeSnapshot {
+    AtkNodeSnapshot { id: pulse_foundation.NodeId.new(id), role: role.clone(), name: name.clone(), value: value.clone(), states: states.clone() }
+}
+
+// -- GDK keysym -> logical key -----------------------------------------------
+
+test "GDK special keys map to Flutter logical keys" {
+    assert gdk_keysym_to_logical_key(GDK_KEY_Return) == pulse_services.LOGICAL_KEY_ENTER
+    assert gdk_keysym_to_logical_key(GDK_KEY_BackSpace) == pulse_services.LOGICAL_KEY_BACKSPACE
+    assert gdk_keysym_to_logical_key(GDK_KEY_Tab) == pulse_services.LOGICAL_KEY_TAB
+    assert gdk_keysym_to_logical_key(GDK_KEY_Escape) == pulse_services.LOGICAL_KEY_ESCAPE
+    assert gdk_keysym_to_logical_key(GDK_KEY_Delete) == pulse_services.LOGICAL_KEY_DELETE
+}
+
+test "GDK arrows map to Flutter arrow logical keys" {
+    assert gdk_keysym_to_logical_key(GDK_KEY_Left) == pulse_services.LOGICAL_KEY_ARROW_LEFT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Right) == pulse_services.LOGICAL_KEY_ARROW_RIGHT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Up) == pulse_services.LOGICAL_KEY_ARROW_UP
+    assert gdk_keysym_to_logical_key(GDK_KEY_Down) == pulse_services.LOGICAL_KEY_ARROW_DOWN
+}
+
+test "GDK modifier keys map to Flutter modifier logical keys" {
+    assert gdk_keysym_to_logical_key(GDK_KEY_Shift_L) == pulse_services.LOGICAL_KEY_SHIFT_LEFT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Shift_R) == pulse_services.LOGICAL_KEY_SHIFT_RIGHT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Control_L) == pulse_services.LOGICAL_KEY_CONTROL_LEFT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Control_R) == pulse_services.LOGICAL_KEY_CONTROL_RIGHT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Alt_L) == pulse_services.LOGICAL_KEY_ALT_LEFT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Alt_R) == pulse_services.LOGICAL_KEY_ALT_RIGHT
+}
+
+test "GDK Super maps to superKey, Meta maps to meta" {
+    // Flutter distinguishes GDK Super_L/R (superKey) from GDK Meta_L/R (meta).
+    assert gdk_keysym_to_logical_key(GDK_KEY_Super_L) == LOGICAL_KEY_SUPER
+    assert gdk_keysym_to_logical_key(GDK_KEY_Super_R) == LOGICAL_KEY_SUPER
+    assert gdk_keysym_to_logical_key(GDK_KEY_Super_L) != pulse_services.LOGICAL_KEY_META_LEFT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Meta_L) == pulse_services.LOGICAL_KEY_META_LEFT
+    assert gdk_keysym_to_logical_key(GDK_KEY_Meta_R) == pulse_services.LOGICAL_KEY_META_RIGHT
+}
+
+test "ASCII keysyms map to their code point, uppercase letters lowercased" {
+    assert gdk_keysym_to_logical_key(0x20) == pulse_services.LOGICAL_KEY_SPACE
+    assert gdk_keysym_to_logical_key(0x30) == 0x30
+    assert gdk_keysym_to_logical_key(0x2f) == 0x2f
+    assert gdk_keysym_to_logical_key(0x61) == 0x61
+    assert gdk_keysym_to_logical_key(0x41) == 0x61
+    assert gdk_keysym_to_logical_key(0x7a) == 0x7a
+    assert gdk_keysym_to_logical_key(0x5a) == 0x7a
+    assert gdk_keysym_to_logical_key(0x7e) == 0x7e
+}
+
+test "unmapped keysyms auto-generate a key on the GDK plane" {
+    // keyval >= 256 -> (keyval & kValueMask) | kGtkPlane, per event_to_logical_key.
+    assert gdk_keysym_to_logical_key(0x100) == 0x100 | 0x01500000000
+}
+
+test "GDK keysym to character covers printable ASCII only" {
+    assert gdk_keysym_to_character(0x61) == .Some("a")
+    assert gdk_keysym_to_character(0x41) == .Some("A")
+    assert gdk_keysym_to_character(0x20) == .Some(" ")
+    assert gdk_keysym_to_character(0x7e) == .Some("~")
+    assert gdk_keysym_to_character(GDK_KEY_Return) == .None
+    assert gdk_keysym_to_character(GDK_KEY_Tab) == .None
+    assert gdk_keysym_to_character(0x1f) == .None
+}
+
+// -- POSIX locale parsing ----------------------------------------------------
+
+test "POSIX locale strings parse to Locale" {
+    assert parse_posix_locale("en_US.UTF-8") == pulse_localizations.Locale.from_subtags("en", .None, .Some("US"))
+    assert parse_posix_locale("fr_FR.UTF-8") == pulse_localizations.Locale.from_subtags("fr", .None, .Some("FR"))
+    assert parse_posix_locale("ar_EG.UTF-8") == pulse_localizations.Locale.from_subtags("ar", .None, .Some("EG"))
+    assert parse_posix_locale("C") == pulse_localizations.Locale.from_subtags("C", .None, .None)
+    assert parse_posix_locale("POSIX") == pulse_localizations.Locale.from_subtags("POSIX", .None, .None)
+}
+
+test "POSIX locale codeset and modifier are dropped" {
+    assert parse_posix_locale("en_US") == pulse_localizations.Locale.from_subtags("en", .None, .Some("US"))
+    assert parse_posix_locale("de_DE.UTF-8@euro") == pulse_localizations.Locale.from_subtags("de", .None, .Some("DE"))
+    assert parse_posix_locale("zh_CN.utf8") == pulse_localizations.Locale.from_subtags("zh", .None, .Some("CN"))
+}
+
+test "POSIX locale edge cases parse without error" {
+    assert parse_posix_locale("fr") == pulse_localizations.Locale.from_subtags("fr", .None, .None)
+    assert parse_posix_locale("C.UTF-8") == pulse_localizations.Locale.from_subtags("C", .None, .None)
+    assert parse_posix_locale("en_US.") == pulse_localizations.Locale.from_subtags("en", .None, .Some("US"))
+    // Trailing underscore yields an empty territory, which from_subtags drops.
+    assert parse_posix_locale("en_") == pulse_localizations.Locale.from_subtags("en", .None, .None)
+}
+
+// -- ATK role & state mapping ------------------------------------------------
+
+test "ATK role maps button, text field, label and panel" {
+    assert atk_role(button_flags(), "Increment") == "push-button"
+    assert atk_role(pulse_semantics.SemanticsFlags { is_text_field: true }, "") == "text"
+    assert atk_role(pulse_semantics.SemanticsFlags {}, "A label") == "label"
+    assert atk_role(pulse_semantics.SemanticsFlags {}, "") == "panel"
+}
+
+test "ATK states follow Flutter ref_state_set for the modelled flags" {
+    let s = atk_states(pulse_semantics.SemanticsFlags { is_button: true, is_enabled: true, is_focusable: true, is_focused: true })
+    assert s.len() == 5
+    assert has_state(s, "showing")
+    assert has_state(s, "visible")
+    assert has_state(s, "enabled")
+    assert has_state(s, "focusable")
+    assert has_state(s, "focused")
+    assert !has_state(s, "checked")
+    assert !has_state(s, "editable")
+}
+
+test "ATK hidden drops visible, checked and editable states map from flags" {
+    let hidden = atk_states(pulse_semantics.SemanticsFlags { is_hidden: true })
+    assert has_state(hidden, "showing")
+    assert !has_state(hidden, "visible")
+
+    let checked = atk_states(pulse_semantics.SemanticsFlags { has_checked_state: true, is_checked: true })
+    assert has_state(checked, "checkable")
+    assert has_state(checked, "checked")
+
+    let field = atk_states(pulse_semantics.SemanticsFlags { is_text_field: true })
+    assert has_state(field, "editable")
+}
+
+test "semantics_to_atk builds a snapshot with role, name, value, states" {
+    let snap = semantics_to_atk(mk_data(2, "Increment", "0", button_flags()))
+    assert snap.id == pulse_foundation.NodeId.new(2)
+    assert snap.role == "push-button"
+    assert snap.name == "Increment"
+    assert snap.value == "0"
+    assert has_state(snap.states, "enabled")
+}
+
+test "atk_diff emits NodeAdded then ValueChanged on change" {
+    let empty = Vec.new<AtkNodeSnapshot>()
+    let a = mk_atk(2, "push-button", "Increment", "0", atk_states(button_flags()))
+    let prev = Vec.new<AtkNodeSnapshot>()
+    prev.push(a.clone())
+    let added = atk_diff(empty, prev)
+    assert has_node_added(added, "push-button")
+
+    let b = mk_atk(2, "push-button", "Increment", "1", atk_states(button_flags()))
+    let cur = Vec.new<AtkNodeSnapshot>()
+    cur.push(b)
+    let with_a = Vec.new<AtkNodeSnapshot>()
+    with_a.push(a)
+    let changed = atk_diff(with_a, cur)
+    assert has_value_changed(changed, "0", "1")
+}
+
+test "atk_diff emits NodeRemoved when a node disappears" {
+    let a = mk_atk(2, "push-button", "Increment", "0", atk_states(button_flags()))
+    let prev = Vec.new<AtkNodeSnapshot>()
+    prev.push(a)
+    let empty = Vec.new<AtkNodeSnapshot>()
+    let events = atk_diff(prev, empty)
+    assert has_node_removed(events, 2)
+    assert !has_node_added(events, "push-button")
+    assert !has_value_changed(events, "0", "1")
+}
+
+// -- DisplayMetrics -> ViewConfiguration -------------------------------------
+
+test "DisplayMetrics converts to ViewConfiguration" {
+    let m = DisplayMetrics {
+        width_px: 1600.0,
+        height_px: 1200.0,
+        scale_factor: 2.0,
+        dark_theme: true,
+        locale: "fr_FR.UTF-8",
+    }
+    let cfg = display_metrics_to_view_configuration(m)
+    assert cfg.viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+    assert cfg.device_pixel_ratio == 2.0
+    assert cfg.platform_brightness_dark
+    assert cfg.locale == pulse_localizations.Locale.from_subtags("fr", .None, .Some("FR"))
+    assert cfg.padding == pulse_geometry.EDGE_INSETS_ZERO
+}
+
+test "DisplayMetrics validity rejects zero or non-finite metrics" {
+    assert DisplayMetrics.new(800.0, 600.0, 1.0).is_valid()
+    assert !DisplayMetrics.new(800.0, 600.0, 0.0).is_valid()
+    assert !DisplayMetrics.new(800.0, 600.0, -1.0).is_valid()
+    assert !DisplayMetrics.new(-1.0, 600.0, 1.0).is_valid()
+    assert !DisplayMetrics.new(800.0, std.f64.NAN, 1.0).is_valid()
+    assert !DisplayMetrics.new(0.0, 600.0, 1.0).is_valid()
+}
+
+test "DisplayMetrics validity rejects logical size at or above the engine bound" {
+    // The engine (pulse_engine.metrics_valid) requires the logical viewport
+    // extent < MAX_VIEWPORT_EXTENT; is_valid must agree so LinuxEmbedderHost.new
+    // fails InvalidArgument instead of mounting a clamped 0x0 engine.
+    assert DisplayMetrics.new(16383.0, 600.0, 1.0).is_valid()
+    assert !DisplayMetrics.new(16384.0, 600.0, 1.0).is_valid()
+    assert !DisplayMetrics.new(20000.0, 600.0, 1.0).is_valid()
+    // Tiny scale factor blows the logical extent (800 / 0.01 == 80000).
+    assert !DisplayMetrics.new(800.0, 600.0, 0.01).is_valid()
+    // Scale-2 halves the logical size, so 1600 physical is fine.
+    assert DisplayMetrics.new(1600.0, 1200.0, 2.0).is_valid()
+}
+
+// -- LinuxEmbedderHost end-to-end --------------------------------------------
+
+test "counter tap -> redraw -> ATK value update" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let f0 = host.pump(dt())?
+    assert f0.did_paint && f0.frame_number == 1
+    assert button_name(f0.atk_nodes) == .Some("Increment\nIncrement")
+    assert button_value(f0.atk_nodes) == .Some("0")
+    assert has_node_added(f0.atk_events, "push-button")
+    assert f0.surface.width == 800 && f0.surface.height == 600
+    assert host.count() == 0
+
+    // Tap the increment button (fixture center 400, 307) and repaint.
+    let _down = host.send_pointer(.Down, 400.0, 307.0)
+    let _up = host.send_pointer(.Up, 400.0, 307.0)
+    assert host.count() == 1
+
+    let f1 = host.pump(dt())?
+    assert f1.did_paint
+    assert f1.surface.fnv1a_hash() != f0.surface.fnv1a_hash()
+    assert button_value(f1.atk_nodes) == .Some("1")
+    assert has_value_changed(f1.atk_events, "0", "1")
+}
+
+test "host rejects invalid metrics and applies resize, dark theme and locale" {
+    let bad = try { let _h = LinuxEmbedderHost.new(DisplayMetrics.new(0.0, 600.0, 1.0))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert bad
+
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    host.apply_metrics(DisplayMetrics {
+        width_px: 400.0,
+        height_px: 300.0,
+        scale_factor: 1.0,
+        dark_theme: true,
+        locale: "ar_EG.UTF-8",
+    })?
+    let cfg = host.view_configuration()
+    assert cfg.viewport_size == pulse_geometry.Size.new(400.0, 300.0)
+    assert cfg.platform_brightness_dark
+    assert cfg.locale == pulse_localizations.Locale.from_subtags("ar", .None, .Some("EG"))
+    let f1 = host.pump(dt())?
+    assert f1.did_paint && f1.surface.width == 400 && f1.surface.height == 300
+}
+
+test "host rejects metrics whose logical size exceeds the engine bound (construction == resize)" {
+    // These pass is_valid on physical extent alone but would clamp the engine to
+    // 0x0 (pulse_engine.metrics_valid). Construction and resize must both reject
+    // them with InvalidArgument and never mount an empty viewport.
+    let oversized = try { let _h = LinuxEmbedderHost.new(DisplayMetrics.new(20000.0, 600.0, 1.0))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert oversized
+
+    let underscaled = try { let _h = LinuxEmbedderHost.new(DisplayMetrics.new(800.0, 600.0, 0.01))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert underscaled
+
+    // apply_metrics agrees with new: the same oversized metrics are rejected.
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    let resized = try { host.apply_metrics(DisplayMetrics.new(20000.0, 600.0, 1.0))?; false } catch { pulse_foundation.FoundationError.InvalidArgument => true, pulse_foundation.FoundationError.InvalidState => false, pulse_foundation.FoundationError.NotFound => false, pulse_foundation.FoundationError.Disposed => false }
+    assert resized
+    // The original metrics are untouched after the rejected resize.
+    assert host.view_configuration().viewport_size == pulse_geometry.Size.new(800.0, 600.0)
+}
+
+test "host routes key events through the logical-key translator" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _down = host.send_key(0x61, true)
+    let _up = host.send_key(0x61, false)
+    assert gdk_keysym_to_logical_key(0x61) == pulse_services.LOGICAL_KEY_A
+    assert host.count() == 0
+}
+
+test "host routes Tab through the logical-key translator without trapping" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _down = host.send_key(GDK_KEY_Tab, true)
+    let _up = host.send_key(GDK_KEY_Tab, false)
+    assert gdk_keysym_to_logical_key(GDK_KEY_Tab) == pulse_services.LOGICAL_KEY_TAB
+    assert host.count() == 0
+}
+
+test "miss tap outside the button leaves the count at 0" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    let _down = host.send_pointer(.Down, 700.0, 550.0)
+    let _up = host.send_pointer(.Up, 700.0, 550.0)
+    assert host.count() == 0
+}
+
+test "NaN pointer events do not increment or trap" {
+    let host = LinuxEmbedderHost.new(mk_metrics())?
+    let _f0 = host.pump(dt())?
+    let _down = host.send_pointer(.Down, std.f64.NAN, std.f64.NAN)
+    let _up = host.send_pointer(.Up, std.f64.NAN, std.f64.NAN)
+    assert host.count() == 0
+}

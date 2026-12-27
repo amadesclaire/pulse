@@ -1,0 +1,65 @@
+namespace pulse_linux
+
+// Linux display metrics -> ViewConfiguration.
+//
+// Upstream: the Linux embedder reports FlutterWindowMetricsEvent (physical
+// width/height + device pixel ratio) plus the GTK `gtk-application-prefer-dark`
+// theme setting and the POSIX locale. The logical viewport size is physical
+// size divided by the scale factor; desktop Linux sets no view padding, so
+// padding stays zero.
+
+/// Physical display metrics gathered by the GTK host: window size in physical
+/// pixels, GDK scale factor, GTK dark-theme preference, the `LANG`/`LC_ALL`
+/// locale string, and the monitor geometry (used for window placement by the
+/// native host; it does not affect the ViewConfiguration).
+pub struct DisplayMetrics {
+    pub width_px: f64
+    pub height_px: f64
+    pub scale_factor: f64
+    pub dark_theme: bool = false
+    pub locale: str = "C"
+    pub monitor_x: f64 = 0.0
+    pub monitor_y: f64 = 0.0
+    pub monitor_width: f64 = 0.0
+    pub monitor_height: f64 = 0.0
+}
+
+pub fn DisplayMetrics.new(width_px: f64, height_px: f64, scale_factor: f64) -> DisplayMetrics {
+    DisplayMetrics {
+        width_px,
+        height_px,
+        scale_factor,
+    }
+}
+
+/// Logical viewport size = physical size / scale factor.
+pub fn DisplayMetrics.logical_size(m: DisplayMetrics) -> pulse_geometry.Size {
+    pulse_geometry.Size.new(m.width_px / m.scale_factor, m.height_px / m.scale_factor)
+}
+
+/// True when the metrics are valid: finite positive scale factor, finite
+/// positive physical extents, and a logical size (physical / scale) strictly
+/// below `pulse_engine.MAX_VIEWPORT_EXTENT`. This is the exact analogue of
+/// `pulse_engine.metrics_valid` (which the engine clamps to an empty viewport
+/// when violated); `LinuxEmbedderHost.new` and `apply_metrics` both reject such
+/// metrics instead of mounting a 0x0 engine.
+pub fn DisplayMetrics.is_valid(m: DisplayMetrics) -> bool {
+    std.f64.is_finite(m.scale_factor) && m.scale_factor > 0.0
+        && std.f64.is_finite(m.width_px) && std.f64.is_finite(m.height_px)
+        && m.width_px > 0.0 && m.height_px > 0.0
+        && m.width_px / m.scale_factor < pulse_engine.MAX_VIEWPORT_EXTENT
+        && m.height_px / m.scale_factor < pulse_engine.MAX_VIEWPORT_EXTENT
+}
+
+/// Convert display metrics into the `pulse_engine.ViewConfiguration` the engine
+/// consumes: logical size, scale factor as device pixel ratio, GTK dark theme as
+/// platform brightness, and the parsed POSIX locale. Padding stays zero (the
+/// Linux desktop embedder reports none).
+pub fn display_metrics_to_view_configuration(m: DisplayMetrics) -> pulse_engine.ViewConfiguration {
+    pulse_engine.ViewConfiguration {
+        viewport_size: m.logical_size(),
+        device_pixel_ratio: m.scale_factor,
+        platform_brightness_dark: m.dark_theme,
+        locale: parse_posix_locale(m.locale),
+    }
+}

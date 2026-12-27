@@ -1,0 +1,150 @@
+namespace pulse_linux
+
+// LinuxEmbedderHost: the pure-Blood translation layer between simulated GDK
+// events and pulse_engine.PulseEngine.
+//
+// The host mounts the reference counter app (pulse_widgets.counter_widget_spec,
+// the same Milestone 1 counter the C ABI host drives), then routes simulated
+// GDK pointer / key / resize / locale events into the engine and reads back
+// RGBA surface frames and ATK accessibility snapshots. It runs and is tested
+// on macOS and Linux with no native GTK dependency; the GTK3/Cairo C runner
+// (native/linux_host.c) is the real-window counterpart.
+
+/// Pointer phases matching FlutterPointerPhase in
+/// engine/src/flutter/shell/platform/embedder/embedder.h (kCancel=0, kUp=1,
+/// kDown=2, kMove=3).
+@derive(Copy, Eq)
+pub enum PointerPhase {
+    Cancel,
+    Up,
+    Down,
+    Move,
+}
+
+/// One frame produced by `LinuxEmbedderHost.pump`: the RGBA surface and the
+/// ATK snapshot / event diff for that frame.
+pub struct LinuxFrame {
+    pub frame_number: u64
+    pub did_paint: bool
+    pub surface: pulse_rasterizer.Surface
+    pub atk_nodes: Vec<AtkNodeSnapshot>
+    pub atk_events: Vec<AtkEvent>
+}
+
+pub struct LinuxEmbedderHost {
+    pub engine: pulse_engine.PulseEngine
+    priv metrics: DisplayMetrics
+    priv last_surface: pulse_rasterizer.Surface
+    priv last_atk: Vec<AtkNodeSnapshot>
+    priv last_pos: pulse_geometry.Offset
+}
+
+/// Root builder: the counter StatefulHost (same tree as pulse_widgets.CounterApp).
+priv fn counter_root(move _ctx: pulse_engine.AppContext) -> pulse_widgets.WidgetNode {
+    pulse_widgets.stateful_host(pulse_widgets.COUNTER_STATE_ID, pulse_widgets.counter_host_tag())
+}
+
+/// Create a host for the given display metrics, mounting the counter app with
+/// software rasterization enabled. Invalid metrics fail `InvalidArgument`.
+pub fn LinuxEmbedderHost.new(move metrics: DisplayMetrics) -> LinuxEmbedderHost fails { pulse_foundation.FoundationError } {
+    if !metrics.is_valid() {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    let cfg = display_metrics_to_view_configuration(metrics)
+    let e = pulse_engine.PulseEngine.new(move cfg)
+    e.register_stateful_widget(pulse_widgets.counter_host_tag(), pulse_widgets.counter_widget_spec())
+    e.register_tap_handler(pulse_widgets.COUNTER_ACTION_ID, pulse_widgets.TapHandler { state_id: pulse_widgets.COUNTER_STATE_ID, on_tap: pulse_widgets.counter_increment })
+    e.attach_app(counter_root)?
+    e.set_rasterize(true, pulse_display_list.COLOR_WHITE)
+    LinuxEmbedderHost {
+        engine: e,
+        metrics: move metrics,
+        last_surface: pulse_rasterizer.Surface.new(0, 0, pulse_display_list.COLOR_WHITE),
+        last_atk: Vec.new<AtkNodeSnapshot>(),
+        last_pos: pulse_geometry.OFFSET_ZERO,
+    }
+}
+
+/// Current counter value from the mounted State (`0` before the first frame).
+pub fn LinuxEmbedderHost.count(host: LinuxEmbedderHost) -> i64 {
+    host.engine.state(pulse_widgets.COUNTER_STATE_ID).unwrap_or(0)
+}
+
+/// Route a simulated GDK pointer event through the engine's hit test / gesture
+/// arena and return the tap actions that fired. Move events carry a non-zero
+/// delta (position minus the previous position), matching the ABI host's
+/// `pointer_event` (pos.sub(last)).
+pub fn LinuxEmbedderHost.send_pointer(mut host: LinuxEmbedderHost, phase: PointerPhase, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> {
+    let pos = pulse_geometry.Offset.new(x, y)
+    let delta = pos.sub(host.last_pos)
+    let event = match phase {
+        .Down => pulse_gestures.PointerEvent.down(1, pos),
+        .Move => pulse_gestures.PointerEvent.move_ev(1, pos, delta),
+        .Up => pulse_gestures.PointerEvent.up(1, pos),
+        .Cancel => pulse_gestures.PointerEvent.cancel(1, pos),
+    }
+    host.last_pos = pos
+    host.engine.dispatch_pointer(event)
+}
+
+/// Route a simulated GDK key event through the engine's HardwareKeyboard and
+/// default shortcut handling (Tab focus traversal).
+pub fn LinuxEmbedderHost.send_key(mut host: LinuxEmbedderHost, keysym: u32, down: bool) -> pulse_engine.KeyEventResult {
+    let logical = gdk_keysym_to_logical_key(keysym)
+    let kind = if down { pulse_services.KeyEventKind.Down } else { pulse_services.KeyEventKind.Up }
+    let character: Option<str> = if down { gdk_keysym_to_character(keysym) } else { .None }
+    host.engine.dispatch_key(pulse_services.KeyEvent.new(kind, logical, move character, pulse_foundation.DURATION_ZERO))
+}
+
+/// Apply a new display metric set: resize + scale factor (update_metrics), GTK
+/// dark-theme preference (platform brightness) and POSIX locale.
+pub fn LinuxEmbedderHost.apply_metrics(mut host: LinuxEmbedderHost, move metrics: DisplayMetrics) fails { pulse_foundation.FoundationError } {
+    if !metrics.is_valid() {
+        fail pulse_foundation.FoundationError.InvalidArgument
+    }
+    let cfg = display_metrics_to_view_configuration(metrics)
+    host.engine.update_metrics(cfg.viewport_size, cfg.device_pixel_ratio)?
+    host.engine.set_platform_brightness(cfg.platform_brightness_dark)
+    host.engine.set_locale(cfg.locale)
+    host.metrics = move metrics
+}
+
+/// Advance time and paint a frame when one is scheduled, returning the RGBA
+/// surface plus the ATK snapshot and diff against the previous frame.
+pub fn LinuxEmbedderHost.pump(mut host: LinuxEmbedderHost, dt: pulse_foundation.Duration) -> LinuxFrame fails { pulse_foundation.FoundationError } {
+    let frame = host.engine.pump_frame(dt)?
+    let frame_number = frame.frame_number
+    let did_paint = frame.did_paint
+    let nodes = semantics_update_to_atk(frame.semantics_update)
+    let surface = match frame.surface {
+        .Some(s) => {
+            host.last_surface = s.clone()
+            s
+        },
+        .None => host.last_surface.clone(),
+    }
+    let events = atk_diff(host.last_atk, nodes)
+    host.last_atk = nodes.clone()
+    LinuxFrame {
+        frame_number,
+        did_paint,
+        surface,
+        atk_nodes: nodes,
+        atk_events: events,
+    }
+}
+
+/// The most recent ATK snapshot (empty until the first pump).
+pub fn LinuxEmbedderHost.atk_nodes(host: LinuxEmbedderHost) -> Vec<AtkNodeSnapshot> {
+    host.last_atk.clone()
+}
+
+/// The most recent RGBA surface.
+pub fn LinuxEmbedderHost.surface(host: LinuxEmbedderHost) -> pulse_rasterizer.Surface {
+    host.last_surface.clone()
+}
+
+/// The current engine view configuration.
+pub fn LinuxEmbedderHost.view_configuration(host: LinuxEmbedderHost) -> pulse_engine.ViewConfiguration {
+    host.engine.dispatcher.configuration()
+}

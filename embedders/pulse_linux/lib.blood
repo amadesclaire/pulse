@@ -1,6 +1,25 @@
 namespace pulse_linux
 
-/// Placeholder marker replaced by T-029 (Linux desktop embedder bridge + X11/GTK3 C host over pulse_embedder_abi).
+// pulse_linux: Linux desktop embedder bridge (T-029).
+//
+// Upstream (flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d, BSD 3-Clause,
+// see THIRD_PARTY_NOTICES.md):
+//   shell/platform/linux/fl_key_mapping.h / fl_key_mapping.g.cc -> keysyms.blood
+//   shell/platform/linux/fl_key_embedder_responder.cc        -> keysyms.blood (event_to_logical_key)
+//   shell/platform/linux/fl_engine.cc (parse_locale)         -> locale.blood
+//   shell/platform/linux/fl_accessible_node.cc               -> atk.blood (role / state set)
+//   shell/platform/embedder/embedder.h (FlutterPointerPhase) -> host.blood (PointerPhase)
+//
+// API mapping (Dart/C -> Blood):
+//   gtk_keyval_to_logical_key_map / event_to_logical_key -> gdk_keysym_to_logical_key
+//   parse_locale (strrchr '@' / '.' / '_')               -> parse_posix_locale
+//   FlutterWindowMetricsEvent -> DisplayMetrics -> ViewConfiguration
+//   fl_accessible_node_get_role / ref_state_set          -> atk_role / atk_states
+//   FlViewAccessible handle_update_semantics             -> semantics_update_to_atk + atk_diff
+//
+// Deviations are documented in docs/evidence/T-029.md.
+
+/// Retained from the scaffold so existing smoke checks keep working.
 pub fn embedder_ready() -> bool {
     let _o = pulse_geometry.OFFSET_ZERO
     true
