@@ -85,12 +85,25 @@ priv fn apply_arena_actions(mut b: GestureBinding, actions: Vec<ArenaAction>, mo
     events
 }
 
+/// Headless stand-in for render-tree hit testing: each bounded recognizer that
+/// contains `position` is added, with its optional `local_transform` pushed
+/// onto the HitTestResult offset stack (as RenderBox.addWithPaintOffset does).
 priv fn synthesize_hit_test(b: GestureBinding, position: pulse_geometry.Offset) -> HitTestResult {
     let hit = HitTestResult.new()
     for rec in b.recognizers {
         if rec.hits(position) {
-            let local = rec.local_of(position, .None)
-            hit.add(HitTestEntry { target: rec.target, local_position: local })
+            match rec.local_transform {
+                .Some(offset) => {
+                    hit.push_offset(offset)
+                    let local = hit.to_local(position)
+                    hit.add(HitTestEntry { target: rec.target, local_position: local })
+                    hit.pop_offset()
+                },
+                .None => {
+                    let local = hit.to_local(position)
+                    hit.add(HitTestEntry { target: rec.target, local_position: local })
+                },
+            }
         }
     }
     hit
@@ -104,32 +117,29 @@ priv fn copy_path(hit: HitTestResult) -> Vec<HitTestEntry> {
     path
 }
 
+/// Down: `HitTestTarget.handleEvent` for each path entry ->
+/// `recognizer.addPointer(event.transformed(entry.transform))`.
 priv fn route_down(mut b: GestureBinding, event: PointerEvent, path: Vec<HitTestEntry>, move events: Vec<TapEvent>) -> Vec<TapEvent> {
+    let pending = Vec.new<ArenaAction>()
     for entry in path {
         let idx = find_recognizer_index(b.recognizers, entry.target)
         if idx is .Some(i) {
-            let local = b.recognizers[i].local_of(event.position, .Some(entry.local_position))
-            if b.recognizers[i].handle_down(event, local) {
-                let target = b.recognizers[i].target
-                b.arena.add(event.pointer, target)
-            }
+            events = b.recognizers[i].add_pointer(event, entry.local_position, mut b.arena, mut pending, move events)
         }
     }
-    events
+    apply_arena_actions(mut b, pending, move events)
 }
 
+/// Move / up / cancel: `PointerRouter.route` to every recognizer with a route
+/// for this pointer, in hit-path (route registration) order.
 priv fn route_tracked(mut b: GestureBinding, event: PointerEvent, path: Vec<HitTestEntry>, move events: Vec<TapEvent>) -> Vec<TapEvent> {
     for entry in path {
         let idx = find_recognizer_index(b.recognizers, entry.target)
         if idx is .Some(i) {
             if b.recognizers[i].is_tracking(event.pointer) {
-                let target = b.recognizers[i].target
-                let outcome = b.recognizers[i].handle_event(event, move events)
-                events = outcome.0
-                if outcome.1 {
-                    let actions = b.arena.resolve(event.pointer, target, GestureDisposition.Rejected)
-                    events = apply_arena_actions(mut b, actions, move events)
-                }
+                let pending = Vec.new<ArenaAction>()
+                events = b.recognizers[i].handle_event(event, mut b.arena, mut pending, move events)
+                events = apply_arena_actions(mut b, pending, move events)
             }
         }
     }

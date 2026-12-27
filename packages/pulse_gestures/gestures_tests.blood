@@ -580,3 +580,186 @@ test "losing tap does not send onTapCancel when onTapDown was never sent" {
     let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(3, off(25.0, 25.0)), .None))
     assert up.is_empty()
 }
+
+// ---------------------------------------------------------------------------
+// Review regressions (T-006 review round 1). Each mirrors upstream
+// BaseTapGestureRecognizer / PrimaryPointerGestureRecognizer /
+// OneSequenceGestureRecognizer behavior in tap.dart and recognizer.dart.
+// ---------------------------------------------------------------------------
+
+test "slop cancel leaves the recognizer ready: the next tap is recognized" {
+    // Upstream: the slop move calls resolve(rejected) then
+    // stopTrackingPointer -> didStopTrackingLastPointer -> state ready.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(1, off(40.0, 10.0), off(30.0, 0.0)), .None))
+    assert moved.len() == 1 && moved[0] == "onTapCancel"
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(40.0, 10.0)), .None))
+    assert up.is_empty()
+
+    let down2 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None))
+    assert down2.len() == 1 && down2[0] == "onTapDown"
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert up2.len() == 2 && up2[0] == "onTapUp" && up2[1] == "onTap"
+}
+
+test "slop cancel while competing (tap never won) leaves the recognizer ready" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.add_arena_member(1, nid(99))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let moved = tap_names(binding.dispatch_pointer_event(PointerEvent.move_ev(1, off(40.0, 10.0), off(30.0, 0.0)), .None))
+    assert moved.is_empty()
+    let _u = binding.dispatch_pointer_event(PointerEvent.up(1, off(40.0, 10.0)), .None)
+
+    let down2 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None))
+    assert down2.len() == 1 && down2[0] == "onTapDown"
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert up2.len() == 2 && up2[0] == "onTapUp" && up2[1] == "onTap"
+}
+
+test "onTapUp local position uses the down hit-test entry transform" {
+    // Upstream: startTrackingPointer(pointer, event.transform) registers the
+    // route transform; PointerRouter delivers event.transformed(transform),
+    // so up.localPosition shares the down's global->local mapping.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let hit = HitTestResult.new()
+    hit.add(HitTestEntry { target: nid(1), local_position: off(4.0, 5.0) })
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .Some(hit))
+    match down[0] {
+        .OnTapDown { details, .. } => assert details.local_position == off(4.0, 5.0),
+        _ => assert false,
+    }
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 9.0)), .None)
+    assert tap_names(up).len() == 2
+    match up[0] {
+        .OnTapUp { details, .. } => {
+            assert details.global_position == off(11.0, 9.0)
+            assert details.local_position == off(5.0, 4.0)
+        },
+        _ => assert false,
+    }
+}
+
+test "synthesized hit test maps local positions through push_offset" {
+    let binding = GestureBinding.new()
+    let rec = TapGestureRecognizer.bounded(nid(1), button_bounds())
+    rec.local_transform = .Some(off(-340.0, -283.0))
+    binding.register_tap(rec)
+
+    let down = binding.dispatch_pointer_event(PointerEvent.down(1, off(400.0, 307.0)), .None)
+    match down[0] {
+        .OnTapDown { details, .. } => assert details.local_position == off(60.0, 24.0),
+        _ => assert false,
+    }
+    let up = binding.dispatch_pointer_event(PointerEvent.up(1, off(402.0, 309.0)), .None)
+    match up[0] {
+        .OnTapUp { details, .. } => assert details.local_position == off(62.0, 26.0),
+        _ => assert false,
+    }
+}
+
+test "new down after an unresolved up drops the old tap (addAllowedPointer reset)" {
+    // Upstream BaseTapGestureRecognizer.addAllowedPointer: state is ready
+    // after the up, and `_down != null && _up != null` triggers _reset(), so
+    // the old pointer's later arena win no longer fires a tap.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.hold_pointer(1)
+    binding.add_arena_member(1, nid(99))
+
+    let d1 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None))
+    assert d1.is_empty()
+    let u1 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(10.0, 10.0)), .None))
+    assert u1.is_empty()
+
+    let d2 = binding.dispatch_pointer_event(PointerEvent.down(2, off(30.0, 30.0)), .None)
+    assert tap_names(d2).len() == 1
+    match d2[0] {
+        .OnTapDown { details, .. } => assert details.global_position == off(30.0, 30.0),
+        _ => assert false,
+    }
+
+    // Pointer 1's arena now resolves in the tap's favor; upstream ignores it
+    // because primaryPointer is 2.
+    let late = tap_names(binding.resolve_arena(1, nid(99), GestureDisposition.Rejected))
+    assert late.is_empty()
+
+    let u2 = binding.dispatch_pointer_event(PointerEvent.up(2, off(30.0, 30.0)), .None)
+    assert tap_names(u2).len() == 2
+    match u2[0] {
+        .OnTapUp { details, .. } => assert details.global_position == off(30.0, 30.0),
+        _ => assert false,
+    }
+}
+
+test "buttons change during a move rejects the tap (event.buttons != _down.buttons)" {
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let mv = PointerEvent.move_ev(1, off(11.0, 10.0), off(1.0, 0.0))
+    mv.buttons = K_PRIMARY_BUTTON + K_SECONDARY_BUTTON
+    let moved = tap_names(binding.dispatch_pointer_event(mv, .None))
+    assert moved.len() == 1 && moved[0] == "onTapCancel"
+    let up = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(11.0, 10.0)), .None))
+    assert up.is_empty()
+
+    let _d2 = binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None)
+    let up2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert up2.len() == 2 && up2[1] == "onTap"
+}
+
+test "tap_test: changing buttons before TapDown cancels without onTapCancel and allows the next tap" {
+    // Upstream runs this before the default-win microtask; Pulse resolves a
+    // lone member synchronously on close, so a competitor keeps onTapDown
+    // pending instead.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+    binding.add_arena_member(1, nid(99))
+
+    let d1 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None))
+    assert d1.is_empty()
+    let mv = PointerEvent.move_ev(1, off(10.0, 10.0), off(0.0, 0.0))
+    mv.buttons = K_PRIMARY_BUTTON + K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(mv, .None)).is_empty()
+    mv.buttons = K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(mv, .None)).is_empty()
+    assert tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(10.0, 10.0)), .None)).is_empty()
+
+    let d2 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(2, off(10.0, 10.0)), .None))
+    let u2 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(2, off(10.0, 10.0)), .None))
+    assert d2.len() == 1 && d2[0] == "onTapDown"
+    assert u2.len() == 2 && u2[0] == "onTapUp" && u2[1] == "onTap"
+}
+
+test "non-primary-button down: ignored once the tap is accepted, rejects it while competing" {
+    // PrimaryPointerGestureRecognizer.handleNonAllowedPointer only calls
+    // resolve(rejected) when `!_gestureAccepted`.
+    let binding = GestureBinding.new()
+    binding.register_tap(TapGestureRecognizer.new(nid(1)))
+
+    let _d = binding.dispatch_pointer_event(PointerEvent.down(1, off(10.0, 10.0)), .None)
+    let second = PointerEvent.down(2, off(12.0, 12.0))
+    second.buttons = K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(second, .None)).is_empty()
+    let _u2 = binding.dispatch_pointer_event(PointerEvent.up(2, off(12.0, 12.0)), .None)
+    let up1 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(1, off(10.0, 10.0)), .None))
+    assert up1.len() == 2 && up1[0] == "onTapUp" && up1[1] == "onTap"
+
+    // Competing (not yet accepted): the non-allowed down rejects the tap.
+    binding.add_arena_member(3, nid(99))
+    let d3 = tap_names(binding.dispatch_pointer_event(PointerEvent.down(3, off(10.0, 10.0)), .None))
+    assert d3.is_empty()
+    let fourth = PointerEvent.down(4, off(12.0, 12.0))
+    fourth.buttons = K_SECONDARY_BUTTON
+    assert tap_names(binding.dispatch_pointer_event(fourth, .None)).is_empty()
+    let _u4 = binding.dispatch_pointer_event(PointerEvent.up(4, off(12.0, 12.0)), .None)
+    let up3 = tap_names(binding.dispatch_pointer_event(PointerEvent.up(3, off(10.0, 10.0)), .None))
+    assert up3.is_empty()
+}
