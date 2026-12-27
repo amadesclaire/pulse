@@ -136,6 +136,12 @@ priv fn paint_border(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect: 
     }
 }
 
+// Border.paint removes hidden widths from both contours without changing layout.
+priv fn visible_side(side: BorderSide) -> BorderSide {
+    if side.style == BorderStyle.None { return BORDER_SIDE_NONE }
+    side
+}
+
 /// BoxBorder.paintNonUniformBorder (box_border.dart L309-352).
 priv fn paint_non_uniform_border(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect: pulse_geometry.Rect, radius: BorderRadius, color: pulse_display_list.Color) {
     let base = radius.to_rrect(rect)
@@ -193,7 +199,13 @@ pub fn BoxBorder.paint(mut canvas: pulse_display_list.Canvas, b: BoxBorder, rect
     if visible.len() == 1 && !b.has_hairline() {
         if border_radius is .Some(radius) {
             if radius != BORDER_RADIUS_ZERO {
-                paint_non_uniform_border(mut canvas, b, rect, radius, visible[0])
+                let painted = BoxBorder {
+                    top: visible_side(b.top),
+                    right: visible_side(b.right),
+                    bottom: visible_side(b.bottom),
+                    left: visible_side(b.left),
+                }
+                paint_non_uniform_border(mut canvas, painted, rect, radius, visible[0])
                 return
             }
         }

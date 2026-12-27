@@ -17,7 +17,7 @@ namespace pulse_painting
 //
 // API mapping: Dart operators become named methods, getters become fields or
 // zero-argument methods, static constants become SCREAMING_CASE constants, and
-// nullable `lerp` splits into `T.lerp(a, b, t)` / `T.lerp_optional`.
+// `BorderRadius.lerp` and `BoxShadow.lerp` take and return `Option` values.
 
 /// Retained from the T-000 scaffold so existing smoke checks keep working.
 pub fn package_ready() -> bool {

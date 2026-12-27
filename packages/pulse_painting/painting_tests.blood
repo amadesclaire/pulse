@@ -365,6 +365,22 @@ priv fn corner_border(radius: f64, align: f64) -> pulse_display_list.DisplayList
     pulse_display_list.Canvas.build(move c)
 }
 
+test "BoxBorder review hidden widths affect neither rounded contour" {
+    let red = pulse_display_list.Color.new(0x80ff0000)
+    let top = BorderSide.new(red, 2.0, BorderStyle.Solid, STROKE_ALIGN_INSIDE)
+    let rect = pulse_geometry.Rect.from_ltwh(0.0, 0.0, 20.0, 10.0)
+    for align in [STROKE_ALIGN_INSIDE, STROKE_ALIGN_OUTSIDE] {
+        let hidden = BorderSide.new(red, 5.0, BorderStyle.None, align)
+        let b = BoxBorder { top, right: hidden, bottom: hidden, left: hidden }
+        let c = pulse_display_list.Canvas.new()
+        BoxBorder.paint(mut c, b, rect, .Some(BorderRadius.circular(5.0)))
+        let dl = pulse_display_list.Canvas.build(move c)
+        assert border_coverage(dl, 10.0, 1.0) == 1
+        assert border_coverage(dl, 2.5, 6.0) == 0
+        assert border_coverage(dl, -2.5, 6.0) == 0
+    }
+}
+
 test "BoxBorder review translucent corner blends once" {
     let dl = corner_border(1.0, STROKE_ALIGN_INSIDE)
     assert border_coverage(dl, 17.5, 1.5) == 1
