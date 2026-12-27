@@ -18,7 +18,9 @@ priv fn extent(total: f64, start: Option<f64>, end: Option<f64>, explicit: Optio
     if start is .Some(a) {
         if end is .Some(b) { return .Some(pulse_geometry.dart_max(0.0, total - a - b)) }
     }
-    explicit
+    // positionedChildConstraints clamps explicit extents too (stack.dart L267-270).
+    if explicit is .Some(e) { return .Some(pulse_geometry.dart_max(0.0, e)) }
+    .None
 }
 
 priv fn stack_position(positions: Vec<Position>, k: u64) -> Position {
@@ -57,7 +59,10 @@ priv fn layout_stack(mut o: PipelineOwner, id: pulse_foundation.NodeId, c: pulse
         let x = p.left ?? (if p.right is .Some(r) { free.dx - r } else { aligned.dx })
         let y = p.top ?? (if p.bottom is .Some(b) { free.dy - b } else { aligned.dy })
         set_child_offset(mut o, child, pulse_geometry.Offset.new(x, y))
-        if x < 0.0 || y < 0.0 || x > free.dx || y > free.dy { overflow = true }
+        // Only layoutPositionedChild sets _hasVisualOverflow (stack.dart).
+        if p != (Position {}) {
+            if x < 0.0 || y < 0.0 || x > free.dx || y > free.dy { overflow = true }
+        }
     }
     o.tree.nodes[ix(id)].overflow = overflow
     size

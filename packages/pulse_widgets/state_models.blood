@@ -40,15 +40,19 @@ pub fn Overlay.build(o: Overlay) -> WidgetNode {
     let children = Vec.new<WidgetNode>()
     for i in start..o.entries.len() {
         let entry = o.entries[i]
-        children.push(with_key(stack_of_one(entry.child), pulse_foundation.Key.ValueStr("overlay-${entry.id}")))
+        children.push(with_key(theater_slot(entry.child), pulse_foundation.Key.ValueStr("overlay-${entry.id}")))
     }
     WidgetNode.new(WidgetKind.Stack { children, alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: .Expand, clip: true })
 }
 
-priv fn stack_of_one(child: WidgetNode) -> WidgetNode {
+// _RenderTheater lays non-positioned entries out with BoxConstraints.tight(size)
+// (overlay.dart L1396, L1479). An expanding single-child stack keeps the entry
+// keyed while passing tight constraints through; positioned entries still
+// resolve against the full theater size.
+priv fn theater_slot(child: WidgetNode) -> WidgetNode {
     let children = Vec.new<WidgetNode>()
     children.push(child.clone())
-    stack(move children)
+    WidgetNode.new(WidgetKind.Stack { children, alignment: pulse_geometry.ALIGNMENT_TOP_LEFT, fit: .Expand, clip: true })
 }
 
 priv struct Field {
@@ -151,7 +155,17 @@ pub fn animated_opacity(target: f64, duration_us: u64, move child: WidgetNode) -
 @derive(Copy)
 priv struct Fade {
     tween: ImplicitDouble
-    last: pulse_foundation.Duration
+    // .None until the first tick when started outside a frame (Ticker._startTime).
+    last: Option<pulse_foundation.Duration>
+}
+
+// Ticker.start (scheduler/ticker.dart L203-205) uses the current frame
+// timestamp only between transientCallbacks and postFrameCallbacks.
+priv fn ticker_start(b: WidgetsBinding) -> Option<pulse_foundation.Duration> {
+    match b.scheduler.scheduler_phase() {
+        .TransientCallbacks | .MidFrameMicrotasks | .PersistentCallbacks => .Some(b.clock.now()),
+        .Idle | .PostFrameCallbacks => .None,
+    }
 }
 
 priv fn fade_kind(value: f64) -> pulse_rendering.RenderObjectKind {
@@ -163,9 +177,9 @@ priv fn retarget_fade(mut b: WidgetsBinding, id: pulse_foundation.NodeId, target
     if b.widgets.lookup(id) is .Some(old) {
         if old.kind is .AnimatedOpacity { target: previous, .. } {
             if previous == target { return }
-            let fade = b.fades.lookup(id).unwrap_or(Fade { tween: ImplicitDouble.new(previous), last: b.clock.now() })
+            let fade = b.fades.lookup(id).unwrap_or(Fade { tween: ImplicitDouble.new(previous), last: .None })
             fade.tween.retarget(target, duration_us)
-            fade.last = b.clock.now()
+            fade.last = ticker_start(b)
             b.fades.insert(id, fade)
             b.scheduler.schedule_frame()
         }
@@ -179,12 +193,13 @@ priv fn tick_fades(mut b: WidgetsBinding) fails { pulse_foundation.FoundationErr
         let .Some(fade) = b.fades.remove(id) else { continue }
         let current = fade
         let now = b.clock.now()
-        let delta = now.sub(current.last).in_microseconds
+        // Ticker._tick: `_startTime ??= timeStamp`, so the first tick is elapsed 0.
+        let delta = now.sub(current.last ?? now).in_microseconds
         let value = current.tween.advance(if delta > 0 { delta.to_u64() } else { 0 })
         if b.element(id).unwrap_or(Element {}).render_object_id is .Some(rid) {
             b.pipeline.update_node(rid, fade_kind(value))?
             if current.tween.elapsed < current.tween.duration {
-                current.last = now
+                current.last = .Some(now)
                 b.fades.insert(id, current)
                 b.scheduler.schedule_frame()
             }

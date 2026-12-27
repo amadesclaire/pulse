@@ -269,6 +269,7 @@ priv fn find_tag_from(b: WidgetsBinding, id: pulse_foundation.NodeId, tag: u64) 
 /// Mount or update the root widget under an implicit RenderView.
 /// First build runs immediately (ComponentElement.mount); layout/paint wait for a frame.
 pub fn WidgetsBinding.attach_root(mut b: WidgetsBinding, move widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    check_parent_data(widget)?
     if b.root_element is .None {
         let view_id = b.ids.alloc()
         b.elements.insert(view_id, Element {
@@ -835,6 +836,7 @@ priv fn mount_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId) fails 
         },
         .InheritedBuilder { token, tag, fallback } => {
             let built = build_inherited(mut b, id, token, tag, fallback)?
+            check_parent_data(built)?
             let child_id = inflate(mut b, .Some(id), move built, 0)?
             set_children_ids(mut b, id, move one_id(child_id))
             attach_render_to_ancestor(mut b, id)?
@@ -907,7 +909,9 @@ priv fn host_build(mut b: WidgetsBinding, element_id: pulse_foundation.NodeId, s
     b.host_of_state.insert(state_id, element_id)
     let state = b.states.lookup(element_id).unwrap_or(spec.initial_state)
     let build = spec.build
-    build(state)
+    let built = build(state)
+    check_parent_data(built)?
+    built
 }
 
 /// `State.dispose` for the State owned by `element_id`. If another mounted host
@@ -1184,6 +1188,7 @@ priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move 
         },
         .InheritedBuilder { token, tag, fallback } => {
             let built = build_inherited(mut b, id, token, tag, fallback)?
+            check_parent_data(built)?
             update_component_child(mut b, id, move built)?
         },
         .InheritedData { .. } => {

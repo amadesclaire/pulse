@@ -23,6 +23,22 @@ priv fn flex_kind(direction: pulse_rendering.Axis, main_axis_size: pulse_renderi
     pulse_rendering.RenderObjectKind.FittedFlex { direction, main_axis_size, main_axis_alignment, cross_axis_alignment, factors, loose }
 }
 
+// ParentDataWidget.debugIsValidRenderObject (widgets/framework.dart) reports
+// Expanded/Flexible outside a Flex and Positioned outside a Stack. Pulse reads
+// parent data only from the direct child list, so it rejects any other parent,
+// including component widgets that Flutter would look through.
+pub fn check_parent_data(widget: WidgetNode) fails { pulse_foundation.FoundationError } {
+    check_parent_data_under(widget, false, false)?
+}
+
+priv fn check_parent_data_under(widget: WidgetNode, in_flex: bool, in_stack: bool) fails { pulse_foundation.FoundationError } {
+    if (widget.flex != 0 || widget.loose) && !in_flex { fail pulse_foundation.FoundationError.InvalidArgument }
+    if widget.position != (pulse_rendering.Position {}) && !in_stack { fail pulse_foundation.FoundationError.InvalidArgument }
+    let flex_parent = match widget.kind { .Row { .. } | .Column { .. } => true, _ => false }
+    let stack_parent = widget.kind is .Stack { .. }
+    for child in widget_children(widget) { check_parent_data_under(child, flex_parent, stack_parent)? }
+}
+
 pub fn positioned(position: pulse_rendering.Position, move child: WidgetNode) -> WidgetNode {
     WidgetNode { position, ..child }
 }

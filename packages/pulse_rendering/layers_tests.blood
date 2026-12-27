@@ -67,3 +67,28 @@ test "loose stack ignores positioned size and clips geometric overflow" {
     }
     assert clipped
 }
+
+// RenderStack sets _hasVisualOverflow only in layoutPositionedChild, so a
+// non-positioned child pushed outside by an out-of-range alignment is not clipped.
+test "stack overflow clipping ignores non-positioned children" {
+    let o = PipelineOwner.new()
+    let root = o.create_node(view(100.0, 60.0))
+    let align = o.create_node(center())
+    let positions = Vec.new<Position>()
+    positions.push(Position {})
+    positions.push(Position {})
+    let s = o.create_node(RenderObjectKind.Stack { positions, alignment: pulse_geometry.Alignment.new(3.0, 0.0), fit: .Loose, clip: true })
+    let base = o.create_node(sized_box(20.0, 20.0))
+    let small = o.create_node(sized_box(10.0, 10.0))
+    o.set_root(.Some(root))?
+    o.set_child(root, .Some(align))?
+    o.set_child(align, .Some(s))?
+    o.set_children(s, ids([base, small]))?
+    o.flush_layout(measurer())
+    assert o.global_rect(s) == rect(40.0, 20.0, 60.0, 40.0)
+    assert o.global_rect(small) == rect(60.0, 25.0, 70.0, 35.0)
+    let dl = o.flush_paint()
+    for op in dl.ops {
+        if op is .ClipRect { rect: bounds } { assert bounds != rect(0.0, 0.0, 20.0, 20.0) }
+    }
+}
