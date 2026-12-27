@@ -20,6 +20,8 @@ namespace pulse_widgets
 @derive(Eq, Show)
 pub struct WidgetNode {
     pub key: pulse_foundation.Key = pulse_foundation.Key.None
+    pub has_flex_parent_data: bool = false
+    pub has_stack_parent_data: bool = false
     pub flex: u64 = 0
     pub loose: bool = false
     pub position: pulse_rendering.Position = pulse_rendering.Position {}

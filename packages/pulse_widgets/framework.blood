@@ -29,6 +29,8 @@ pub struct Element {
     pub render_object_id: Option<pulse_foundation.NodeId> = .None
     pub slot_index: u64 = 0
     pub children: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+    // The stored configuration can precede a failed descendant build.
+    pub update_pending: bool = false
     pub dirty: bool = true
     pub mounted: bool = false
     pub depth: u64 = 0

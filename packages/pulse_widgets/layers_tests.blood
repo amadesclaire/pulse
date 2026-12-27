@@ -302,3 +302,51 @@ priv fn vec_of(move child: WidgetNode) -> Vec<WidgetNode> {
     out.push(child)
     out
 }
+
+test "identical inherited update retries after missing builder registration" {
+    let b = WidgetsBinding.new()
+    b.register_inherited_builder(42, inherited_label)
+    b.attach_root(inherited_data(3, 11, center(inherited_builder(3, 42, 0))))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=11")
+    let missing: bool = try {
+        b.attach_root(inherited_data(3, 22, center(inherited_builder(3, 43, 0))))?
+        false
+    } catch {
+        pulse_foundation.FoundationError.NotFound => true,
+        pulse_foundation.FoundationError.InvalidArgument | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert missing
+    b.register_inherited_builder(43, inherited_label)
+    b.attach_root(inherited_data(3, 22, center(inherited_builder(3, 43, 0))))?
+    let frame = b.pump_frame(dt())?
+    assert has_text(frame.display_list, "value=22")
+    assert !has_text(frame.display_list, "value=11")
+}
+
+test "zero expanded still requires a flex parent" {
+    assert parent_data_outcome(row(.Max, .Start, .Center, vec_of(expanded(0, text("ok"))))) == 0
+    assert parent_data_outcome(center(expanded(0, text("bad")))) == 2
+}
+
+test "empty positioned still requires a stack parent" {
+    assert parent_data_outcome(stack(vec_of(positioned(pulse_rendering.Position {}, text("ok"))))) == 0
+    assert parent_data_outcome(center(positioned(pulse_rendering.Position {}, text("bad")))) == 2
+}
+
+test "failed inherited refresh retries even after recording the new value" {
+    let b = WidgetsBinding.new()
+    b.register_inherited_builder(42, misplaced_build)
+    b.attach_root(inherited_data(3, 0, center(inherited_builder(3, 42, 0))))?
+    assert has_text(b.pump_frame(dt())?.display_list, "fine")
+    let invalid: bool = try {
+        b.attach_root(inherited_data(3, 1, center(inherited_builder(3, 42, 0))))?
+        false
+    } catch {
+        pulse_foundation.FoundationError.InvalidArgument => true,
+        pulse_foundation.FoundationError.NotFound | pulse_foundation.FoundationError.InvalidState | pulse_foundation.FoundationError.Disposed => false,
+    }
+    assert invalid
+    b.register_inherited_builder(42, inherited_label)
+    b.attach_root(inherited_data(3, 1, center(inherited_builder(3, 42, 0))))?
+    assert has_text(b.pump_frame(dt())?.display_list, "value=1")
+}

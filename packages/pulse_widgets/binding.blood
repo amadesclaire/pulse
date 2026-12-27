@@ -1135,7 +1135,7 @@ priv fn update_child(mut b: WidgetsBinding, parent_id: pulse_foundation.NodeId, 
             if child is .Some(cid) {
                 let old_widget = b.widgets.lookup(cid)
                 if old_widget is .Some(old) {
-                    if old == widget {
+                    if old == widget && !b.element(cid).unwrap_or(Element {}).update_pending {
                         update_slot(mut b, cid, slot)
                         return .Some(cid)
                     }
@@ -1170,7 +1170,7 @@ priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move 
     }
     b.widgets.insert(id, widget.clone())
     let el = b.elements.lookup(id).unwrap_or(Element {})
-    b.elements.insert(id, Element { widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
+    b.elements.insert(id, Element { update_pending: true, widget_key: widget.key.clone(), widget_tag: widget.kind.tag(), ..el })
 
     match widget.kind {
         .AnimatedOpacity { .. } | .Opacity { .. } | .Translate { .. } | .ClipRect { .. } | .Text { .. } | .Center { .. } | .Align { .. } | .Padding { .. } | .SizedBox { .. } | .ConstrainedBox { .. } | .DecoratedBox { .. } | .Semantics { .. } => {
@@ -1206,7 +1206,7 @@ priv fn update_element(mut b: WidgetsBinding, id: pulse_foundation.NodeId, move 
         },
     }
     let after = b.elements.lookup(id).unwrap_or(Element {})
-    b.elements.insert(id, Element { dirty: false, ..after })
+    b.elements.insert(id, Element { dirty: false, update_pending: false, ..after })
 }
 
 /// ComponentElement.performRebuild -> updateChild for Container / StatefulHost.
