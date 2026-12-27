@@ -1,0 +1,862 @@
+namespace pulse_services
+
+// Behavioral tests for T-042.
+//
+// Ported from flutter/flutter @ 6655482ec06e547f90abf8ae7590466f4415978d
+// (BSD 3-Clause):
+//   packages/flutter/test/services/message_codecs_test.dart
+//   packages/flutter/test/services/platform_channel_test.dart
+//   packages/flutter/test/services/clipboard_test.dart
+//   packages/flutter/test/services/haptic_feedback_test.dart
+//   packages/flutter/test/services/system_chrome_test.dart
+//   packages/flutter/test/services/asset_bundle_test.dart
+//   packages/flutter/test/services/restoration_test.dart
+//   packages/flutter/test/services/restoration_bucket_test.dart
+
+fn json_ok(move method: str, move args: JsonValue) -> JsonMethodEnvelope {
+    if method == "Clipboard.getData" {
+        let members = Vec.new<(str, JsonValue)>()
+        members.push(("text", JsonValue.String("Hello world")))
+        return JsonMethodEnvelope.Success(JsonValue.Object(members))
+    }
+    if method == "Clipboard.hasStrings" {
+        let members = Vec.new<(str, JsonValue)>()
+        members.push(("value", JsonValue.Bool(true)))
+        return JsonMethodEnvelope.Success(JsonValue.Object(members))
+    }
+    if method == "sayHello" {
+        match args {
+            .String(s) => return JsonMethodEnvelope.Success(JsonValue.String("${s} world")),
+            _ => return JsonMethodEnvelope.Success(JsonValue.Null),
+        }
+    }
+    JsonMethodEnvelope.Success(JsonValue.Null)
+}
+
+fn json_null_clipboard(move method: str, move _args: JsonValue) -> JsonMethodEnvelope {
+    if method == "Clipboard.getData" {
+        return JsonMethodEnvelope.Success(JsonValue.Null)
+    }
+    if method == "Clipboard.hasStrings" {
+        return JsonMethodEnvelope.Success(JsonValue.Null)
+    }
+    JsonMethodEnvelope.Success(JsonValue.Null)
+}
+
+fn json_echo_handler(move call: JsonMethodCall) -> JsonMethodEnvelope {
+    json_ok(call.method, call.arguments)
+}
+
+fn json_null_handler(move call: JsonMethodCall) -> JsonMethodEnvelope {
+    json_null_clipboard(call.method, call.arguments)
+}
+
+fn json_log_only(move _call: JsonMethodCall) -> JsonMethodEnvelope {
+    JsonMethodEnvelope.Success(JsonValue.Null)
+}
+
+fn restoration_get_handler(move call: MethodCall) -> MethodEnvelope {
+    if call.method == "get" {
+        return MethodEnvelope.Success(restoration_payload_1())
+    }
+    MethodEnvelope.Success(StandardValue.Null)
+}
+
+fn restoration_disabled_handler(move call: MethodCall) -> MethodEnvelope {
+    if call.method == "get" {
+        return MethodEnvelope.Success(restoration_disabled_payload())
+    }
+    MethodEnvelope.Success(StandardValue.Null)
+}
+
+fn restoration_put_handler(move _call: MethodCall) -> MethodEnvelope {
+    MethodEnvelope.Success(StandardValue.Null)
+}
+
+fn restoration_values_1() -> StandardValue {
+    let values = Vec.new<(StandardValue, StandardValue)>()
+    values.push((StandardValue.String("value1"), StandardValue.Int32(10)))
+    values.push((StandardValue.String("value2"), StandardValue.String("Hello")))
+    let child_values = Vec.new<(StandardValue, StandardValue)>()
+    child_values.push((StandardValue.String("another value"), StandardValue.Int32(22)))
+    let child = Vec.new<(StandardValue, StandardValue)>()
+    child.push((StandardValue.String("v"), StandardValue.Map(child_values)))
+    let children = Vec.new<(StandardValue, StandardValue)>()
+    children.push((StandardValue.String("child1"), StandardValue.Map(child)))
+    let raw = Vec.new<(StandardValue, StandardValue)>()
+    raw.push((StandardValue.String("v"), StandardValue.Map(values)))
+    raw.push((StandardValue.String("c"), StandardValue.Map(children)))
+    StandardValue.Map(raw)
+}
+
+fn restoration_values_2() -> StandardValue {
+    let values = Vec.new<(StandardValue, StandardValue)>()
+    values.push((StandardValue.String("foo"), StandardValue.Int32(33)))
+    let child_values = Vec.new<(StandardValue, StandardValue)>()
+    child_values.push((StandardValue.String("bar"), StandardValue.String("Hello")))
+    let child = Vec.new<(StandardValue, StandardValue)>()
+    child.push((StandardValue.String("v"), StandardValue.Map(child_values)))
+    let children = Vec.new<(StandardValue, StandardValue)>()
+    children.push((StandardValue.String("childFoo"), StandardValue.Map(child)))
+    let raw = Vec.new<(StandardValue, StandardValue)>()
+    raw.push((StandardValue.String("v"), StandardValue.Map(values)))
+    raw.push((StandardValue.String("c"), StandardValue.Map(children)))
+    StandardValue.Map(raw)
+}
+
+fn encode_restoration(data: StandardValue) -> StandardValue {
+    let codec = StandardMessageCodec.new()
+    StandardValue.Uint8List(codec.encode(data.clone()))
+}
+
+fn restoration_payload_1() -> StandardValue {
+    let members = Vec.new<(StandardValue, StandardValue)>()
+    members.push((StandardValue.String("enabled"), StandardValue.True))
+    members.push((StandardValue.String("data"), encode_restoration(restoration_values_1())))
+    StandardValue.Map(members)
+}
+
+fn restoration_payload_2() -> StandardValue {
+    let members = Vec.new<(StandardValue, StandardValue)>()
+    members.push((StandardValue.String("enabled"), StandardValue.True))
+    members.push((StandardValue.String("data"), encode_restoration(restoration_values_2())))
+    StandardValue.Map(members)
+}
+
+fn restoration_disabled_payload() -> StandardValue {
+    let members = Vec.new<(StandardValue, StandardValue)>()
+    members.push((StandardValue.String("enabled"), StandardValue.False))
+    members.push((StandardValue.String("data"), StandardValue.Null))
+    StandardValue.Map(members)
+}
+
+fn decode_json_call(data: Vec<u8>) -> JsonMethodCall fails { JsonError } {
+    JSONMethodCodec.new().decode_method_call(data)?
+}
+
+fn last_json_call(r: ChannelRouter) -> JsonMethodCall fails { JsonError } {
+    let sent = r.sent_messages()
+    decode_json_call(sent[sent.len() - 1].data.clone())?
+}
+
+fn last_method_call(r: ChannelRouter) -> MethodCall fails { CodecError } {
+    let sent = r.sent_messages()
+    StandardMethodCodec.new().decode_method_call(sent[sent.len() - 1].data.clone())?
+}
+
+fn json_object_string(v: JsonValue, key: str) -> Option<str> {
+    match v {
+        .Object(members) => {
+            for (k, val) in members {
+                if k == key {
+                    match val {
+                        .String(s) => return Option.Some(s.clone()),
+                        _ => return Option.None,
+                    }
+                }
+            }
+            Option.None
+        },
+        _ => Option.None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Codecs (message_codecs_test.dart).
+// ---------------------------------------------------------------------------
+
+test "StringCodec encodes and decodes simple messages" {
+    let codec = StringCodec.new()
+    assert codec.decode(codec.encode(Option.None))? is .None
+    match codec.decode(codec.encode(Option.Some("")))? {
+        .Some(s) => assert s == "",
+        _ => assert false,
+    }
+    match codec.decode(codec.encode(Option.Some("hello")))? {
+        .Some(s) => assert s == "hello",
+        _ => assert false,
+    }
+    match codec.decode(codec.encode(Option.Some("special chars >\u{263A}\u{1F602}<")))? {
+        .Some(s) => assert s == "special chars >\u{263A}\u{1F602}<",
+        _ => assert false,
+    }
+}
+
+test "BinaryCodec encodes and decodes simple messages" {
+    let codec = BinaryCodec.new()
+    assert codec.decode(codec.encode(Option.None)).is_none()
+    let empty = Vec.new<u8>()
+    match codec.decode(codec.encode(Option.Some(empty.clone()))) {
+        .Some(bytes) => assert bytes.len() == 0,
+        _ => assert false,
+    }
+    let payload = Vec.new<u8>()
+    payload.push(0xf9)
+    payload.push(0xff)
+    payload.push(0xff)
+    payload.push(0xff)
+    match codec.decode(codec.encode(Option.Some(payload.clone()))) {
+        .Some(bytes) => {
+            assert bytes.len() == 4
+            assert bytes[0] == 0xf9
+        },
+        _ => assert false,
+    }
+}
+
+test "JSONMessageCodec encodes and decodes simple messages" {
+    let codec = JSONMessageCodec.new()
+    assert codec.decode(codec.encode(Option.None)?)? is .None
+    match codec.decode(codec.encode(Option.Some(JsonValue.Bool(true)))?)? {
+        .Some(.Bool(v)) => assert v,
+        _ => assert false,
+    }
+    match codec.decode(codec.encode(Option.Some(JsonValue.Int(7)))?)? {
+        .Some(.Int(v)) => assert v == 7,
+        _ => assert false,
+    }
+    match codec.decode(codec.encode(Option.Some(JsonValue.Int(-7)))?)? {
+        .Some(.Int(v)) => assert v == -7,
+        _ => assert false,
+    }
+    match codec.decode(codec.encode(Option.Some(JsonValue.Float(3.14)))?)? {
+        .Some(.Float(v)) => assert v == 3.14,
+        _ => assert false,
+    }
+    match codec.decode(codec.encode(Option.Some(JsonValue.String("hello")))?)? {
+        .Some(.String(v)) => assert v == "hello",
+        _ => assert false,
+    }
+}
+
+test "JSONMessageCodec encodes and decodes a composite message" {
+    let nested = Vec.new<JsonValue>()
+    nested.push(JsonValue.String("nested"))
+    nested.push(JsonValue.List(Vec.new<JsonValue>()))
+    let empty_obj = Vec.new<(str, JsonValue)>()
+    let obj = Vec.new<(str, JsonValue)>()
+    obj.push(("a", JsonValue.String("nested")))
+    obj.push(("b", JsonValue.Object(empty_obj)))
+    let message = Vec.new<JsonValue>()
+    message.push(JsonValue.Null)
+    message.push(JsonValue.Bool(true))
+    message.push(JsonValue.Bool(false))
+    message.push(JsonValue.Int(-707))
+    message.push(JsonValue.Int(-7000000007))
+    message.push(JsonValue.Float(-3.14))
+    message.push(JsonValue.String(""))
+    message.push(JsonValue.String("hello"))
+    message.push(JsonValue.List(nested))
+    message.push(JsonValue.Object(obj))
+    message.push(JsonValue.String("world"))
+    let codec = JSONMessageCodec.new()
+    let encoded = codec.encode(Option.Some(JsonValue.List(message.clone())))?
+    match codec.decode(encoded)? {
+        .Some(decoded) => assert json_value_eq(decoded, JsonValue.List(message)),
+        _ => assert false,
+    }
+}
+
+test "JSONMethodCodec encodes and decodes method calls" {
+    let codec = JSONMethodCodec.new()
+    let call = JsonMethodCall.new("foo", JsonValue.Int(42))
+    let bytes = codec.encode_method_call(call)?
+    let decoded = codec.decode_method_call(bytes)?
+    assert decoded.method == "foo"
+    assert json_value_eq(decoded.arguments, JsonValue.Int(42))
+}
+
+test "JSONMethodCodec decodes error envelope without stacktrace" {
+    let codec = JSONMethodCodec.new()
+    let data = codec.encode_error_envelope("errorCode", Option.Some("errorMessage"), JsonValue.String("errorDetails"))?
+    match codec.decode_envelope(data)? {
+        .Error { code, message, details } => {
+            assert code == "errorCode"
+            assert message == Option.Some("errorMessage")
+            assert json_value_eq(details, JsonValue.String("errorDetails"))
+        },
+        _ => assert false,
+    }
+}
+
+test "JSONMethodCodec decodes error envelope with native stacktrace" {
+    let codec = JSONMethodCodec.new()
+    let items = Vec.new<JsonValue>()
+    items.push(JsonValue.String("errorCode"))
+    items.push(JsonValue.String("errorMessage"))
+    items.push(JsonValue.String("errorDetails"))
+    items.push(JsonValue.String("errorStacktrace"))
+    let data = std.bytes.of_str(json_encode(JsonValue.List(items))?)
+    match codec.decode_envelope(data)? {
+        .Error { code, message, details } => {
+            assert code == "errorCode"
+            assert message == Option.Some("errorMessage")
+            assert json_value_eq(details, JsonValue.String("errorDetails"))
+        },
+        _ => assert false,
+    }
+}
+
+test "JSONMethodCodec rejects a four-element envelope whose stacktrace is not a string" {
+    let codec = JSONMethodCodec.new()
+    let items = Vec.new<JsonValue>()
+    items.push(JsonValue.String("errorCode"))
+    items.push(JsonValue.Null)
+    items.push(JsonValue.Null)
+    items.push(JsonValue.Int(1))
+    let data = std.bytes.of_str(json_encode(JsonValue.List(items))?)
+    let failed = try { codec.decode_envelope(data)?; false } catch { JsonError.Syntax => true, _ => ? }
+    assert failed
+}
+
+// ---------------------------------------------------------------------------
+// Channels (platform_channel_test.dart).
+// ---------------------------------------------------------------------------
+
+test "BasicMessageChannel can send string message and get reply" {
+    let r = ChannelRouter.new()
+    r.set_binary_message_handler("ch", { move m =>
+        match m {
+            .None => Option.None,
+            .Some(bytes) => {
+                let decoded = try { StringCodec.new().decode(Option.Some(bytes))? } catch {
+                    CodecError.MessageCorrupted | CodecError.InvalidMethodCall | CodecError.InvalidEnvelope => return Option.None,
+                }
+                match decoded {
+                    .None => Option.None,
+                    .Some(s) => StringCodec.new().encode(Option.Some("${s} world")),
+                }
+            },
+        }
+    })
+    let ch = BasicMessageChannel.new("ch", .String)
+    match ch.send(mut r, Option.Some(JsonValue.String("hello")))? {
+        .Some(.String(s)) => assert s == "hello world",
+        _ => assert false,
+    }
+}
+
+fn hello_world_basic(move message: Option<JsonValue>) -> Option<JsonValue> {
+    match message {
+        .Some(.String(s)) => Option.Some(JsonValue.String("${s} world")),
+        _ => Option.None,
+    }
+}
+
+test "BasicMessageChannel can receive string message and send reply" {
+    let r = ChannelRouter.new()
+    let ch = BasicMessageChannel.new("ch", .String)
+    ch.set_message_handler(mut r, Option.Some({ move m => hello_world_basic(m) }))
+    match r.handle_basic_message("ch", StringCodec.new().encode(Option.Some("hello")))? {
+        .Some(bytes) => {
+            match StringCodec.new().decode(Option.Some(bytes))? {
+                .Some(s) => assert s == "hello world",
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "JsonMethodChannel can invoke method and get result" {
+    let r = ChannelRouter.new()
+    let ch = JsonMethodChannel.new("ch7")
+    ch.set_method_call_handler(mut r, Option.Some({ move c => json_echo_handler(c) }))
+    match ch.invoke_method(mut r, "sayHello", JsonValue.String("hello")) {
+        .Success(.String(s)) => assert s == "hello world",
+        _ => assert false,
+    }
+}
+
+test "EventChannel listen and cancel invoke the standard method channel" {
+    let r = ChannelRouter.new()
+    let ch = EventChannel.new("ch")
+    r.set_method_call_handler("ch", { move _c => MethodEnvelope.Success(StandardValue.Null) })
+    match ch.activate(mut r, StandardValue.String("hello")) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    match ch.deactivate(mut r, StandardValue.String("hello")) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let calls = r.captured_calls()
+    assert calls.len() == 2
+    assert calls[0].method == "listen"
+    assert standard_value_eq(calls[0].arguments, StandardValue.String("hello"))
+    assert calls[1].method == "cancel"
+}
+
+test "EventChannel decodes data and error events" {
+    let ch = EventChannel.new("ch")
+    let codec = StandardMethodCodec.new()
+    match ch.decode_event(codec.encode_success_envelope(StandardValue.String("hello1")))? {
+        .Data(v) => assert standard_value_eq(v, StandardValue.String("hello1")),
+        _ => assert false,
+    }
+    match ch.decode_event(codec.encode_error_envelope("404", Option.Some("Not Found."), StandardValue.String("hello")))? {
+        .Error { code, message, details } => {
+            assert code == "404"
+            assert message == Option.Some("Not Found.")
+            assert standard_value_eq(details, StandardValue.String("hello"))
+        },
+        _ => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard (clipboard_test.dart).
+// ---------------------------------------------------------------------------
+
+test "Clipboard.getData returns text" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_echo_handler(c) }))
+    match Clipboard.get_data(mut r, Clipboard.k_text_plain())? {
+        .Some(data) => assert data.text == "Hello world",
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "Clipboard.getData"
+    assert json_value_eq(call.arguments, JsonValue.String("text/plain"))
+}
+
+test "Clipboard.getData returns null" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_null_handler(c) }))
+    assert Clipboard.get_data(mut r, Clipboard.k_text_plain())?.is_none()
+}
+
+test "Clipboard.setData sets text" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    match Clipboard.set_data(mut r, ClipboardData.new("Hello world")) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "Clipboard.setData"
+    match json_object_string(call.arguments, "text") {
+        .Some(text) => assert text == "Hello world",
+        _ => assert false,
+    }
+}
+
+test "Clipboard.hasStrings is true when the platform reports string data" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_echo_handler(c) }))
+    assert Clipboard.has_strings(mut r)?
+}
+
+// ---------------------------------------------------------------------------
+// HapticFeedback (haptic_feedback_test.dart).
+// ---------------------------------------------------------------------------
+
+test "Haptic feedback control test" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    match HapticFeedback.vibrate(mut r) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "HapticFeedback.vibrate"
+    assert json_value_eq(call.arguments, JsonValue.Null)
+}
+
+test "Haptic feedback variation tests" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    let _ = HapticFeedback.light_impact(mut r)
+    assert last_json_call(r)?.method == "HapticFeedback.vibrate"
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.lightImpact"))
+    let _ = HapticFeedback.medium_impact(mut r)
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.mediumImpact"))
+    let _ = HapticFeedback.heavy_impact(mut r)
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.heavyImpact"))
+    let _ = HapticFeedback.selection_click(mut r)
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.selectionClick"))
+    let _ = HapticFeedback.success_notification(mut r)
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.successNotification"))
+    let _ = HapticFeedback.warning_notification(mut r)
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.warningNotification"))
+    let _ = HapticFeedback.error_notification(mut r)
+    assert json_value_eq(last_json_call(r)?.arguments, JsonValue.String("HapticFeedbackType.errorNotification"))
+}
+
+// ---------------------------------------------------------------------------
+// SystemChrome (system_chrome_test.dart).
+// ---------------------------------------------------------------------------
+
+test "setPreferredOrientations control test" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    let orientations = Vec.new<DeviceOrientation>()
+    orientations.push(DeviceOrientation.PortraitUp)
+    match SystemChrome.set_preferred_orientations(mut r, orientations) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "SystemChrome.setPreferredOrientations"
+    match call.arguments {
+        .List(items) => {
+            assert items.len() == 1
+            assert json_value_eq(items[0], JsonValue.String("DeviceOrientation.portraitUp"))
+        },
+        _ => assert false,
+    }
+}
+
+test "setApplicationSwitcherDescription control test" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    match SystemChrome.set_application_switcher_description(mut r, ApplicationSwitcherDescription.new(Option.Some("Example label"), Option.Some(0xFF00FF00))) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "SystemChrome.setApplicationSwitcherDescription"
+    match json_object_string(call.arguments, "label") {
+        .Some(label) => assert label == "Example label",
+        _ => assert false,
+    }
+}
+
+test "setEnabledSystemUIMode control test" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    match SystemChrome.set_enabled_system_ui_mode(mut r, SystemUiMode.LeanBack, Option.None)? {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "SystemChrome.setEnabledSystemUIMode"
+    assert json_value_eq(call.arguments, JsonValue.String("SystemUiMode.leanBack"))
+}
+
+test "setEnabledSystemUIMode passes correct overlays for manual configuration" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    let overlays = Vec.new<SystemUiOverlay>()
+    overlays.push(SystemUiOverlay.Top)
+    match SystemChrome.set_enabled_system_ui_mode(mut r, SystemUiMode.Manual, Option.Some(overlays))? {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "SystemChrome.setEnabledSystemUIOverlays"
+    match call.arguments {
+        .List(items) => {
+            assert items.len() == 1
+            assert json_value_eq(items[0], JsonValue.String("SystemUiOverlay.top"))
+        },
+        _ => assert false,
+    }
+}
+
+test "SystemChrome overlay style test" {
+    let r = ChannelRouter.new()
+    SystemChannels.platform().set_method_call_handler(mut r, Option.Some({ move c => json_log_only(c) }))
+    match SystemChrome.set_system_ui_overlay_style(mut r, SystemUiOverlayStyle.light()) {
+        .Success(_) => assert true,
+        _ => assert false,
+    }
+    let call = last_json_call(r)?
+    assert call.method == "SystemChrome.setSystemUIOverlayStyle"
+    match call.arguments {
+        .Object(members) => {
+            let found_nav = false
+            let found_status_icon = false
+            for (k, v) in members {
+                if k == "systemNavigationBarColor" {
+                    match v {
+                        .Int(n) => assert n == 4278190080,
+                        _ => assert false,
+                    }
+                    found_nav = true
+                }
+                if k == "statusBarIconBrightness" {
+                    assert json_value_eq(v, JsonValue.String("Brightness.light"))
+                    found_status_icon = true
+                }
+            }
+            assert found_nav
+            assert found_status_icon
+        },
+        _ => assert false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AssetBundle (asset_bundle_test.dart).
+// ---------------------------------------------------------------------------
+
+test "Caching asset bundle test" {
+    let bundle = MemoryAssetBundle.new()
+    bundle.put("one", std.bytes.of_str("1"))
+    match bundle.load("one")? {
+        bytes => {
+            assert bytes.len() == 1
+            assert bytes[0] == 49
+        },
+    }
+    assert bundle.load_call_count("one") == 1
+    assert bundle.load_string("one", true)? == "1"
+    assert bundle.load_call_count("one") == 2
+    let missing = try { bundle.load_string("foo", true)?; "ok" } catch { e => e.message_for_key("foo") }
+    assert missing == "Unable to load asset: \"foo\"."
+}
+
+test "caches results for loadString, loadStructuredData, and loadBinaryStructuredData" {
+    let bundle = MemoryAssetBundle.new()
+    bundle.put("counter", std.bytes.of_str("seed"))
+    bundle.put("AssetManifest.json", std.bytes.of_str("{\"one\": [\"one\"]}"))
+    let first = bundle.load_string("counter", true)?
+    let second = bundle.load_string("counter", true)?
+    assert first == "seed"
+    assert second == "seed"
+    assert bundle.load_call_count("counter") == 1
+
+    let parsed1 = bundle.load_structured_json("AssetManifest.json")?
+    let parsed2 = bundle.load_structured_json("AssetManifest.json")?
+    assert json_value_eq(parsed1, parsed2)
+    assert bundle.structured_parse_count("AssetManifest.json") == 1
+}
+
+test "clear clears all cached values" {
+    let bundle = MemoryAssetBundle.new()
+    bundle.put("counter", std.bytes.of_str("seed"))
+    let _ = bundle.load_string("counter", true)?
+    bundle.clear()
+    let _ = bundle.load_string("counter", true)?
+    assert bundle.load_call_count("counter") == 2
+}
+
+test "evict evicts a particular key from the cache" {
+    let bundle = MemoryAssetBundle.new()
+    bundle.put("counter", std.bytes.of_str("seed"))
+    bundle.put("other", std.bytes.of_str("keep"))
+    let _ = bundle.load_string("counter", true)?
+    let _ = bundle.load_string("other", true)?
+    bundle.evict("counter")
+    let _ = bundle.load_string("counter", true)?
+    let _ = bundle.load_string("other", true)?
+    assert bundle.load_call_count("counter") == 2
+    assert bundle.load_call_count("other") == 1
+}
+
+test "PlatformAssetBundle sends the encoded asset key on flutter/assets" {
+    let r = ChannelRouter.new()
+    r.set_binary_message_handler("flutter/assets", { move m =>
+        match m {
+            .None => Option.None,
+            .Some(bytes) => {
+                let key = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => return Option.None }
+                if key == "one" {
+                    Option.Some(std.bytes.of_str("1"))
+                } else if key == "foo%20bar" {
+                    Option.Some(std.bytes.of_str("spaced"))
+                } else {
+                    Option.None
+                }
+            },
+        }
+    })
+    let bundle = PlatformAssetBundle.new()
+    match bundle.load(mut r, "one")? {
+        bytes => assert bytes == std.bytes.of_str("1"),
+    }
+    match bundle.load(mut r, "foo bar")? {
+        bytes => assert bytes == std.bytes.of_str("spaced"),
+    }
+    let missing = try { bundle.load(mut r, "not-exists")?; "ok" } catch { e => e.message_for_key("not-exists") }
+    assert missing == "Unable to load asset: \"not-exists\"."
+}
+
+// ---------------------------------------------------------------------------
+// Restoration (restoration_bucket_test.dart, restoration_test.dart).
+// ---------------------------------------------------------------------------
+
+test "root bucket values" {
+    let m = RestorationManager.from_raw(restoration_values_1())
+    let root = m.root_id()
+    assert m.restoration_id(root) == "root"
+    match m.read(root, "value1") {
+        .Some(.Int32(v)) => assert v == 10,
+        _ => assert false,
+    }
+    match m.read(root, "value2") {
+        .Some(.String(v)) => assert v == "Hello",
+        _ => assert false,
+    }
+    assert m.read(root, "value3").is_none()
+    assert !m.update_scheduled()
+
+    m.write(root, "value1", StandardValue.Int32(22))
+    assert m.update_scheduled()
+    match m.read(root, "value1") {
+        .Some(.Int32(v)) => assert v == 22,
+        _ => assert false,
+    }
+    m.do_serialization()
+    assert !m.update_scheduled()
+
+    m.write(root, "value3", StandardValue.True)
+    match m.read(root, "value3") {
+        .Some(.True) => assert true,
+        _ => assert false,
+    }
+    m.do_serialization()
+
+    match m.remove(root, "value1") {
+        .Some(.Int32(v)) => assert v == 22,
+        _ => assert false,
+    }
+    assert m.read(root, "value1").is_none()
+    assert m.remove(root, "value4").is_none()
+    m.write(root, "value4", StandardValue.Null)
+    assert m.contains(root, "value4")
+    match m.read(root, "value4") {
+        .Some(.Null) => assert true,
+        _ => assert false,
+    }
+}
+
+test "child bucket values" {
+    let m = RestorationManager.from_raw(restoration_values_1())
+    let root = m.root_id()
+    let child = m.claim_child(root, "child1")?
+    match m.read(child, "another value") {
+        .Some(.Int32(v)) => assert v == 22,
+        _ => assert false,
+    }
+    m.write(child, "another value", StandardValue.Int32(44))
+    match m.read(child, "another value") {
+        .Some(.Int32(v)) => assert v == 44,
+        _ => assert false,
+    }
+}
+
+test "RestorationManager root bucket retrieval" {
+    let r = ChannelRouter.new()
+    r.set_method_call_handler("flutter/restoration", { move c => restoration_get_handler(c) })
+    let m = RestorationManager.new()
+    match m.root_bucket(mut r)? {
+        .Some(root) => {
+            match m.read(root, "value1") {
+                .Some(.Int32(v)) => assert v == 10,
+                _ => assert false,
+            }
+            match m.read(root, "value2") {
+                .Some(.String(v)) => assert v == "Hello",
+                _ => assert false,
+            }
+            let child = m.claim_child(root, "child1")?
+            match m.read(child, "another value") {
+                .Some(.Int32(v)) => assert v == 22,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+    let calls = r.captured_calls()
+    assert calls.len() == 1
+    assert calls[0].method == "get"
+    match m.root_bucket(mut r)? {
+        .Some(root) => assert m.restoration_id(root) == "root",
+        _ => assert false,
+    }
+    assert r.captured_call_count() == 1
+}
+
+test "root bucket received from engine before retrieval" {
+    let r = ChannelRouter.new()
+    r.set_method_call_handler("flutter/restoration", { move c => restoration_get_handler(c) })
+    let m = RestorationManager.new()
+    m.handle_push(restoration_payload_1())?
+    match m.root_bucket(mut r)? {
+        .Some(root) => match m.read(root, "value1") {
+            .Some(.Int32(v)) => assert v == 10,
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    assert r.captured_call_count() == 0
+}
+
+test "returns null as root bucket when restoration is disabled" {
+    let r = ChannelRouter.new()
+    r.set_method_call_handler("flutter/restoration", { move c => restoration_disabled_handler(c) })
+    let m = RestorationManager.new()
+    assert m.root_bucket(mut r)?.is_none()
+    m.handle_push(restoration_payload_1())?
+    match m.root_bucket(mut r)? {
+        .Some(root) => match m.read(root, "value1") {
+            .Some(.Int32(v)) => assert v == 10,
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    m.handle_push(restoration_disabled_payload())?
+    assert m.root_bucket(mut r)?.is_none()
+}
+
+test "root bucket is properly replaced when new data is available" {
+    let r = ChannelRouter.new()
+    r.set_method_call_handler("flutter/restoration", { move c => restoration_get_handler(c) })
+    let m = RestorationManager.new()
+    match m.root_bucket(mut r)? {
+        .Some(root) => {
+            match m.read(root, "value1") {
+                .Some(.Int32(v)) => assert v == 10,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+    m.handle_push(restoration_payload_2())?
+    match m.root_bucket(mut r)? {
+        .Some(root) => {
+            match m.read(root, "foo") {
+                .Some(.Int32(v)) => assert v == 33,
+                _ => assert false,
+            }
+            assert m.read(root, "value1").is_none()
+            let child = m.claim_child(root, "childFoo")?
+            match m.read(child, "bar") {
+                .Some(.String(v)) => assert v == "Hello",
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}
+
+test "flushData sends restoration bytes to the engine" {
+    let r = ChannelRouter.new()
+    r.set_method_call_handler("flutter/restoration", { move c =>
+        if c.method == "get" {
+            restoration_get_handler(c)
+        } else {
+            restoration_put_handler(c)
+        }
+    })
+    let m = RestorationManager.new()
+    match m.root_bucket(mut r)? {
+        .Some(root) => m.write(root, "foo", StandardValue.Int32(1)),
+        _ => assert false,
+    }
+    m.flush_data(mut r)?
+    let call = last_method_call(r)?
+    assert call.method == "put"
+    match call.arguments {
+        .Uint8List(bytes) => {
+            let decoded = StandardMessageCodec.new().decode(bytes)?
+            match decoded {
+                .Map(_) => assert true,
+                _ => assert false,
+            }
+        },
+        _ => assert false,
+    }
+}

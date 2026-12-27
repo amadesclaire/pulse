@@ -1,0 +1,49 @@
+namespace pulse_services
+
+// Port of `HapticFeedback` from
+// packages/flutter/lib/src/services/haptic_feedback.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Each method is an outgoing method call on `SystemChannels.platform` (the JSON
+// method channel). `vibrate` sends no arguments; the impact/notification
+// variants send the `HapticFeedbackType.<name>` string argument.
+
+/// Provides vibration haptic feedback (`HapticFeedback.vibrate`).
+pub fn HapticFeedback.vibrate(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.Null)
+}
+
+/// Light collision impact feedback (`HapticFeedback.lightImpact`).
+pub fn HapticFeedback.light_impact(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.lightImpact"))
+}
+
+/// Medium collision impact feedback (`HapticFeedback.mediumImpact`).
+pub fn HapticFeedback.medium_impact(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.mediumImpact"))
+}
+
+/// Heavy collision impact feedback (`HapticFeedback.heavyImpact`).
+pub fn HapticFeedback.heavy_impact(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.heavyImpact"))
+}
+
+/// Selection-change feedback (`HapticFeedback.selectionClick`).
+pub fn HapticFeedback.selection_click(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.selectionClick"))
+}
+
+/// Success notification feedback (`HapticFeedback.successNotification`).
+pub fn HapticFeedback.success_notification(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.successNotification"))
+}
+
+/// Warning notification feedback (`HapticFeedback.warningNotification`).
+pub fn HapticFeedback.warning_notification(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.warningNotification"))
+}
+
+/// Error notification feedback (`HapticFeedback.errorNotification`).
+pub fn HapticFeedback.error_notification(mut r: ChannelRouter) -> JsonMethodInvocationResult {
+    JsonMethodChannel.invoke_method(SystemChannels.platform(), mut r, "HapticFeedback.vibrate", JsonValue.String("HapticFeedbackType.errorNotification"))
+}

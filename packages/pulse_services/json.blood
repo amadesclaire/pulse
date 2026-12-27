@@ -1,0 +1,499 @@
+namespace pulse_services
+
+// JSON value model and a faithful encoder/decoder matching Dart's
+// `dart:convert` `json.encode` / `json.decode` semantics, which back Flutter's
+// `JSONMessageCodec` and `JSONMethodCodec`
+// (packages/flutter/lib/src/services/message_codecs.dart
+//  @ 6655482ec06e547f90abf8ae7590466f4415978d).
+//
+// API mapping notes:
+//   - Dart's `dynamic` JSON value becomes the exhaustive `JsonValue` enum.
+//     Numbers are split into `Int(i64)` (integer literals) and `Float(f64)`
+//     (any literal with a fraction or exponent), matching Dart's `int`/`double`
+//     distinction produced by `json.decode`.
+//   - JSON objects use ordered `(key, value)` pairs: Dart's `Map<String,
+//     dynamic>` preserves insertion order for encoding, and the decoder reads
+//     members in wire order.
+//
+// DEVIATIONS (documented):
+//   - Integers are `i64`. Dart integers are arbitrary precision, so a JSON
+//     integer outside `i64` range fails to decode here (`JsonError.Syntax`).
+//   - Non-finite floats encode as `Infinity`/`-Infinity`/`NaN` (matching
+//     Dart's `double.toString`), but Blood's `${f64}` interpolation uses
+//     lowercase `inf`/`-inf`; the encoder special-cases these to match Dart.
+//     Float formatting for very large/small magnitudes may differ from Dart
+//     (`${f64}` omits the `+` in exponents, e.g. `1e20` vs Dart's `1e+20`).
+
+/// A JSON value: null, boolean, integer, double, string, array, or object.
+pub enum JsonValue {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    String(str),
+    List(Vec<JsonValue>),
+    Object(Vec<(str, JsonValue)>),
+}
+
+/// Errors produced by JSON encoding/decoding, replacing Dart's
+/// `FormatException` / `JsonUnsupportedObjectError`.
+@derive(Copy, Eq, Show)
+pub enum JsonError {
+    /// Truncated or malformed input (upstream `FormatException`).
+    Syntax,
+    /// Encoding a value that has no JSON representation (e.g. non-finite
+    /// numbers are representable; reserved for future extensions).
+    Unsupported,
+}
+
+pub fn JsonError.message(e: JsonError) -> str {
+    match e {
+        .Syntax => "Invalid JSON",
+        .Unsupported => "Unsupported JSON value",
+    }
+}
+
+/// Deep equality for JSON values matching Flutter's `deepEquals` helper:
+/// NaN equals NaN, and containers compare recursively pair-by-pair.
+pub fn json_value_eq(a: JsonValue, b: JsonValue) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool(x), .Bool(y)) => x == y,
+        (.Int(x), .Int(y)) => x == y,
+        (.Float(x), .Float(y)) => json_f64_eq(x, y),
+        (.String(x), .String(y)) => x == y,
+        (.List(x), .List(y)) => json_list_eq(x, y),
+        (.Object(x), .Object(y)) => json_object_eq(x, y),
+        _ => false,
+    }
+}
+
+fn json_f64_eq(x: f64, y: f64) -> bool {
+    if x == y {
+        return true
+    }
+    std.f64.is_nan(x) && std.f64.is_nan(y)
+}
+
+fn json_list_eq(x: Vec<JsonValue>, y: Vec<JsonValue>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if !json_value_eq(x[i], y[i]) {
+            return false
+        }
+    }
+    true
+}
+
+fn json_object_eq(x: Vec<(str, JsonValue)>, y: Vec<(str, JsonValue)>) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if x[i].0 != y[i].0 || !json_value_eq(x[i].1, y[i].1) {
+            return false
+        }
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// Encoding.
+// ---------------------------------------------------------------------------
+
+/// Encodes `v` as a compact JSON string.
+pub fn json_encode(v: JsonValue) -> str fails { JsonError } {
+    let b = std.bytes.Bytes.new()
+    json_write(mut b, v)
+    try { b.to_str()? } catch { _ => fail JsonError.Syntax }
+}
+
+fn json_write(mut b: std.bytes.Bytes, v: JsonValue) {
+    match v {
+        .Null => b.push_str("null"),
+        .Bool(x) => if x { b.push_str("true") } else { b.push_str("false") },
+        .Int(x) => b.push_str("${x}"),
+        .Float(x) => {
+            if std.f64.is_nan(x) {
+                b.push_str("NaN")
+            } else if x == std.f64.INFINITY {
+                b.push_str("Infinity")
+            } else if x == std.f64.NEG_INFINITY {
+                b.push_str("-Infinity")
+            } else {
+                b.push_str("${x}")
+            }
+        },
+        .String(s) => json_write_string(mut b, s),
+        .List(items) => {
+            b.push_byte(0x5b)
+            for i in 0..items.len() {
+                if i != 0 {
+                    b.push_byte(0x2c)
+                }
+                json_write(mut b, items[i].clone())
+            }
+            b.push_byte(0x5d)
+        },
+        .Object(members) => {
+            b.push_byte(0x7b)
+            for i in 0..members.len() {
+                if i != 0 {
+                    b.push_byte(0x2c)
+                }
+                json_write_string(mut b, members[i].0.clone())
+                b.push_byte(0x3a)
+                json_write(mut b, members[i].1.clone())
+            }
+            b.push_byte(0x7d)
+        },
+    }
+}
+
+/// Writes a JSON string literal (quoted and escaped) to `b`.
+pub fn json_write_string(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte(0x22)
+    for i in 0..s.len() {
+        let byte = s.byte(i)
+        if byte == 0x22 {
+            b.push_byte(0x5c)
+            b.push_byte(0x22)
+        } else if byte == 0x5c {
+            b.push_byte(0x5c)
+            b.push_byte(0x5c)
+        } else if byte == 0x08 {
+            b.push_str("\\b")
+        } else if byte == 0x09 {
+            b.push_str("\\t")
+        } else if byte == 0x0a {
+            b.push_str("\\n")
+        } else if byte == 0x0c {
+            b.push_str("\\f")
+        } else if byte == 0x0d {
+            b.push_str("\\r")
+        } else if byte < 0x20 {
+            b.push_str("\\u00")
+            b.push_byte(json_hex_digit((byte / 16).to_u64()))
+            b.push_byte(json_hex_digit((byte % 16).to_u64()))
+        } else {
+            b.push_byte(byte)
+        }
+    }
+    b.push_byte(0x22)
+}
+
+/// Returns the ASCII hex digit for `n` in 0..16.
+fn json_hex_digit(n: u64) -> u8 {
+    if n < 10 {
+        (0x30 + n).to_u8()
+    } else {
+        (0x61 + (n - 10)).to_u8()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Decoding.
+// ---------------------------------------------------------------------------
+
+/// Decodes a single JSON value from `s`. Trailing non-whitespace characters
+/// fail with `JsonError.Syntax`.
+pub fn json_decode(s: str) -> JsonValue fails { JsonError } {
+    let p = JsonParser { src: s.clone(), at: 0 }
+    let v = json_parse_value(mut p)?
+    let q = JsonParser { src: s.clone(), at: p.at }
+    json_skip_ws(mut q)
+    if q.at != q.src.len() {
+        fail JsonError.Syntax
+    }
+    v
+}
+
+struct JsonParser {
+    src: str
+    at: u64
+}
+
+fn json_skip_ws(mut p: JsonParser) {
+    while p.at < p.src.len() {
+        let b = p.src.byte(p.at)
+        if b == 0x20 || b == 0x09 || b == 0x0a || b == 0x0d {
+            p.at = p.at + 1
+        } else {
+            break
+        }
+    }
+}
+
+fn json_peek(p: JsonParser) -> u8 fails { JsonError } {
+    if p.at >= p.src.len() {
+        fail JsonError.Syntax
+    }
+    p.src.byte(p.at)
+}
+
+fn json_advance(mut p: JsonParser) -> u8 fails { JsonError } {
+    let b = json_peek(p)?
+    p.at = p.at + 1
+    b
+}
+
+fn json_parse_value(mut p: JsonParser) -> JsonValue fails { JsonError } {
+    json_skip_ws(mut p)
+    let b = json_peek(p)?
+    if b == 0x7b {
+        json_parse_object(mut p)?
+    } else if b == 0x5b {
+        json_parse_array(mut p)?
+    } else if b == 0x22 {
+        JsonValue.String(json_parse_string(mut p)?)
+    } else if b == 0x74 {
+        json_parse_literal(mut p, "true")?
+        JsonValue.Bool(true)
+    } else if b == 0x66 {
+        json_parse_literal(mut p, "false")?
+        JsonValue.Bool(false)
+    } else if b == 0x6e {
+        json_parse_literal(mut p, "null")?
+        JsonValue.Null
+    } else {
+        json_parse_number(mut p)?
+    }
+}
+
+fn json_parse_literal(mut p: JsonParser, word: str) fails { JsonError } {
+    if p.at + word.len() > p.src.len() {
+        fail JsonError.Syntax
+    }
+    for i in 0..word.len() {
+        if p.src.byte(p.at + i) != word.byte(i) {
+            fail JsonError.Syntax
+        }
+    }
+    p.at = p.at + word.len()
+}
+
+fn json_parse_array(mut p: JsonParser) -> JsonValue fails { JsonError } {
+    // consume '['
+    let _ = json_advance(mut p)?
+    let items = Vec.new<JsonValue>()
+    json_skip_ws(mut p)
+    if json_peek(p)? == 0x5d {
+        let _ = json_advance(mut p)?
+        return JsonValue.List(items)
+    }
+    while true {
+        items.push(json_parse_value(mut p)?)
+        json_skip_ws(mut p)
+        let b = json_peek(p)?
+        if b == 0x2c {
+            let _ = json_advance(mut p)?
+        } else if b == 0x5d {
+            let _ = json_advance(mut p)?
+            break
+        } else {
+            fail JsonError.Syntax
+        }
+    }
+    JsonValue.List(items)
+}
+
+fn json_parse_object(mut p: JsonParser) -> JsonValue fails { JsonError } {
+    // consume '{'
+    let _ = json_advance(mut p)?
+    let members = Vec.new<(str, JsonValue)>()
+    json_skip_ws(mut p)
+    if json_peek(p)? == 0x7d {
+        let _ = json_advance(mut p)?
+        return JsonValue.Object(members)
+    }
+    while true {
+        json_skip_ws(mut p)
+        if json_peek(p)? != 0x22 {
+            fail JsonError.Syntax
+        }
+        let key = json_parse_string(mut p)?
+        json_skip_ws(mut p)
+        if json_advance(mut p)? != 0x3a {
+            fail JsonError.Syntax
+        }
+        let value = json_parse_value(mut p)?
+        members.push((key, value))
+        json_skip_ws(mut p)
+        let b = json_peek(p)?
+        if b == 0x2c {
+            let _ = json_advance(mut p)?
+        } else if b == 0x7d {
+            let _ = json_advance(mut p)?
+            break
+        } else {
+            fail JsonError.Syntax
+        }
+    }
+    JsonValue.Object(members)
+}
+
+fn json_parse_number(mut p: JsonParser) -> JsonValue fails { JsonError } {
+    let start = p.at
+    if json_peek(p)? == 0x2d {
+        let _ = json_advance(mut p)?
+    }
+    // Integer part.
+    let b0 = json_peek(p)?
+    if b0 == 0x30 {
+        let _ = json_advance(mut p)?
+    } else if b0 >= 0x31 && b0 <= 0x39 {
+        while p.at < p.src.len() {
+            let b = p.src.byte(p.at)
+            if b >= 0x30 && b <= 0x39 {
+                p.at = p.at + 1
+            } else {
+                break
+            }
+        }
+    } else {
+        fail JsonError.Syntax
+    }
+    let is_float = false
+    // Fraction part.
+    if p.at < p.src.len() && p.src.byte(p.at) == 0x2e {
+        is_float = true
+        let _ = json_advance(mut p)?
+        let d = json_peek(p)?
+        if d < 0x30 || d > 0x39 {
+            fail JsonError.Syntax
+        }
+        while p.at < p.src.len() {
+            let b = p.src.byte(p.at)
+            if b >= 0x30 && b <= 0x39 {
+                p.at = p.at + 1
+            } else {
+                break
+            }
+        }
+    }
+    // Exponent part.
+    if p.at < p.src.len() {
+        let b = p.src.byte(p.at)
+        if b == 0x65 || b == 0x45 {
+            is_float = true
+            let _ = json_advance(mut p)?
+            let e = json_peek(p)?
+            if e == 0x2b || e == 0x2d {
+                let _ = json_advance(mut p)?
+            }
+            let d = json_peek(p)?
+            if d < 0x30 || d > 0x39 {
+                fail JsonError.Syntax
+            }
+            while p.at < p.src.len() {
+                let b = p.src.byte(p.at)
+                if b >= 0x30 && b <= 0x39 {
+                    p.at = p.at + 1
+                } else {
+                    break
+                }
+            }
+        }
+    }
+    let text = p.src[start..p.at].clone()
+    if is_float {
+        let f = try { std.num.parse_f64(text)? } catch { _ => fail JsonError.Syntax }
+        JsonValue.Float(f)
+    } else {
+        let i = try { std.num.parse_i64(text)? } catch { _ => fail JsonError.Syntax }
+        JsonValue.Int(i)
+    }
+}
+
+fn json_parse_string(mut p: JsonParser) -> str fails { JsonError } {
+    // consume '"'
+    let _ = json_advance(mut p)?
+    let out = std.bytes.Bytes.new()
+    while true {
+        let b = json_advance(mut p)?
+        if b == 0x22 {
+            break
+        } else if b == 0x5c {
+            let e = json_advance(mut p)?
+            if e == 0x22 {
+                out.push_byte(0x22)
+            } else if e == 0x5c {
+                out.push_byte(0x5c)
+            } else if e == 0x2f {
+                out.push_byte(0x2f)
+            } else if e == 0x62 {
+                out.push_byte(0x08)
+            } else if e == 0x66 {
+                out.push_byte(0x0c)
+            } else if e == 0x6e {
+                out.push_byte(0x0a)
+            } else if e == 0x72 {
+                out.push_byte(0x0d)
+            } else if e == 0x74 {
+                out.push_byte(0x09)
+            } else if e == 0x75 {
+                let c = json_parse_hex4(mut p)?
+                json_push_escaped(mut out, c, mut p)?
+            } else {
+                fail JsonError.Syntax
+            }
+        } else if b < 0x20 {
+            fail JsonError.Syntax
+        } else {
+            // Copy the raw UTF-8 byte through (non-ASCII passes unescaped).
+            out.push_byte(b)
+        }
+    }
+    try { out.to_str()? } catch { _ => fail JsonError.Syntax }
+}
+
+/// Parses exactly four hex digits into a u32 code unit.
+fn json_parse_hex4(mut p: JsonParser) -> u32 fails { JsonError } {
+    let value: u32 = 0
+    for _ in 0..4 {
+        let b = json_advance(mut p)?
+        value = (value << 4) | json_hex_val(b)?.to_u32()
+    }
+    value
+}
+
+/// Pushes the scalar represented by the `\uXXXX` code unit, combining surrogate
+/// pairs into a single scalar (and replacing lone surrogates with U+FFFD).
+fn json_push_escaped(mut out: std.bytes.Bytes, c: u32, mut p: JsonParser) fails { JsonError } {
+    if c >= 0xD800 && c <= 0xDBFF {
+        // High surrogate: expect a following \uDC00..\uDFFF low surrogate.
+        if json_peek(p)? == 0x5c {
+            let _ = json_advance(mut p)?
+            if json_advance(mut p)? == 0x75 {
+                let lo = json_parse_hex4(mut p)?
+                if lo >= 0xDC00 && lo <= 0xDFFF {
+                    let scalar = 0x10000u32 + ((c - 0xD800) << 10) + (lo - 0xDC00)
+                    out.push_str(std.text.from_scalar(scalar))
+                    return
+                }
+                out.push_str(std.text.from_scalar(0xFFFD))
+                return
+            }
+            fail JsonError.Syntax
+        }
+        out.push_str(std.text.from_scalar(0xFFFD))
+    } else if c >= 0xDC00 && c <= 0xDFFF {
+        out.push_str(std.text.from_scalar(0xFFFD))
+    } else {
+        out.push_str(std.text.from_scalar(c))
+    }
+}
+
+fn json_hex_val(b: u8) -> u64 fails { JsonError } {
+    if b >= 0x30 && b <= 0x39 {
+        (b - 0x30).to_u64()
+    } else if b >= 0x61 && b <= 0x66 {
+        (b - 0x61 + 10).to_u64()
+    } else if b >= 0x41 && b <= 0x46 {
+        (b - 0x41 + 10).to_u64()
+    } else {
+        fail JsonError.Syntax
+    }
+}
