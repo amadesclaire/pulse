@@ -17,7 +17,10 @@ namespace pulse_gallery_app
 // of truth for the route stack. Interactive widget state that fits a `i64` lives
 // in StatefulHosts (counter, checkbox, switches); the TextField text and the
 // scroll offset are owned by `GalleryApp` because Blood has no capturing closures
-// and StatefulHost state is typed `i64`. `build_tree` reads all of them and
+// and StatefulHost state is typed `i64`. The TextField is route-scoped: its
+// FocusNode is registered when `/list_and_input` is pushed and unregistered
+// (dropping focus and text) when that route leaves the history, mirroring
+// `_ModalScopeState.dispose` disposing the route's FocusScopeNode. `build_tree` reads all of them and
 // `refresh` re-mounts the tree through `PulseEngine.mount_widget`, so every
 // interaction is a real build -> layout -> paint -> semantics pass.
 //
@@ -53,6 +56,9 @@ pub const ITEM_EXTENT: f64 = 30.0
 pub const LIST_VIEWPORT: f64 = 300.0
 pub const LIST_CACHE: f64 = 30.0
 pub const FIELD_WIDTH: f64 = 360.0
+pub const FIELD_HEIGHT: f64 = 56.0
+pub const FIELD_PADDING: f64 = 12.0
+pub const LIST_ROUTE: str = "/list_and_input"
 
 // ---------------------------------------------------------------------------
 // StatefulHost builders (fixed light theme; see evidence T-028 deviations)
@@ -136,12 +142,12 @@ fn build_list_and_input(app: GalleryApp, theme: pulse_material.ThemeData, loc: p
     let field_box = pulse_widgets.decorated_box(pulse_rendering.BoxDecoration {
         color: .Some(theme.color_scheme.surface_container_highest),
         border_radius: .Some(pulse_geometry.Radius.circular(8.0)),
-    }, pulse_widgets.padding(pulse_geometry.EdgeInsets.all(12.0), field))
+    }, pulse_widgets.padding(pulse_geometry.EdgeInsets.all(FIELD_PADDING), field))
     // Like Flutter's TextField (InputDecorator inside TextSelectionGestureDetector),
     // the whole decorated field is the tap target, so an empty field is tappable.
     let field_area = pulse_widgets.gesture_detector_with_behavior(TEXT_FIELD_ACTION,
         pulse_rendering.HitTestBehavior.Opaque,
-        pulse_widgets.sized_box(.Some(FIELD_WIDTH), .Some(56.0), field_box))
+        pulse_widgets.sized_box(.Some(FIELD_WIDTH), .Some(FIELD_HEIGHT), field_box))
     let children = Vec.new<pulse_widgets.WidgetNode>()
     children.push(field_area)
     children.push(pulse_material.elevated_button(loc.back_button_tooltip, BACK_ACTION, true, theme))
@@ -161,6 +167,12 @@ pub struct GalleryApp {
     pub engine: pulse_engine.PulseEngine
     pub text_field: pulse_text_input.TextFieldState
     pub scroll: pulse_scrolling.ScrollController
+    /// True while the `/list_and_input` route (and so its TextField) is in the
+    /// navigator history. When false, `text_field.id` is not registered.
+    pub field_mounted: bool
+    /// Global bounds of the TextField's tap region (the decorated field box) from
+    /// the latest semantics update, used for `TextFieldTapRegion` tap-outside.
+    pub field_region: Option<pulse_geometry.Rect>
     clipboard: str
 }
 
@@ -178,11 +190,76 @@ pub fn GalleryApp.new(w: f64, h: f64) -> GalleryApp {
     e.register_tap_handler(CHECK_ACTION, pulse_widgets.TapHandler { state_id: CHECK_STATE, on_tap: toggle })
     e.register_tap_handler(SWITCH_ACTION, pulse_widgets.TapHandler { state_id: SWITCH_STATE, on_tap: toggle })
     e.register_tap_handler(CUP_SWITCH_ACTION, pulse_widgets.TapHandler { state_id: CUP_SWITCH_STATE, on_tap: toggle })
-    let focus_id = e.focus.register_node(pulse_text_input.FocusNode.new("gallery-search"))
-    let tf = pulse_text_input.TextFieldState.new(focus_id, "")
+    let tf = pulse_text_input.TextFieldState.new(pulse_foundation.NODE_ID_NONE, "")
     let max_extent = ITEM_COUNT.to_f64() * ITEM_EXTENT - LIST_VIEWPORT
     let sc = pulse_scrolling.ScrollController.new(0.0, pulse_scrolling.ScrollPhysics.new(.Clamping), LIST_VIEWPORT, max_extent)
-    GalleryApp { engine: e, text_field: tf, scroll: sc, clipboard: "" }
+    GalleryApp { engine: e, text_field: tf, scroll: sc, field_mounted: false, field_region: .None, clipboard: "" }
+}
+
+/// Route mount: a fresh `TextField` (new FocusNode, empty controller), like a
+/// newly built route creating its `TextEditingController` / `FocusNode` State.
+fn GalleryApp.mount_text_field(mut app: GalleryApp) {
+    let id = app.engine.focus.register_node(pulse_text_input.FocusNode.new("gallery-search"))
+    app.text_field = pulse_text_input.TextFieldState.new(id, "")
+    app.field_mounted = true
+    app.field_region = .None
+}
+
+/// Route dispose: unregister the FocusNode (which releases primary focus) and
+/// drop the field, so it can no longer receive keys or IME.
+fn GalleryApp.dispose_text_field(mut app: GalleryApp) {
+    app.engine.focus.unregister_node(app.text_field.id)
+    app.text_field = pulse_text_input.TextFieldState.new(pulse_foundation.NODE_ID_NONE, "")
+    app.field_mounted = false
+    app.field_region = .None
+}
+
+fn GalleryApp.list_route_in_history(app: GalleryApp) -> bool {
+    for n in app.engine.navigator.route_names() {
+        if n == .Some(LIST_ROUTE) { return true }
+    }
+    false
+}
+
+/// Reconcile route-scoped state with the navigator history after a push/pop.
+/// A route covered by a newer route loses focus to it (the new route's
+/// FocusScope takes focus on push), so the field is unfocused when it is not on top.
+fn GalleryApp.sync_route_scopes(mut app: GalleryApp) {
+    let present = app.list_route_in_history()
+    if present && !app.field_mounted {
+        app.mount_text_field()
+    } else if !present && app.field_mounted {
+        app.dispose_text_field()
+    }
+    if app.field_mounted && app.route() != LIST_ROUTE {
+        app.unfocus_text_field()
+    }
+}
+
+/// `FocusNode.unfocus` for the TextField.
+pub fn GalleryApp.unfocus_text_field(mut app: GalleryApp) {
+    if app.field_mounted {
+        app.engine.focus.unfocus(app.text_field.id)
+    }
+    app.text_field.focused = false
+}
+
+/// True only when the TextField is mounted and holds primary focus.
+pub fn GalleryApp.field_has_focus(app: GalleryApp) -> bool {
+    app.field_mounted && app.engine.focus.has_focus(app.text_field.id)
+}
+
+fn GalleryApp.note_frame(mut app: GalleryApp, frame: pulse_engine.EngineFrame) {
+    if !app.field_mounted || app.route() != LIST_ROUTE { return }
+    let label = app.engine.dispatcher.localizations.material.search_field_label
+    // The field's Semantics node wraps the inner text; the tap region is the
+    // whole padded, decorated box around it (FIELD_WIDTH x FIELD_HEIGHT).
+    match find_label(frame.semantics_update, label) {
+        .Some(n) => {
+            app.field_region = .Some(pulse_geometry.Rect.from_ltwh(n.rect.left - FIELD_PADDING, n.rect.top - FIELD_PADDING, FIELD_WIDTH, FIELD_HEIGHT))
+        },
+        .None => {},
+    }
 }
 
 fn GalleryApp.build_tree(app: GalleryApp) -> pulse_widgets.WidgetNode {
@@ -210,7 +287,23 @@ pub fn GalleryApp.refresh(mut app: GalleryApp) fails { pulse_foundation.Foundati
 }
 
 pub fn GalleryApp.pump(mut app: GalleryApp, dt: pulse_foundation.Duration) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
-    app.engine.pump_frame(dt)?
+    let f = app.engine.pump_frame(dt)?
+    app.note_frame(f)
+    f
+}
+
+/// `PulseEngine.hot_reload` (new code, State preserved) for the app.
+pub fn GalleryApp.hot_reload(mut app: GalleryApp, move patch: pulse_engine.HotReloadPatch) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    let f = app.engine.hot_reload(move patch)?
+    app.note_frame(f)
+    f
+}
+
+/// `PulseEngine.reassemble` (`reassembleApplication`, no code change).
+pub fn GalleryApp.reassemble(mut app: GalleryApp) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    let f = app.engine.reassemble()?
+    app.note_frame(f)
+    f
 }
 
 pub fn GalleryApp.count(app: GalleryApp) -> i64 {
@@ -226,6 +319,7 @@ pub fn GalleryApp.route(app: GalleryApp) -> str {
 
 pub fn GalleryApp.navigate(mut app: GalleryApp, name: str) fails { pulse_foundation.FoundationError } {
     let _id = app.engine.navigator.push(pulse_navigation.RouteSettings.new(.Some(name.clone()), .None))
+    app.sync_route_scopes()
     app.refresh()?
 }
 
@@ -235,6 +329,7 @@ pub fn GalleryApp.navigate_back(mut app: GalleryApp) -> bool fails { pulse_found
     let before = app.engine.navigator.history_len()
     let handled = app.engine.navigator.maybe_pop(.None)
     if app.engine.navigator.history_len() != before {
+        app.sync_route_scopes()
         app.refresh()?
     }
     handled
@@ -281,6 +376,7 @@ pub fn GalleryApp.handle_tap(mut app: GalleryApp, tap: pulse_widgets.ActionTap) 
     } else if id == BACK_ACTION {
         let _ = app.navigate_back()?
     } else if id == TEXT_FIELD_ACTION {
+        if !app.field_mounted { return false }
         if !app.text_field.handle_tap(mut app.engine.focus, TEXT_FIELD_ACTION, tap) {
             return false
         }
@@ -296,6 +392,19 @@ pub fn GalleryApp.handle_tap(mut app: GalleryApp, tap: pulse_widgets.ActionTap) 
 /// actions are already applied by the engine's registered tap handlers.
 pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widgets.ActionTap> fails { pulse_foundation.FoundationError } {
     let pos = pulse_geometry.Offset.new(x, y)
+    // TextFieldTapRegion.onTapOutside runs on PointerDown outside the field;
+    // on macOS the default EditableTextTapOutsideIntent action unfocuses
+    // (editable_text.dart `_EditableTextTapOutsideAction.invoke`).
+    if app.field_has_focus() {
+        let inside = match app.field_region {
+            .Some(r) => r.contains(pos),
+            .None => false,
+        }
+        if !inside {
+            app.unfocus_text_field()
+            app.refresh()?
+        }
+    }
     let down = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.down(1, pos))
     let up = app.engine.dispatch_pointer(pulse_gestures.PointerEvent.up(1, pos))
     let all = Vec.new<pulse_widgets.ActionTap>()
@@ -320,7 +429,7 @@ pub fn GalleryApp.tap_at(mut app: GalleryApp, x: f64, y: f64) -> Vec<pulse_widge
 /// focused node, not an arbitrary widget.
 pub fn GalleryApp.send_key(mut app: GalleryApp, event: pulse_services.KeyEvent) -> bool fails { pulse_foundation.FoundationError } {
     let r = app.engine.dispatch_key(event)
-    app.text_field.focused = app.engine.focus.has_focus(app.text_field.id)
+    app.text_field.focused = app.field_has_focus()
     if r != pulse_engine.KeyEventResult.Ignored {
         app.refresh()?
         return true
@@ -334,17 +443,17 @@ pub fn GalleryApp.send_key(mut app: GalleryApp, event: pulse_services.KeyEvent) 
 }
 
 /// IME update (TextInputClient.updateEditingValue with a composing range),
-/// delivered only to the focused text field.
+/// delivered only to the mounted, focused text field.
 pub fn GalleryApp.ime_compose(mut app: GalleryApp, text: str) -> bool fails { pulse_foundation.FoundationError } {
-    if !app.engine.focus.has_focus(app.text_field.id) { return false }
+    if !app.field_has_focus() { return false }
     app.text_field.handle_ime_composing(text)
     app.refresh()?
     true
 }
 
-/// IME commit, delivered only to the focused text field.
+/// IME commit, delivered only to the mounted, focused text field.
 pub fn GalleryApp.ime_commit(mut app: GalleryApp, text: str) -> bool fails { pulse_foundation.FoundationError } {
-    if !app.engine.focus.has_focus(app.text_field.id) { return false }
+    if !app.field_has_focus() { return false }
     app.text_field.commit_ime_text(text)
     app.refresh()?
     true
@@ -504,11 +613,18 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     // -- Hot reload preserving counter State ---------------------------------
     let patch = pulse_engine.HotReloadPatch.new()
     patch.stateful_widgets.push(pulse_engine.StatefulRegistration { tag: COUNTER_TAG, spec: pulse_widgets.StatefulWidgetSpec { initial_state: 0, build: counter_build_v2 } })
-    let f = app.engine.hot_reload(move patch)?
+    let f = app.hot_reload(move patch)?
     record(mut w, "hot reload repaints", f.did_paint)
     record(mut w, "hot reload preserves count 2", app.count() == 2)
     record(mut w, "hot reload applies new code", has_text(f.display_list, "Items: 2") && !has_text(f.display_list, "Count 2"))
-    record(mut w, "hot reload changes pixels", surface_hash(f) != counter1)
+    let reloaded = surface_hash(f)
+    record(mut w, "hot reload changes pixels", reloaded != counter1)
+
+    // -- reassemble (reassembleApplication, no code change) preserving State --
+    let before = app.engine.reassemble_count()
+    let f = app.reassemble()?
+    record(mut w, "reassemble repaints and preserves State", f.did_paint && app.engine.reassemble_count() == before + 1 && app.count() == 2 && node_value(f.semantics_update, "Enable") == .Some("checked") && has_text(f.display_list, "Items: 2"))
+    record(mut w, "reassemble with no code change keeps pixels", surface_hash(f) == reloaded)
 
     // -- Back home + theme toggle (taps alone) -------------------------------
     let taps = tap_button(mut app, f.semantics_update, "Back")?
@@ -525,6 +641,8 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let taps = tap_button(mut app, f.semantics_update, "Cupertino Demo")?
     let f = app.pump(ms(16))?
     record(mut w, "tap Cupertino Demo pushes /cupertino", did_tap(taps, NAV_CUPERTINO) && app.route() == "/cupertino")
+    let cupertino_hash = surface_hash(f)
+    record(mut w, "cupertino screen pixels differ from home", cupertino_hash != 0 && cupertino_hash != home_dark)
     record(mut w, "cupertino screen renders", has_text(f.display_list, "Cupertino") && has_text(f.display_list, "Back") && find_label(f.semantics_update, "Wi-Fi").is_some())
 
     let taps = tap_label(mut app, f.semantics_update, "Wi-Fi")?
@@ -534,11 +652,14 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let taps = tap_button(mut app, f.semantics_update, "Back")?
     let f = app.pump(ms(16))?
     record(mut w, "tap CupertinoButton Back pops to home", did_tap(taps, BACK_ACTION) && app.route() == "/")
+    let home_again = surface_hash(f)
 
     // -- List & input screen -------------------------------------------------
     let taps = tap_button(mut app, f.semantics_update, "List & Input")?
     let f = app.pump(ms(16))?
     record(mut w, "tap List & Input pushes /list_and_input", did_tap(taps, NAV_LIST) && app.route() == "/list_and_input")
+    let list_hash = surface_hash(f)
+    record(mut w, "list screen pixels differ from home and cupertino", list_hash != 0 && list_hash != home_again && list_hash != cupertino_hash)
     let visible_rows = count_text(f.display_list, "Item ")
     record(mut w, "10000-item list is virtualized", visible_rows > 0 && visible_rows <= 20)
 
@@ -556,6 +677,12 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let f = app.pump(ms(16))?
     let input_typed = surface_hash(f)
     record(mut w, "IME commit appends text", app.text_field.controller.text() == "Hi字" && has_text(f.display_list, "Hi字"))
+
+    // Tap outside the field (macOS TextFieldTapRegion) drops focus; IME is refused.
+    let _ = app.tap_at(790.0, 590.0)?
+    let _ = app.pump(ms(16))?
+    let ime_after_outside = app.ime_commit("X")?
+    record(mut w, "tap outside unfocuses TextField", !app.field_has_focus() && !ime_after_outside && app.text_field.controller.text() == "Hi字")
 
     let _ = app.scroll.apply_user_drag(-9000.0)
     app.refresh()?
@@ -577,6 +704,9 @@ fn run_walkthrough() -> bool needs { std.sys.Stdio } fails { std.sys.IoError, pu
     let _ = app.pump(ms(16))?
     let root_back = app.navigate_back()?
     record(mut w, "localized Back pops; root back is refused", did_tap(taps, BACK_ACTION) && app.route() == "/" && !root_back && app.engine.navigator.history_len() == 1)
+    let key_after_pop = app.send_key(pulse_services.KeyEvent.down(0, .Some("Z"), pulse_foundation.DURATION_ZERO))?
+    let ime_after_pop = app.ime_commit("字")?
+    record(mut w, "popped route's TextField is disposed (no keys/IME)", !app.field_mounted && app.engine.focus.primary_focus().is_none() && !key_after_pop && !ime_after_pop)
 
     // -- Summary -------------------------------------------------------------
     let summary = "Pulse Gallery walkthrough\n"

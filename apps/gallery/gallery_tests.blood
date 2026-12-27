@@ -214,10 +214,11 @@ test "text field: tap focuses, keys route via engine focus, IME commits" {
 
 test "tap to focus works on a non-empty text field" {
     let app = GalleryApp.new(800.0, 600.0)
-    app.text_field.controller.set_text("hello")
     app.refresh()?
     let _ = pump(mut app)?
     app.navigate("/list_and_input")?
+    app.text_field.controller.set_text("hello")
+    app.refresh()?
     let f = pump(mut app)?
     let taps = tap_label(mut app, f.semantics_update, "Search")?
     assert did_tap(taps, TEXT_FIELD_ACTION)
@@ -396,4 +397,145 @@ test "tapping outside the text field does not focus it" {
     assert !did_tap(taps, TEXT_FIELD_ACTION)
     assert !app.text_field.focused
     assert app.engine.focus.primary_focus().is_none()
+}
+
+// ---------------------------------------------------------------------------
+// Route-scoped TextField focus (review round 3, findings 1-2)
+// ---------------------------------------------------------------------------
+
+fn open_list_focused(mut app: GalleryApp) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
+    app.refresh()?
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "List & Input")?
+    assert did_tap(taps, NAV_LIST) && app.route() == "/list_and_input"
+    let f = pump(mut app)?
+    let taps = tap_label(mut app, f.semantics_update, "Search")?
+    assert did_tap(taps, TEXT_FIELD_ACTION)
+    assert app.field_has_focus() && app.text_field.focused
+    pump(mut app)?
+}
+
+test "popping /list_and_input disposes the TextField: no focus, keys or IME on Home" {
+    let app = GalleryApp.new(800.0, 600.0)
+    let _ = open_list_focused(mut app)?
+    assert app.send_key(pulse_services.KeyEvent.down(0, .Some("H"), pulse_foundation.DURATION_ZERO))?
+    assert app.text_field.controller.text() == "H"
+    let old_id = app.text_field.id
+
+    // Reviewer repro: tap Back, then keys/IME must not reach the old field.
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "Back")?
+    assert did_tap(taps, BACK_ACTION) && app.route() == "/"
+    let f = pump(mut app)?
+    assert has_text(f.display_list, "Counter Demo")
+    assert !app.field_mounted
+    assert !app.engine.focus.has_focus(old_id)
+    assert app.engine.focus.primary_focus().is_none()
+    assert !app.text_field.focused
+    assert !app.send_key(pulse_services.KeyEvent.down(0, .Some("Z"), pulse_foundation.DURATION_ZERO))?
+    assert !app.ime_compose("字")?
+    assert !app.ime_commit("字")?
+    // The disposed FocusNode is unregistered and can never regain focus.
+    assert !app.engine.focus.request_focus(old_id)
+    // Tab traversal has no focusable node on Home either.
+    let _ = app.send_key(pulse_services.KeyEvent.down(pulse_services.LOGICAL_KEY_TAB, .None, pulse_foundation.DURATION_ZERO))?
+    assert app.engine.focus.primary_focus().is_none()
+
+    // Re-push builds a fresh field: new node, empty text, unfocused.
+    let taps = tap_button(mut app, f.semantics_update, "List & Input")?
+    assert did_tap(taps, NAV_LIST)
+    let f = pump(mut app)?
+    assert app.field_mounted
+    assert app.text_field.id != old_id
+    assert app.text_field.controller.text() == ""
+    assert !app.field_has_focus() && !app.text_field.focused
+    assert !has_text(f.display_list, "H")
+}
+
+test "a route pushed over /list_and_input takes focus; the field keeps its text" {
+    let app = GalleryApp.new(800.0, 600.0)
+    let _ = open_list_focused(mut app)?
+    assert app.ime_commit("ok")?
+    app.navigate("/counter")?
+    let _ = pump(mut app)?
+    assert app.field_mounted
+    assert !app.field_has_focus() && !app.text_field.focused
+    assert !app.ime_commit("x")?
+    let _ = app.navigate_back()?
+    let f = pump(mut app)?
+    assert app.route() == "/list_and_input"
+    assert app.text_field.controller.text() == "ok"
+    assert has_text(f.display_list, "ok")
+    assert !app.field_has_focus()
+}
+
+test "tap outside a focused TextField unfocuses it (macOS TextFieldTapRegion)" {
+    let app = GalleryApp.new(800.0, 600.0)
+    let _ = open_list_focused(mut app)?
+    assert app.ime_commit("a")?
+    let taps = app.tap_at(790.0, 590.0)?
+    assert !did_tap(taps, TEXT_FIELD_ACTION)
+    assert !app.field_has_focus() && !app.text_field.focused
+    assert app.engine.focus.primary_focus().is_none()
+    assert !app.ime_commit("字")?
+    assert !app.send_key(pulse_services.KeyEvent.down(0, .Some("b"), pulse_foundation.DURATION_ZERO))?
+    assert app.text_field.controller.text() == "a"
+}
+
+test "tap inside the field box keeps focus; tapping another button unfocuses" {
+    let app = GalleryApp.new(800.0, 600.0)
+    let _ = open_list_focused(mut app)?
+    let box = app.field_region.unwrap_or(pulse_geometry.Rect.from_ltwh(0.0, 0.0, 0.0, 0.0))
+    assert box.right - box.left == FIELD_WIDTH && box.bottom - box.top == FIELD_HEIGHT
+    // Padding area of the decorated box, away from the inner text.
+    let taps = app.tap_at(box.right - 2.0, box.bottom - 2.0)?
+    assert did_tap(taps, TEXT_FIELD_ACTION)
+    assert app.field_has_focus()
+    // Just outside the box edge.
+    let _ = app.tap_at(box.right + 2.0, box.bottom - 2.0)?
+    assert !app.field_has_focus()
+
+    // Refocus, then tap Toggle Locale: the button acts and the field unfocuses.
+    let f = pump(mut app)?
+    let _ = tap_label(mut app, f.semantics_update, "Search")?
+    assert app.field_has_focus()
+    let f = pump(mut app)?
+    let taps = tap_button(mut app, f.semantics_update, "Toggle Locale")?
+    assert did_tap(taps, LOCALE_TOGGLE)
+    assert app.engine.dispatcher.locale().language_code == "ar"
+    assert !app.field_has_focus()
+}
+
+test "GoldenDiff: cupertino and list screens differ from home and each other" {
+    let app = raster(GalleryApp.new(800.0, 600.0))
+    app.refresh()?
+    let home = surface_of(pump(mut app)?)
+    app.navigate("/cupertino")?
+    let cup = surface_of(pump(mut app)?)
+    let _ = app.navigate_back()?
+    let home_again = surface_of(pump(mut app)?)
+    app.navigate("/list_and_input")?
+    let list = surface_of(pump(mut app)?)
+    let d1 = pulse_rasterizer.GoldenDiff.diff_surfaces(home, cup, 0)
+    assert !d1.matches && d1.differing_pixels > 0
+    let d2 = pulse_rasterizer.GoldenDiff.diff_surfaces(home, list, 0)
+    assert !d2.matches && d2.differing_pixels > 0
+    let d3 = pulse_rasterizer.GoldenDiff.diff_surfaces(cup, list, 0)
+    assert !d3.matches && d3.differing_pixels > 0
+    // Popping back restores the exact home pixels.
+    let d4 = pulse_rasterizer.GoldenDiff.diff_surfaces(home, home_again, 0)
+    assert d4.matches && d4.differing_pixels == 0
+}
+
+test "GalleryApp.reassemble preserves State across screens and the text field" {
+    let app = GalleryApp.new(800.0, 600.0)
+    let _ = open_list_focused(mut app)?
+    assert app.ime_commit("keep")?
+    let before = app.engine.reassemble_count()
+    let f = app.reassemble()?
+    assert f.did_paint
+    assert app.engine.reassemble_count() == before + 1
+    assert app.route() == "/list_and_input"
+    assert app.text_field.controller.text() == "keep" && has_text(f.display_list, "keep")
+    assert app.field_has_focus()
 }
