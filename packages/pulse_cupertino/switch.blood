@@ -5,17 +5,20 @@ namespace pulse_cupertino
 // Upstream @ 6655482ec06e547f90abf8ae7590466f4415978d (BSD 3-Clause, see LICENSE.flutter):
 //   packages/flutter/lib/src/cupertino/switch.dart
 //     `_kTrackWidth = 51.0`, `_kTrackHeight = 31.0` (L30-31)
-//     `Semantics(toggled: value)` (L751) over a GestureDetector
+//     `Semantics(toggled: widget.value)` (L753-754) over a GestureDetector
 //     active track = systemGreen, thumb = white (L680-706).
 //
 // Deviations:
 //   * The active track is always `CupertinoColors.systemGreen` (the T-021 contract's
 //     "green active track"); Flutter's default uses `theme.primaryColor` (blue) via
 //     `applyThemeToAll`. The inactive track uses `secondarySystemFill` (light/dark).
-//   * `Semantics.toggled` is not yet exposed by `pulse_widgets` `Semantics` (its kind
-//     only carries is_button/is_enabled/is_header), so the toggle state is bridged via
-//     the semantics `value` ("on"/"off"). Surfacing `is_toggled` needs a follow-up
-//     pulse_widgets change (see docs/evidence/T-021.md).
+//   * Flutter `Semantics(toggled: widget.value)` (switch.dart L753) cannot be
+//     expressed yet: `pulse_widgets.WidgetKind.Semantics` has no `is_toggled`
+//     field, and `binding.blood` maps only `is_button` / `is_enabled` /
+//     `is_header`. The spoken `value` ("on"/"off") is kept, but it is not a
+//     substitute for `SemanticsFlags.is_toggled`. Wiring the flag needs a
+//     `pulse_widgets` change outside this ticket's allowed paths
+//     (see docs/evidence/T-021.md).
 
 /// Track width (`_kTrackWidth`).
 pub const K_SWITCH_TRACK_WIDTH: f64 = 51.0
