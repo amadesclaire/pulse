@@ -996,3 +996,219 @@ test "port semantics_test.dart: performActionAt can hit test on merged semantics
     assert log.len() == 1
     assert log[0] == SemanticsActionRequest { id: merged, action: SemanticsAction.Tap }
 }
+
+// ---------------------------------------------------------------------------
+// Node formation: shouldFormSemanticsNode (object.dart:5689-5719)
+// ---------------------------------------------------------------------------
+
+// Review repro: unannotated layout wrappers (Padding/Center/Column) under the
+// root must not form nodes. The real counter tree in generate_fixtures_test.dart
+// wraps Text('0') and the Increment button in Center/Column, and wraps the
+// Increment Text in Center. Flutter 3.47.1 @ 6655482ec0 emits root → "0" and
+// the button; the wrappers are absent and do not steal the count label.
+test "SemanticsOwner: unannotated wrappers under the root do not form nodes or steal labels" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.Rect.from_ltrb(0.0, 0.0, 800.0, 600.0), SemanticsConfiguration {})
+    // Center / Column: empty configuration, matching RenderPositionedBox / RenderFlex.
+    let column = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let text0 = o.create_node(pulse_geometry.Rect.from_ltrb(393.0, 269.0, 407.0, 283.0), SemanticsConfiguration { label: "0" })
+    let button = o.create_node(pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0), SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "Increment",
+        value: "0",
+        flags: SemanticsFlags { is_button: true },
+    })
+    // Center around Text('Increment').
+    let increment_center = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let text_increment = o.create_node(pulse_geometry.Rect.from_ltrb(340.0, 283.0, 460.0, 331.0), SemanticsConfiguration { label: "Increment" })
+
+    let root_kids = Vec.new<pulse_foundation.NodeId>()
+    root_kids.push(column)
+    o.set_children(root, root_kids)?
+    let col_kids = Vec.new<pulse_foundation.NodeId>()
+    col_kids.push(text0)
+    col_kids.push(button)
+    o.set_children(column, col_kids)?
+    let button_kids = Vec.new<pulse_foundation.NodeId>()
+    button_kids.push(increment_center)
+    o.set_children(button, button_kids)?
+    let center_kids = Vec.new<pulse_foundation.NodeId>()
+    center_kids.push(text_increment)
+    o.set_children(increment_center, center_kids)?
+
+    let update = o.send_semantics_update()
+    // Flutter: root, Text "0", button. Wrappers form no nodes.
+    assert update.nodes.len() == 3
+    assert update.nodes[0].id == root
+    assert update.nodes[0].label == ""
+    assert update.nodes[0].children_ids.len() == 2
+    assert update.nodes[0].children_ids[0] == text0
+    assert update.nodes[0].children_ids[1] == button
+    assert update.nodes[1].id == text0
+    assert update.nodes[1].label == "0"
+    assert update.nodes[1].value == ""
+    assert !update.nodes[1].flags.is_button
+    assert update.nodes[2].id == button
+    assert update.nodes[2].label == "Increment\nIncrement"
+    assert update.nodes[2].value == "0"
+    assert update.nodes[2].flags.is_button
+    assert update.nodes[2].children_ids.len() == 0
+}
+
+// Review repro: explicitChildNodes decides whether THAT node's children stay
+// separate. It does not make the node itself form. Semantics(explicitChildNodes:
+// true) without container is the pattern in focus_scope.dart.
+test "SemanticsOwner: explicit_child_nodes on a child does not force that child to form a node" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "parent",
+    })
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        label: "child",
+        explicit_child_nodes: true,
+    })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(parent)
+    o.set_children(root, rk)?
+    let pk = Vec.new<pulse_foundation.NodeId>()
+    pk.push(child)
+    o.set_children(parent, pk)?
+
+    let u = o.send_semantics_update()
+    // Flutter: two nodes; parent label "parent\nchild".
+    assert u.nodes.len() == 2
+    assert u.nodes[0].id == root
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].label == "parent\nchild"
+    assert u.nodes[1].children_ids.len() == 0
+}
+
+// An unannotated node never forms, even as a direct child of the root
+// (contributesToSemanticsTree is false, so shouldFormSemanticsNode is false).
+test "SemanticsOwner: unannotated child of the root does not form a node" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let wrapper = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let text = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "0" })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(wrapper)
+    o.set_children(root, rk)?
+    let wk = Vec.new<pulse_foundation.NodeId>()
+    wk.push(text)
+    o.set_children(wrapper, wk)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 2
+    assert u.nodes[0].id == root
+    assert u.nodes[0].children_ids.len() == 1
+    assert u.nodes[0].children_ids[0] == text
+    assert u.nodes[1].id == text
+    assert u.nodes[1].label == "0"
+}
+
+// explicitChildNodes on a non-contributing wrapper still forces THAT wrapper's
+// annotated children to form nodes (parentData.explicitChildNodes propagates
+// through nodes that do not contribute).
+test "SemanticsOwner: explicit_child_nodes on a non-contributing wrapper keeps grandchildren separate" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "parent",
+    })
+    let wrapper = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { explicit_child_nodes: true })
+    let grandchild = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "g" })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(parent)
+    o.set_children(root, rk)?
+    let pk = Vec.new<pulse_foundation.NodeId>()
+    pk.push(wrapper)
+    o.set_children(parent, pk)?
+    let wk = Vec.new<pulse_foundation.NodeId>()
+    wk.push(grandchild)
+    o.set_children(wrapper, wk)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 3
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].label == "parent"
+    assert u.nodes[1].children_ids.len() == 1
+    assert u.nodes[1].children_ids[0] == grandchild
+    assert u.nodes[2].id == grandchild
+    assert u.nodes[2].label == "g"
+}
+
+// Annotated node with explicitChildNodes still merges into a boundary parent,
+// but its own annotated child stays a separate node because the explicit flag
+// applies to children. Confirmed against Flutter 3.47.1 @ 6655482ec0:
+// parent label "parent\nchild", grandchild node "g".
+test "SemanticsOwner: explicit_child_nodes on a merged child still separates that child's descendants" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "parent",
+    })
+    let child = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        label: "child",
+        explicit_child_nodes: true,
+    })
+    let grandchild = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { label: "g" })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(parent)
+    o.set_children(root, rk)?
+    let pk = Vec.new<pulse_foundation.NodeId>()
+    pk.push(child)
+    o.set_children(parent, pk)?
+    let ck = Vec.new<pulse_foundation.NodeId>()
+    ck.push(grandchild)
+    o.set_children(child, ck)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 3
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].label == "parent\nchild"
+    assert u.nodes[1].children_ids.len() == 1
+    assert u.nodes[1].children_ids[0] == grandchild
+    assert u.nodes[2].id == grandchild
+    assert u.nodes[2].label == "g"
+}
+
+// Conflicting descendant values bubble through an unannotated wrapper and
+// form separate nodes under the contributing ancestor. Confirmed against
+// Flutter 3.47.1 @ 6655482ec0: parent "group" with children value "a" and "b".
+test "SemanticsOwner: sibling value conflicts still form nodes through an unannotated wrapper" {
+    let o = SemanticsOwner.new()
+    let root = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let parent = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {
+        is_semantic_boundary: true,
+        label: "group",
+    })
+    let wrapper = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration {})
+    let a = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { value: "a" })
+    let b = o.create_node(pulse_geometry.RECT_ZERO, SemanticsConfiguration { value: "b" })
+    let rk = Vec.new<pulse_foundation.NodeId>()
+    rk.push(parent)
+    o.set_children(root, rk)?
+    let pk = Vec.new<pulse_foundation.NodeId>()
+    pk.push(wrapper)
+    o.set_children(parent, pk)?
+    let wk = Vec.new<pulse_foundation.NodeId>()
+    wk.push(a)
+    wk.push(b)
+    o.set_children(wrapper, wk)?
+
+    let u = o.send_semantics_update()
+    assert u.nodes.len() == 4
+    assert u.nodes[1].id == parent
+    assert u.nodes[1].label == "group"
+    assert u.nodes[1].children_ids.len() == 2
+    assert u.nodes[1].children_ids[0] == a
+    assert u.nodes[1].children_ids[1] == b
+    assert u.nodes[2].id == a
+    assert u.nodes[2].value == "a"
+    assert u.nodes[3].id == b
+    assert u.nodes[3].value == "b"
+}

@@ -16,8 +16,13 @@ namespace pulse_semantics
 //   - `SemanticsOwner.sendSemanticsUpdate` becomes `send_semantics_update`, which emits
 //     a pre-order `SemanticsData` snapshot and diffs it against the previous snapshot to
 //     produce ValueChanged / LabelChanged / RectChanged / NodeAdded / NodeRemoved.
-//   - Node formation uses `is_compatible_with` (including dual non-empty `value`) so
-//     conflicting siblings stay separate nodes, matching `_hasSiblingConflict`.
+//   - Node formation follows `_RenderObjectSemantics.shouldFormSemanticsNode`
+//     (object.dart:5689-5719): a node forms iff it is the root, a semantic
+//     boundary, or it contributes and (`parentData.explicitChildNodes` or a
+//     sibling/parent compatibility conflict). Unannotated layout nodes never
+//     form, even under the root. `explicitChildNodes` decides whether THAT
+//     node's children stay separate; it does not make the node itself form.
+//     Compatibility uses `is_compatible_with` (including dual non-empty `value`).
 //   - `perform_action` resolves only ids that form a node in the current tree and
 //     consults that node's merged action set, so it agrees with `SemanticsData`.
 //
@@ -619,102 +624,142 @@ priv fn is_ancestor_or_self(o: SemanticsOwner, candidate: pulse_foundation.NodeI
     false
 }
 
-/// Merged configuration of the subtree rooted at `id` together with the list of
-/// descendant ids that form their own (unmerged) nodes. A child forms its own
-/// node when it is a boundary, has explicit child nodes, is merging, the parent
-/// is the root / has explicit child nodes, or `is_compatible_with` reports a
-/// conflict with the parent or a sibling (Flutter `_hasSiblingConflict`).
-priv fn subtree_merge(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: bool) -> (SemanticsConfiguration, Vec<pulse_foundation.NodeId>) {
+/// A merge-up fragment produced by a contributing descendant
+/// (`_SemanticsFragment` / `_RenderObjectSemantics` in object.dart).
+priv struct MergeFragment {
+    id: pulse_foundation.NodeId = pulse_foundation.NODE_ID_NONE
+    config: SemanticsConfiguration = SemanticsConfiguration {}
+    is_boundary: bool = false
+    parent_explicit: bool = false
+    forming_children: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+}
+
+/// Result of compiling one slab node the way `_RenderObjectSemantics.updateChildren`
+/// does: non-contributing nodes pass descendant fragments through; contributing
+/// nodes absorb compatible fragments and record which descendants form nodes.
+priv struct CompileResult {
+    contributes: bool = false
+    merge_up: Vec<MergeFragment> = Vec.new<MergeFragment>()
+    forming_children: Vec<pulse_foundation.NodeId> = Vec.new<pulse_foundation.NodeId>()
+    merged: SemanticsConfiguration = SemanticsConfiguration {}
+}
+
+/// Flutter `contributesToSemanticsTree` (object.dart:5689-5694), without the
+/// incomplete-fragment workaround Pulse does not model.
+priv fn contributes_to_tree(config: SemanticsConfiguration, is_root: bool) -> bool {
+    config.has_been_annotated() || config.is_semantic_boundary || is_root
+}
+
+/// Compile `id` with the parent-data `explicitChildNodes` flag Flutter would
+/// have stored on this node. Merging nodes absorb every descendant into a leaf.
+priv fn compile_node(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: bool, parent_explicit: bool) -> CompileResult {
     let node = o.nodes.lookup(id)
     let .Some(n) = node else {
-        return (SemanticsConfiguration {}, Vec.new<pulse_foundation.NodeId>())
+        return CompileResult {}
     }
     let config = n.config
-
+    let contributes = contributes_to_tree(config, is_root)
     if config.is_merging_semantics_of_descendants {
         let merged = deep_absorb(o, id)
-        return (merged, Vec.new<pulse_foundation.NodeId>())
+        return CompileResult {
+            contributes: true,
+            merge_up: Vec.new<MergeFragment>(),
+            forming_children: Vec.new<pulse_foundation.NodeId>(),
+            merged,
+        }
     }
 
-    let force_explicit = is_root || config.explicit_child_nodes
-    let candidate_ids = Vec.new<pulse_foundation.NodeId>()
-    let candidate_configs = Vec.new<SemanticsConfiguration>()
-    let candidate_emitted = Vec.new<Vec<pulse_foundation.NodeId>>()
-    let structural_own = Vec.new<pulse_foundation.NodeId>()
+    // object.dart:5809-5815: root and explicitChildNodes force children apart;
+    // a node that does not contribute inherits the flag from its parent.
+    let explicit_for_children = is_root
+        || config.explicit_child_nodes
+        || (!contributes && parent_explicit)
 
+    let collected = Vec.new<MergeFragment>()
     for child in n.children {
-        let child_opt = o.nodes.lookup(child)
-        let .Some(child_node) = child_opt else {
+        let child_result = compile_node(o, child, false, explicit_for_children)
+        if child_result.contributes {
+            let child_opt = o.nodes.lookup(child)
+            let child_boundary = if child_opt is .Some(cn) {
+                cn.config.is_semantic_boundary || cn.config.is_merging_semantics_of_descendants
+            } else {
+                false
+            }
+            collected.push(MergeFragment {
+                id: child,
+                config: child_result.merged,
+                is_boundary: child_boundary,
+                parent_explicit: explicit_for_children,
+                forming_children: child_result.forming_children,
+            })
+        } else {
+            for frag in move child_result.merge_up {
+                collected.push(frag)
+            }
+        }
+    }
+
+    if !contributes {
+        return CompileResult {
+            contributes: false,
+            merge_up: collected,
+            forming_children: Vec.new<pulse_foundation.NodeId>(),
+            merged: config,
+        }
+    }
+
+    // `_marksConflictsInMergeGroup` (object.dart:6548-6572): skip fragments that
+    // already form (boundary or parent explicitChildNodes), then mark parent
+    // and sibling incompatibilities on the rest.
+    let conflicted = Vec.new<pulse_foundation.NodeId>()
+    let n_frag = collected.len()
+    for i in 0..n_frag {
+        let frag = collected[i].clone()
+        if frag.is_boundary || frag.parent_explicit {
             continue
         }
-        let child_config = child_node.config
-        let forms_own = child_config.is_merging_semantics_of_descendants
-            || child_config.is_semantic_boundary
-            || child_config.explicit_child_nodes
-            || force_explicit
-        if forms_own {
-            structural_own.push(child)
-        } else {
-            let frag = subtree_merge(o, child, false)
-            candidate_ids.push(child)
-            candidate_configs.push(frag.0)
-            candidate_emitted.push(frag.1)
-        }
-    }
-
-    let conflicted = Vec.new<pulse_foundation.NodeId>()
-    let n_cand = candidate_ids.len()
-    for i in 0..n_cand {
-        let child_id = candidate_ids[i]
-        let child_cfg = candidate_configs[i].clone()
-        if !config.is_compatible_with(child_cfg) {
-            if !conflicted.contains(child_id) {
-                conflicted.push(child_id)
+        if !config.is_compatible_with(frag.config) {
+            if !conflicted.contains(frag.id) {
+                conflicted.push(frag.id)
             }
         }
         for j in 0..i {
-            let sib_cfg = candidate_configs[j].clone()
-            if !child_cfg.is_compatible_with(sib_cfg) {
-                let sib_id = candidate_ids[j]
-                if !conflicted.contains(child_id) {
-                    conflicted.push(child_id)
+            let sib = collected[j].clone()
+            if sib.is_boundary || sib.parent_explicit {
+                continue
+            }
+            if !frag.config.is_compatible_with(sib.config) {
+                if !conflicted.contains(frag.id) {
+                    conflicted.push(frag.id)
                 }
-                if !conflicted.contains(sib_id) {
-                    conflicted.push(sib_id)
+                if !conflicted.contains(sib.id) {
+                    conflicted.push(sib.id)
                 }
             }
         }
     }
 
     let acc = config
-    let emitted = Vec.new<pulse_foundation.NodeId>()
-    for child in n.children {
-        if structural_own.contains(child) || conflicted.contains(child) {
-            emitted.push(child)
+    let forming = Vec.new<pulse_foundation.NodeId>()
+    for i in 0..n_frag {
+        let frag = collected[i].clone()
+        let forms = frag.is_boundary || frag.parent_explicit || conflicted.contains(frag.id)
+        if forms {
+            forming.push(frag.id)
         } else {
-            let idx = candidate_index(candidate_ids, child)
-            if idx is .Some(i) {
-                let child_merged = candidate_configs[i].clone()
-                acc = acc.absorb(child_merged)
-                let child_emitted = candidate_emitted[i].clone()
-                for gc in child_emitted {
-                    emitted.push(gc)
-                }
+            acc = acc.absorb(frag.config)
+            for gc in frag.forming_children {
+                forming.push(gc)
             }
         }
     }
-    (acc, emitted)
-}
 
-/// Index of `id` in `ids`, if present.
-priv fn candidate_index(ids: Vec<pulse_foundation.NodeId>, id: pulse_foundation.NodeId) -> Option<u64> {
-    let n = ids.len()
-    for i in 0..n {
-        if ids[i] == id {
-            return .Some(i)
-        }
+    CompileResult {
+        contributes: true,
+        merge_up: Vec.new<MergeFragment>(),
+        forming_children: forming,
+        merged: acc,
     }
-    .None
 }
 
 /// Merged configuration of the subtree rooted at `id` absorbing every descendant.
@@ -738,22 +783,22 @@ priv fn emit_subtree(o: SemanticsOwner, id: pulse_foundation.NodeId, is_root: bo
     let .Some(n) = node else {
         return out
     }
-    let (merged, emitted) = subtree_merge(o, id, is_root)
+    let compiled = compile_node(o, id, is_root, false)
     let children_ids = Vec.new<pulse_foundation.NodeId>()
-    for c in emitted {
+    for c in compiled.forming_children {
         children_ids.push(c)
     }
     out.push(SemanticsData {
         id,
         rect: n.rect,
-        label: merged.label,
-        value: merged.value,
-        hint: merged.hint,
-        flags: merged.flags,
-        actions: merged.actions,
+        label: compiled.merged.label,
+        value: compiled.merged.value,
+        hint: compiled.merged.hint,
+        flags: compiled.merged.flags,
+        actions: compiled.merged.actions,
         children_ids,
     })
-    for child in emitted {
+    for child in compiled.forming_children {
         let child_data = emit_subtree(o, child, false)
         for d in move child_data {
             out.push(d)
