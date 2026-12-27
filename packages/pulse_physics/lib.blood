@@ -1,0 +1,10 @@
+namespace pulse_physics
+
+/// Placeholder marker replaced by T-011 (Tolerance, Simulation, Spring/Friction/Gravity/Scroll simulations).
+pub fn package_ready() -> bool {
+    pulse_foundation.near_equal(1.0, 1.0, 0.001)
+}
+
+test "pulse_physics baseline smoke" {
+    assert package_ready()
+}

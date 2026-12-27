@@ -10,11 +10,11 @@
 | Upstream Component | Upstream Files (src / test) | Pulse Target Package | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
 | `foundation` | 42 / 32 | `packages/pulse_foundation` | T-000 (partial) | implemented (subset: Duration, NodeId, Key, near_equal; remaining symbols pending) | [T-000-bootstrap.md](evidence/T-000-bootstrap.md) |
-| `scheduler` | 5 / 9 | `packages/pulse_scheduler` | T-002 | missing (scaffolded) | — |
-| `physics` | 7 / 9 | `packages/pulse_physics` | TBD | missing | — |
-| `animation` | 8 / 12 | `packages/pulse_animation` | TBD | missing | — |
-| `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006 | missing (scaffolded) | — |
-| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001 (EdgeInsets, Alignment) / T-005 (Color, Paint, TextStyle) | implemented (subset verified: `EdgeInsets`, `Alignment`; colors/borders/text in T-005) | [T-001.md](evidence/T-001.md) |
+| `scheduler` | 5 / 9 | `packages/pulse_scheduler` | T-002 | verified (`SchedulerPhase`, `Priority`, `SchedulerBinding`, `Ticker`, `FakeClock`, `TestScheduler`) | [T-002.md](evidence/T-002.md) |
+| `physics` | 7 / 9 | `packages/pulse_physics` | T-011 | missing (scaffolded) | — |
+| `animation` | 8 / 12 | `packages/pulse_animation` | T-012 | missing (scaffolded) | — |
+| `gestures` | 27 / 32 | `packages/pulse_gestures` | T-006 | implemented (awaiting independent review) | — |
+| `painting` | 48 / 52 | `packages/pulse_painting`, `packages/pulse_geometry`, `packages/pulse_display_list` | T-001, T-005 | implemented (subset verified: `EdgeInsets`, `Alignment`, `Color`, `Paint`, `TextStyle`, `TextMeasurer`; decorations/images pending) | [T-001.md](evidence/T-001.md), [T-005.md](evidence/T-005.md) |
 | `rendering` | 48 / 81 | `packages/pulse_rendering`, `packages/pulse_geometry` | T-001 (BoxConstraints) / Wave 3 | implemented (subset verified: `BoxConstraints`; RenderBox tree pending) | [T-001.md](evidence/T-001.md) |
 | `semantics` | 5 / 10 | `packages/pulse_semantics` | T-007 | missing (scaffolded) | — |
 | `services` | 53 / 43 | `packages/pulse_services` | TBD | missing | — |
@@ -41,7 +41,7 @@
 | Upstream Engine Area | Upstream Files | Pulse Target | Owner Ticket | Status | Evidence |
 |---|---:|---|---|---|---|
 | `lib/ui` (`dart:ui` geometry, canvas, text, pointer, semantics, platform_dispatcher) | 184 | `packages/pulse_geometry`, `packages/pulse_ui` | T-001 (geometry) / Wave 2 | implemented (subset verified: `Offset`, `Size`, `Rect`, `Radius`, `RRect`, lerp/clamp; remaining `dart:ui` pending) | [T-001.md](evidence/T-001.md) |
-| `display_list` | 171 | `packages/pulse_display_list` | T-005 | missing (scaffolded) | — |
+| `display_list` | 171 | `packages/pulse_display_list` | T-005 | verified (core `Canvas`/`DisplayList` recorder, save/restore, clip/translate bounds, `Color`/`Paint`/`TextStyle`/`TextMeasurer` + pinned Flutter fixture parity) | [T-005.md](evidence/T-005.md) |
 | `flow` (layer tree & compositor) | 123 | `packages/pulse_compositor` | TBD (Wave 2) | missing | — |
 | `impeller` / rasterizer & shaders | 903 | `packages/pulse_rasterizer` | TBD | missing | — |
 | `txt` (text layout & shaping) | 51 | `packages/pulse_text` | TBD | missing | — |

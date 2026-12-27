@@ -1,0 +1,13 @@
+namespace pulse_animation
+
+/// Placeholder marker replaced by T-012 (Curves, Tweens, AnimationStatus, AnimationController).
+pub fn package_ready() -> bool {
+    let _z = pulse_foundation.DURATION_ZERO
+    let _o = pulse_geometry.OFFSET_ZERO
+    let _c = pulse_display_list.COLOR_BLACK
+    pulse_physics.package_ready()
+}
+
+test "pulse_animation baseline smoke" {
+    assert package_ready()
+}
