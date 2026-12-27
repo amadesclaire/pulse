@@ -13,6 +13,13 @@ pub struct CreatedProject {
     pub files: Vec<str>,
 }
 
+/// The error a `pulse create` run can fail with beyond `std.sys.IoError`.
+@derive(Eq, Show)
+pub enum CreateError {
+    /// A generated file already exists and `--overwrite` was not passed.
+    AlreadyExists { path: str },
+}
+
 /// The package name implied by a directory path (its last non-empty component,
 /// with `\` normalised to `/`), or `"pulse_app"` when none exists.
 pub fn default_name(dir: str) -> str {
@@ -24,6 +31,57 @@ pub fn default_name(dir: str) -> str {
         }
     }
     name
+}
+
+fn is_ident_start(b: u64) -> bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn is_ident_char(b: u64) -> bool {
+    is_ident_start(b) || (b >= 48 && b <= 57)
+}
+
+/// Whether `name` is a legal Pulse app package name: every `.`-separated
+/// segment must be a valid Blood identifier (starts with an ASCII letter or
+/// `_`, then only ASCII letters, digits, or `_`). This is the intersection of
+/// Blood's package-name rule (`blood check` accepts `-` and `.`) and the
+/// stricter identifier rule, so the generated `namespace <name>` and
+/// `entry: "<name>.main"` always compile. In particular it rejects the
+/// hyphenated folder names (`my-app`) that Blood's package rule alone allows.
+pub fn valid_package_name(name: str) -> bool {
+    if name.len() == 0 {
+        return false
+    }
+    for seg in name.split(".") {
+        if seg.len() == 0 {
+            return false
+        }
+        if !is_ident_start(seg.byte(0).to_u64()) {
+            return false
+        }
+        for i in 0..seg.len() {
+            if !is_ident_char(seg.byte(i).to_u64()) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// The human-readable usage error for an invalid package name.
+pub fn invalid_name_message(name: str) -> str {
+    let m = "invalid package name '"
+    m.push(name)
+    m.push("' (each '.' segment must start with an ASCII letter or '_' and contain only ASCII letters, digits, or '_')")
+    m
+}
+
+/// The human-readable usage error when a generated file already exists.
+pub fn already_exists_message(path: str) -> str {
+    let m = "cannot create project: '"
+    m.push(path)
+    m.push("' already exists (pass --overwrite to overwrite)")
+    m
 }
 
 /// The generated `package.blood` contents for an app named `name`.
@@ -44,16 +102,29 @@ pub fn test_file(name: str) -> str {
 /// Scaffolds a buildable Pulse app under `dir`, using `name` when given or the
 /// directory's basename otherwise. Writes `package.blood`, `lib.blood`, and
 /// `app_tests.blood` through `std.sys.Fs` (so it runs identically on
-/// `std.sys.Host` and `std.sys.MemFs`).
-pub fn create_project(dir: str, name: Option<str>) -> CreatedProject needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `std.sys.Host` and `std.sys.MemFs`). Refuses to overwrite an existing
+/// generated file unless `overwrite` is true (upstream
+/// `create_base.dart:validateProjectDir` "Do not overwrite files").
+pub fn create_project(dir: str, name: Option<str>, overwrite: bool) -> CreatedProject needs { std.sys.Fs } fails { std.sys.IoError, CreateError } {
     let pkg = match name {
         .Some(n) => n.clone(),
         .None => default_name(dir),
     }
-    std.sys.Fs.make_dir_all(dir)?
     let package_path = std.path.join(dir, "package.blood")
     let lib_path = std.path.join(dir, "lib.blood")
     let test_path = std.path.join(dir, "app_tests.blood")
+    if !overwrite {
+        if std.sys.Fs.exists(package_path)? {
+            fail CreateError.AlreadyExists { path: package_path.clone() }
+        }
+        if std.sys.Fs.exists(lib_path)? {
+            fail CreateError.AlreadyExists { path: lib_path.clone() }
+        }
+        if std.sys.Fs.exists(test_path)? {
+            fail CreateError.AlreadyExists { path: test_path.clone() }
+        }
+    }
+    std.sys.Fs.make_dir_all(dir)?
     std.sys.write_text(package_path, package_file(pkg))?
     std.sys.write_text(lib_path, lib_file(pkg))?
     std.sys.write_text(test_path, test_file(pkg))?

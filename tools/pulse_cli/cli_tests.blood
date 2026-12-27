@@ -32,9 +32,14 @@ test "parse_args: single-word commands" {
 }
 
 test "parse_args: create with default and explicit name" {
-    assert parse_args(["create", "my_app"]) is .Create { dir: "my_app", name: .None }
-    assert parse_args(["create", "my_app", "--name", "pkg"]) is .Create { dir: "my_app", name: .Some("pkg") }
-    assert parse_args(["create", "./a/b", "--name", "other"]) is .Create { dir: "./a/b", name: .Some("other") }
+    assert parse_args(["create", "my_app"]) is .Create { dir: "my_app", name: .None, overwrite: false }
+    assert parse_args(["create", "my_app", "--name", "pkg"]) is .Create { dir: "my_app", name: .Some("pkg"), overwrite: false }
+    assert parse_args(["create", "./a/b", "--name", "other"]) is .Create { dir: "./a/b", name: .Some("other"), overwrite: false }
+}
+
+test "parse_args: create --overwrite flag" {
+    assert parse_args(["create", "my_app", "--overwrite"]) is .Create { dir: "my_app", name: .None, overwrite: true }
+    assert parse_args(["create", "my_app", "--name", "pkg", "--overwrite"]) is .Create { dir: "my_app", name: .Some("pkg"), overwrite: true }
 }
 
 test "parse_args: test forwards all args" {
@@ -81,6 +86,36 @@ test "parse_args: unknown flag is an error" {
 
 test "parse_args: missing create directory is an error" {
     assert parse_args(["create"]) is .Error { .. }
+    // A leading flag in the directory position is a missing directory, not a
+    // directory literally named `--name`.
+    assert parse_args(["create", "--name", "foo"]) is .Error { .. }
+    assert parse_args(["create", "--name"]) is .Error { .. }
+}
+
+test "parse_args: invalid package names are errors" {
+    // Directory-derived name (hyphenated is the most common case).
+    assert parse_args(["create", "my-app"]) is .Error { .. }
+    assert parse_args(["create", "123abc"]) is .Error { .. }
+    assert parse_args(["create", "my app"]) is .Error { .. }
+    assert parse_args(["create", "foo..bar"]) is .Error { .. }
+    // Explicit --name is validated too.
+    assert parse_args(["create", "ok", "--name", "my-app"]) is .Error { .. }
+    assert parse_args(["create", "ok", "--name", "123abc"]) is .Error { .. }
+    // Valid names (including dotted and underscore-prefixed) pass through.
+    assert parse_args(["create", "my_app"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "my.app"]) is .Create { .. }
+    assert parse_args(["create", "ok", "--name", "_foo"]) is .Create { .. }
+}
+
+test "parse_args: invalid name error message names the offending value" {
+    let c = parse_args(["create", "my-app"])
+    match c {
+        .Error { message } => {
+            assert message.contains("my-app")
+            assert message.contains("'.' segment")
+        }
+        _ => assert false
+    }
 }
 
 test "parse_args: missing flag values are errors" {
@@ -130,11 +165,15 @@ test "host_target_name maps every OS" {
     assert host_target_name(.Wasm) == "wasm"
 }
 
-test "devices_text lists host target and headless" {
+test "devices_text lists host target and headless with aligned columns" {
     let d = devices_text(.MacOs)
     assert d.contains("macos")
     assert d.contains("headless")
     assert devices_text(.Linux).contains("linux")
+    // The `(` descriptions must line up regardless of name width.
+    assert devices_text(.MacOs) == "Available devices:\n  macos     (host desktop)\n  headless  (headless test driver)\n"
+    assert devices_text(.Windows) == "Available devices:\n  windows   (host desktop)\n  headless  (headless test driver)\n"
+    assert devices_text(.Wasm) == "Available devices:\n  wasm      (host desktop)\n  headless  (headless test driver)\n"
 }
 
 // -----------------------------------------------------------------------------
@@ -197,6 +236,32 @@ test "exit_zero and exit_code map statuses" {
 // create: pure file generation
 // -----------------------------------------------------------------------------
 
+test "valid_package_name accepts valid names" {
+    assert valid_package_name("my_app")
+    assert valid_package_name("app")
+    assert valid_package_name("my.app")
+    assert valid_package_name("_foo")
+    assert valid_package_name("MyApp")
+    assert valid_package_name("a1_b2")
+}
+
+test "valid_package_name rejects invalid names" {
+    assert !valid_package_name("")
+    assert !valid_package_name("my-app")
+    assert !valid_package_name("123abc")
+    assert !valid_package_name("1abc")
+    assert !valid_package_name("my app")
+    assert !valid_package_name("foo..bar")
+    assert !valid_package_name(".foo")
+    assert !valid_package_name("foo.")
+}
+
+test "invalid_name_message and already_exists_message" {
+    assert invalid_name_message("my-app").contains("my-app")
+    assert already_exists_message("x/lib.blood").contains("x/lib.blood")
+    assert already_exists_message("x/lib.blood").contains("--overwrite")
+}
+
 test "default_name takes the last path component" {
     assert default_name("my_app") == "my_app"
     assert default_name("./a/b") == "b"
@@ -224,7 +289,7 @@ test "package_file/lib_file/test_file contents" {
 
 test "create_project writes a scaffold in MemFs" {
     provide { std.sys.MemFs } {
-        let proj = create_project("app/hello", .None)?
+        let proj = create_project("app/hello", .None, false)?
         assert proj.name == "hello"
         assert proj.files.len() == 3
         assert std.sys.Fs.exists("app/hello/package.blood")?
@@ -242,11 +307,45 @@ test "create_project writes a scaffold in MemFs" {
 
 test "create_project honors --name in MemFs" {
     provide { std.sys.MemFs } {
-        let proj = create_project("x", .Some("custom_pkg"))?
+        let proj = create_project("x", .Some("custom_pkg"), false)?
         assert proj.name == "custom_pkg"
         let pkg = std.sys.Fs.read_text("x/package.blood")?
         assert pkg.contains("name: \"custom_pkg\"")
         assert pkg.contains("entry: \"custom_pkg.main\"")
+    }
+}
+
+test "create_project refuses to overwrite existing files in MemFs" {
+    provide { std.sys.MemFs } {
+        // A pre-existing generated file with user edits (the reviewer repro:
+        // `create good_app`, edit lib.blood, `create good_app` again).
+        std.sys.Fs.make_dir_all("app")?
+        std.sys.write_text("app/lib.blood", "custom user code\n")?
+        let refused = try {
+            create_project("app", .None, false)?
+            false
+        } catch {
+            CreateError.AlreadyExists { path } => path.contains("app/lib.blood"),
+            _ => ?,
+        }
+        assert refused
+        // The user's file is untouched.
+        let lib = std.sys.Fs.read_text("app/lib.blood")?
+        assert lib.contains("custom user code")
+        // And the other generated files were not written either.
+        assert !std.sys.Fs.exists("app/package.blood")?
+    }
+}
+
+test "create_project overwrites when --overwrite is set in MemFs" {
+    provide { std.sys.MemFs } {
+        let first = create_project("app", .None, false)?
+        assert first.name == "app"
+        std.sys.write_text("app/lib.blood", "custom user code\n")?
+        let again = create_project("app", .None, true)?
+        assert again.name == "app"
+        let lib = std.sys.Fs.read_text("app/lib.blood")?
+        assert lib.contains("namespace app")
     }
 }
 
@@ -255,7 +354,7 @@ test "create_project writes a scaffold in a real temp directory" {
         let tmp = std.r#test.TempDir.with_prefix("pulse_cli_create")?
         let dir = std.path.join(std.r#test.TempDir.path(tmp), "my_app")
         defer std.r#test.TempDir.close_quiet(move tmp)
-        let proj = create_project(dir, .None)?
+        let proj = create_project(dir, .None, false)?
         assert proj.name == "my_app"
         let pkg = std.sys.Fs.read_text(std.path.join(dir, "package.blood"))?
         assert pkg.contains("name: \"my_app\"")
