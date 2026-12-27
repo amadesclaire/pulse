@@ -150,8 +150,24 @@ pub fn BoundedFrictionSimulation.final_x(s: BoundedFrictionSimulation) -> f64 {
     s.friction.final_x()
 }
 
+/// `timeAtX` as inherited by `BoundedFrictionSimulation` upstream: the guards use the
+/// unclamped initial position, velocity, and `finalX`, but Dart's `_newtonsMethod`
+/// receives `f: this.x`, which dispatches virtually to the *clamped* `x` override. The
+/// Newton loop therefore runs over `BoundedFrictionSimulation.x`/`.dx`, so a target
+/// outside `[min_x, max_x]` diverges (e.g. to `double.infinity`) exactly as upstream.
 pub fn BoundedFrictionSimulation.time_at_x(s: BoundedFrictionSimulation, x: f64) -> f64 {
-    s.friction.time_at_x(x)
+    let f = s.friction
+    if x == f.position {
+        return 0.0
+    }
+    if f.velocity == 0.0 || (if f.velocity > 0.0 { x < f.position || x > s.final_x() } else { x > f.position || x < s.final_x() }) {
+        return std.f64.INFINITY
+    }
+    let guess: f64 = 0.0
+    for i in 0..10 {
+        guess = guess - (s.x(guess) - x) / s.dx(guess)
+    }
+    guess
 }
 
 pub fn BoundedFrictionSimulation.is_done(s: BoundedFrictionSimulation, time: f64) -> bool {

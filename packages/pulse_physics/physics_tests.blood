@@ -428,6 +428,45 @@ test "newton: BoundedFrictionSimulation control test" {
     assert friction.is_done(1.0)
 }
 
+// Reference values captured by running the pinned Flutter checkout
+// (6655482ec06e547f90abf8ae7590466f4415978d) under `flutter test`; see docs/evidence/T-011.md.
+test "Pulse regression: BoundedFrictionSimulation.time_at_x runs Newton over clamped x" {
+    let bounded = BoundedFrictionSimulation.new(0.3, 100.0, 400.0, 50.0, 150.0)
+    let unbounded = FrictionSimulation.new(0.3, 100.0, 400.0)
+
+    // Targets inside the bounds agree with the unbounded simulation.
+    assert close_to(bounded.time_at_x(140.0), 0.10655135068042654, 1.0e-12)
+    assert close_to(bounded.time_at_x(150.0), 0.13547094716287122, 1.0e-12)
+    assert bounded.time_at_x(100.0) == 0.0
+    assert bounded.time_at_x(60.0) == std.f64.INFINITY
+
+    // Beyond max_x (but below the unclamped final_x) upstream's clamped Newton diverges.
+    assert close_to(unbounded.time_at_x(200.0), 0.29742765689810097, 1.0e-12)
+    assert bounded.time_at_x(200.0) == std.f64.INFINITY
+
+    // Negative velocity: below min_x diverges to -infinity upstream.
+    let neg = BoundedFrictionSimulation.new(0.3, 100.0, -400.0, 50.0, 150.0)
+    assert close_to(neg.time_at_x(60.0), 0.10655135068042654, 1.0e-12)
+    assert close_to(neg.time_at_x(50.0), 0.13547094716287122, 1.0e-12)
+    assert neg.time_at_x(0.0) == -std.f64.INFINITY
+}
+
+test "Pulse edge case: FrictionSimulation with -0.0 velocity keeps Dart sign semantics" {
+    // Dart: (-0.0).sign == -0.0, so constantDeceleration * sign is zero and the
+    // particle never moves. std.f64.signum(-0.0) == -1.0 would make it accelerate.
+    let neg_zero = FrictionSimulation.new(0.3, 0.0, -0.0, TOLERANCE_DEFAULT, 1.0)
+    assert neg_zero.x(1.0) == 0.0
+    assert neg_zero.dx(1.0) == 0.0
+    assert neg_zero.final_x() == 0.0
+    assert neg_zero.is_done(0.0)
+    assert neg_zero.time_at_x(5.0) == std.f64.INFINITY
+
+    let pos_zero = FrictionSimulation.new(0.3, 0.0, 0.0, TOLERANCE_DEFAULT, 1.0)
+    assert pos_zero.x(1.0) == 0.0
+    assert pos_zero.dx(1.0) == 0.0
+    assert pos_zero.final_x() == 0.0
+}
+
 test "newton: test_gravity" {
     let gravity = GravitySimulation.new(200.0, 100.0, 600.0, 0.0)
 
@@ -532,4 +571,17 @@ test "newton: underdamped_spring" {
     assert std.f64.floor(under.x(6.0)) == 299.0
 
     assert under.is_done(6.0)
+}
+
+test "Pulse edge case: dart_sign matches Dart double.sign for -0.0, 0.0 and NaN" {
+    // Dart: (-0.0).sign is -0.0, (0.0).sign is 0.0, double.nan.sign is NaN.
+    let nz = dart_sign(-0.0)
+    assert nz == 0.0
+    assert 1.0 / nz == -std.f64.INFINITY
+    let pz = dart_sign(0.0)
+    assert pz == 0.0
+    assert 1.0 / pz == std.f64.INFINITY
+    assert dart_sign(std.f64.NAN).is_nan()
+    assert dart_sign(-3.5) == -1.0
+    assert dart_sign(2.0) == 1.0
 }
