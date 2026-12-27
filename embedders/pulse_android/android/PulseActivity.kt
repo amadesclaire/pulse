@@ -89,6 +89,9 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
         // (device_pixel_ratio_for_density in lib.blood).
         density = resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1.0f
         surfaceView = SurfaceView(this)
+        surfaceView.setOnTouchListener { view, event ->
+            forwardTouch(event, view.width, view.height)
+        }
         surfaceView.holder.addCallback(this)
         setContentView(surfaceView)
     }
@@ -182,7 +185,8 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
     // UP/POINTER_UP -> up, MOVE -> move, CANCEL -> cancel. The ABI has a single
     // pointer, so only the pointer that started the gesture is forwarded.
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
+    private fun forwardTouch(event: MotionEvent, width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return false
         val masked = event.actionMasked
         val actionId = event.getPointerId(event.actionIndex)
         val phase: Int
@@ -213,11 +217,12 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
         if (phase == PHASE_UP || phase == PHASE_CANCEL) {
             primaryPointerId = NO_POINTER
         }
-        val x = event.getX(index) / density
-        val y = event.getY(index) / density
         synchronized(abiLock) {
             if (handle <= 0) return false
-            nativeSendPointer(handle, phase, x.toDouble(), y.toDouble(), event.eventTime * 1000L)
+            // Invert drawBitmap's full-view stretch independently on each axis.
+            val x = engineCoordinate(event.getX(index), width, engineWidth)
+            val y = engineCoordinate(event.getY(index), height, engineHeight)
+            nativeSendPointer(handle, phase, x, y, event.eventTime * 1000L)
         }
         needsPump = true
         return true
@@ -245,6 +250,7 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
         }
 
         private fun loop() {
+            var pending: ByteArray? = null
             var last = System.nanoTime()
             while (running) {
                 val now = System.nanoTime()
@@ -253,7 +259,7 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
                 // The T-025 ABI replays its whole op log on every pump, so the
                 // runner pumps only after input until the ABI keeps a live
                 // engine (T-031-F1). Frames stop while not resumed.
-                if (!resumed || !needsPump) {
+                if (!resumed || (!needsPump && pending == null)) {
                     try {
                         sleep(8)
                     } catch (e: InterruptedException) {
@@ -261,19 +267,27 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
                     }
                     continue
                 }
-                needsPump = false
-                val bytes: ByteArray? = synchronized(abiLock) {
-                    if (handle <= 0) return
-                    val painted = nativePumpFrame(handle, dtUs)
-                    if (painted > 0) nativeCopyRgba(handle) else null
+                if (needsPump) {
+                    needsPump = false
+                    pending = synchronized(abiLock) {
+                        if (handle <= 0) return
+                        val painted = nativePumpFrame(handle, dtUs)
+                        frameForDisplay(painted) { nativeCopyRgba(handle) }
+                    }
                 }
-                if (bytes != null) {
-                    drawFrame(bytes)
+                val bytes = pending ?: continue
+                // Retry a temporarily unavailable canvas without growing the ABI log.
+                val canvas = holder.lockCanvas() ?: continue
+                try {
+                    drawFrame(canvas, bytes)
+                    pending = null
+                } finally {
+                    holder.unlockCanvasAndPost(canvas)
                 }
             }
         }
 
-        private fun drawFrame(bytes: ByteArray) {
+        private fun drawFrame(canvas: android.graphics.Canvas, bytes: ByteArray) {
             val w = engineWidth
             val h = engineHeight
             if (w <= 0 || h <= 0 || bytes.size != w * h * 4) {
@@ -281,16 +295,11 @@ class PulseActivity : Activity(), SurfaceHolder.Callback {
             }
             // ARGB_8888 is stored as R,G,B,A bytes in memory, matching RGBA8888.
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
-            val canvas = holder.lockCanvas() ?: run {
-                bitmap.recycle()
-                return
-            }
             try {
+                bitmap.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
                 // Scale the logical-size raster up to the physical surface.
                 canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), null)
             } finally {
-                holder.unlockCanvasAndPost(canvas)
                 bitmap.recycle()
             }
         }

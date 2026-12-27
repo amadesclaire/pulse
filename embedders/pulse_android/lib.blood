@@ -344,6 +344,8 @@ pub struct AndroidEmbedderHost {
     /// The device pixel ratio the engine actually uses (invalid densities are
     /// clamped to 1.0 by `PulseEngine.new`).
     pub density: f64
+    priv back_pending: bool = false
+    priv text_changes: Vec<TextChangeEvent> = Vec.new<TextChangeEvent>()
     priv motions: MotionTracker
     priv last_semantics: pulse_semantics.SemanticsUpdate
 }
@@ -378,6 +380,9 @@ pub fn AndroidEmbedderHost.attach_counter(mut h: AndroidEmbedderHost) fails { pu
 /// `Activity` lifecycle -> `PulseEngine.set_lifecycle_state`, returning the
 /// generated transitions.
 pub fn AndroidEmbedderHost.set_lifecycle(mut h: AndroidEmbedderHost, event: ActivityEvent) -> Vec<pulse_engine.AppLifecycleState> {
+    if event != .Resumed {
+        h.back_pending = false
+    }
     h.engine.set_lifecycle_state(event.to_lifecycle_state())
 }
 
@@ -420,10 +425,14 @@ pub fn AndroidEmbedderHost.key(mut h: AndroidEmbedderHost, event: AndroidKeyEven
         return .Unhandled
     }
     let result = h.engine.dispatch_key(ev)
+    let release = is_system_back(event.keycode) && event.action == .Up && h.back_pending
+    if is_system_back(event.keycode) {
+        h.back_pending = event.action == .Down && result == pulse_engine.KeyEventResult.Ignored
+    }
     if result != pulse_engine.KeyEventResult.Ignored {
         return .Framework(result)
     }
-    if is_system_back(event.keycode) && event.action == .Up {
+    if release {
         return .PoppedRoute(h.engine.pop_route())
     }
     .Unhandled
@@ -434,7 +443,7 @@ pub fn AndroidEmbedderHost.key(mut h: AndroidEmbedderHost, event: AndroidKeyEven
 pub fn AndroidEmbedderHost.pump(mut h: AndroidEmbedderHost, dt_us: i64) -> pulse_engine.EngineFrame fails { pulse_foundation.FoundationError } {
     let frame = h.engine.pump_frame(pulse_foundation.Duration.from_microseconds(dt_us))?
     if frame.did_paint {
-        h.last_semantics = frame.semantics_update.clone()
+        h.update_semantics(frame.semantics_update.clone())
     }
     frame
 }
@@ -465,4 +474,37 @@ pub fn AndroidEmbedderHost.button_value(h: AndroidEmbedderHost) -> Option<str> {
         }
     }
     .None
+}
+
+/// Payload for Android AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED.
+pub struct TextChangeEvent {
+    pub event_type: i64
+    pub id: pulse_foundation.NodeId
+    pub before_text: str
+    pub text: str
+}
+
+/// AccessibilityBridge.updateSemantics compares the input-focused field with
+/// its previous snapshot. Pulse has no separate accessibility focus yet.
+pub fn AndroidEmbedderHost.update_semantics(mut h: AndroidEmbedderHost, move update: pulse_semantics.SemanticsUpdate) {
+    for node in update.nodes {
+        if node.flags.is_text_field && node.flags.is_focused && !node.flags.is_hidden {
+            for old in h.last_semantics.nodes {
+                if old.id == node.id && old.flags.is_text_field && old.value != node.value {
+                    h.text_changes.push(TextChangeEvent {
+                        event_type: TYPE_VIEW_TEXT_CHANGED,
+                        id: node.id,
+                        before_text: old.value.clone(),
+                        text: node.value.clone(),
+                    })
+                    break
+                }
+            }
+        }
+    }
+    h.last_semantics = move update
+}
+
+pub fn AndroidEmbedderHost.take_text_changes(mut h: AndroidEmbedderHost) -> Vec<TextChangeEvent> {
+    std.mem.take(mut h.text_changes)
 }

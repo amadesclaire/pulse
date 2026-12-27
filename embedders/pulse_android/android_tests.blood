@@ -291,3 +291,55 @@ test "host back key goes to the framework as goBack and pops on unhandled key up
     // An unmapped keycode is ignored entirely.
     assert h.key(AndroidKeyEvent { action: .Down, keycode: 999 }) == KeyDisposition.Unhandled
 }
+
+test "orphan duplicate and interrupted Back releases cannot pop routes" {
+    let h = AndroidEmbedderHost.new(400.0, 300.0, 2.0)
+    h.attach_counter()?
+    let _first = h.pump(0)?
+    let _id = h.engine.push_route(pulse_navigation.RouteSettings.new(.Some("/details"), .None))
+    let up = AndroidKeyEvent { action: .Up, keycode: KEYCODE_BACK }
+    let down = AndroidKeyEvent { action: .Down, keycode: KEYCODE_BACK }
+    assert h.key(up) == KeyDisposition.Unhandled
+    let _press = h.key(down)
+    let _pause = h.set_lifecycle(.Paused)
+    let _resume = h.set_lifecycle(.Resumed)
+    assert h.key(up) == KeyDisposition.Unhandled
+    assert h.engine.navigator.history_len() == 2
+    let _again = h.key(down)
+    assert h.key(up) == KeyDisposition.PoppedRoute(true)
+    assert h.key(up) == KeyDisposition.Unhandled
+}
+
+priv fn field_update(id: u64, value: str, focused: bool) -> pulse_semantics.SemanticsUpdate {
+    let nodes = Vec.new<pulse_semantics.SemanticsData>()
+    nodes.push(pulse_semantics.SemanticsData {
+        id: pulse_foundation.NodeId.new(id),
+        rect: pulse_geometry.RECT_ZERO,
+        label: "", value: value.clone(), hint: "",
+        flags: pulse_semantics.SemanticsFlags { is_text_field: true, is_focused: focused },
+        actions: Vec.new<pulse_semantics.SemanticsAction>(),
+        children_ids: Vec.new<pulse_foundation.NodeId>(),
+    })
+    pulse_semantics.SemanticsUpdate {
+        nodes: move nodes,
+        notifications: Vec.new<pulse_semantics.SemanticsNotification>(),
+    }
+}
+
+test "focused text changes emit once for the same field and preserve before text" {
+    let h = AndroidEmbedderHost.new(400.0, 300.0, 2.0)
+    h.update_semantics(field_update(1, "old", true))
+    h.update_semantics(field_update(2, "new", true))
+    h.update_semantics(field_update(2, "blur", false))
+    h.update_semantics(field_update(2, "blur", true))
+    assert h.take_text_changes().is_empty()
+    h.update_semantics(field_update(2, "", true))
+    h.update_semantics(field_update(2, "", true))
+    let events = h.take_text_changes()
+    assert events.len() == 1
+    assert events[0].event_type == TYPE_VIEW_TEXT_CHANGED
+    assert events[0].id == pulse_foundation.NodeId.new(2)
+    assert events[0].before_text == "blur"
+    assert events[0].text == ""
+    assert h.take_text_changes().is_empty()
+}
