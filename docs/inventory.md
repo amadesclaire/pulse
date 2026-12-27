@@ -30,11 +30,11 @@
 | `flutter_test` | 40 / 51 | `packages/pulse_test` | T-017 | verified (`WidgetTester`, `Finder`, `WidgetMatcher`, `tap`/`tap_at`/`drag`, `pump`/`pump_and_settle`) | [T-017.md](evidence/T-017.md) |
 | `flutter_localizations` | 9 / 12 | `packages/pulse_localizations` | T-016 | verified (`Locale`, BCP-47 parse/format, `basic_locale_list_resolution`, RTL detection, `WidgetsLocalizations` & `MaterialLocalizations` for 7 locales) | [T-016.md](evidence/T-016.md) |
 | `flutter_tools` (CLI) | 365 / 461 | `tools/pulse_cli` | T-015 | verified (`--version`, `--help`, `doctor`, `devices`, `create` with `--overwrite` & package-name validation, `analyze`, `test`, `build`, `run`; hot reload & multi-device pending) | [T-015.md](evidence/T-015.md) |
-| `flutter_driver` | 42 / 13 | `packages/pulse_driver` | TBD | missing | — |
+| `flutter_driver` | 42 / 13 | `packages/pulse_driver` | T-039 | scaffolded | — |
 | `integration_test` | 12 / 7 | `apps/gallery`, `packages/pulse_integration_test` | T-028 | implemented (end-to-end multi-package gallery walkthrough across Material, Cupertino, Scrolling, Text Input/IME, Navigation, Localizations, Hot Reload, and `GoldenDiff`) | [T-028.md](evidence/T-028.md) |
 | `flutter_goldens` | 2 / 2 | `packages/pulse_rasterizer`, `apps/gallery` | T-018, T-028 | implemented (`GoldenDiff` RGBA8888 surface comparison & PPM export verified across gallery screens) | [T-018.md](evidence/T-018.md), [T-028.md](evidence/T-028.md) |
 | `flutter_web_plugins` | 8 / 5 | `embedders/pulse_web` | TBD | missing | — |
-| `fuchsia_remote_debug_protocol` | 7 / 4 | `tools/pulse_vm_service` | TBD | missing | — |
+| `fuchsia_remote_debug_protocol` | 7 / 4 | `tools/pulse_vm_service` | T-039 | scaffolded | — |
 
 ## 3. Engine & `dart:ui` (`engine/src/flutter/*`)
 
@@ -65,6 +65,8 @@
 |---|---|---|---|---|
 | Pinned Flutter reference traces (counter app, hit test, tap gesture, frame order, semantics) | `reference/traces/` | T-004 | verified (3 deterministic JSON fixtures + byte-for-byte `--verify` harness) | [T-004.md](evidence/T-004.md) |
 | Milestone 1 macOS Counter App + headless parity test | `embedders/pulse_macos`, `apps/counter/` | T-010 | verified (real macOS AppKit window + `--headless-check` full pointer→hit-test→tap arena→setState→scheduled frame→DisplayList rasterization→NSAccessibility value update verified against `counter_tap_trace.json`) | [T-010.md](evidence/T-010.md) |
+| Reproducible performance benchmark suite | `packages/pulse_benchmarks/` | T-035 | verified (6 kernels: geometry/constraints, render layout+paint, virtualized ListView scroll, software rasterizer, StandardMessageCodec, semantics diff; `--release` JSON timing output verified) | [T-035.md](evidence/T-035.md) |
+| Expanded pinned Flutter differential parity suite | `reference/traces/`, `packages/pulse_parity_tests/` | T-040 | scaffolded | — |
 
 ## 6. External SDK & OS Dependencies Inventory
 
