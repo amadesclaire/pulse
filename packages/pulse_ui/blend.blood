@@ -1,0 +1,315 @@
+namespace pulse_ui
+
+// Port of `BlendMode` from engine/src/flutter/lib/ui/painting.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+// Index order matches Skia SkXfermode / dart:ui.
+
+/// `dart:ui` `BlendMode`.
+@derive(Copy, Eq, Show)
+pub enum BlendMode {
+    Clear,
+    Src,
+    Dst,
+    SrcOver,
+    DstOver,
+    SrcIn,
+    DstIn,
+    SrcOut,
+    DstOut,
+    SrcATop,
+    DstATop,
+    Xor,
+    Plus,
+    Modulate,
+    Screen,
+    Overlay,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    HardLight,
+    SoftLight,
+    Difference,
+    Exclusion,
+    Multiply,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+/// dart:ui `BlendMode.index`.
+pub fn BlendMode.index(mode: BlendMode) -> i64 {
+    match mode {
+        BlendMode.Clear => 0,
+        BlendMode.Src => 1,
+        BlendMode.Dst => 2,
+        BlendMode.SrcOver => 3,
+        BlendMode.DstOver => 4,
+        BlendMode.SrcIn => 5,
+        BlendMode.DstIn => 6,
+        BlendMode.SrcOut => 7,
+        BlendMode.DstOut => 8,
+        BlendMode.SrcATop => 9,
+        BlendMode.DstATop => 10,
+        BlendMode.Xor => 11,
+        BlendMode.Plus => 12,
+        BlendMode.Modulate => 13,
+        BlendMode.Screen => 14,
+        BlendMode.Overlay => 15,
+        BlendMode.Darken => 16,
+        BlendMode.Lighten => 17,
+        BlendMode.ColorDodge => 18,
+        BlendMode.ColorBurn => 19,
+        BlendMode.HardLight => 20,
+        BlendMode.SoftLight => 21,
+        BlendMode.Difference => 22,
+        BlendMode.Exclusion => 23,
+        BlendMode.Multiply => 24,
+        BlendMode.Hue => 25,
+        BlendMode.Saturation => 26,
+        BlendMode.Color => 27,
+        BlendMode.Luminosity => 28,
+    }
+}
+
+priv fn clamp01(x: f64) -> f64 {
+    if x < 0.0 {
+        0.0
+    } else if x > 1.0 {
+        1.0
+    } else {
+        x
+    }
+}
+
+priv fn u8_from_unit(x: f64) -> u8 {
+    let v = std.f64.round(clamp01(x) * 255.0)
+    if v <= 0.0 {
+        0
+    } else if v >= 255.0 {
+        255
+    } else {
+        v.to_u8()
+    }
+}
+
+priv fn lum(r: f64, g: f64, b: f64) -> f64 {
+    0.3 * r + 0.59 * g + 0.11 * b
+}
+
+priv fn sat(r: f64, g: f64, b: f64) -> f64 {
+    std.f64.max(r, std.f64.max(g, b)) - std.f64.min(r, std.f64.min(g, b))
+}
+
+priv fn clip_color(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let l = lum(r, g, b)
+    let n = std.f64.min(r, std.f64.min(g, b))
+    let x = std.f64.max(r, std.f64.max(g, b))
+    let r1 = r
+    let g1 = g
+    let b1 = b
+    if n < 0.0 {
+        let d = l - n
+        if d != 0.0 {
+            r1 = l + (r - l) * l / d
+            g1 = l + (g - l) * l / d
+            b1 = l + (b - l) * l / d
+        }
+    }
+    if x > 1.0 {
+        let d = x - l
+        if d != 0.0 {
+            r1 = l + (r1 - l) * (1.0 - l) / d
+            g1 = l + (g1 - l) * (1.0 - l) / d
+            b1 = l + (b1 - l) * (1.0 - l) / d
+        }
+    }
+    (r1, g1, b1)
+}
+
+priv fn set_lum(r: f64, g: f64, b: f64, l: f64) -> (f64, f64, f64) {
+    let d = l - lum(r, g, b)
+    clip_color(r + d, g + d, b + d)
+}
+
+priv fn set_sat(r: f64, g: f64, b: f64, s: f64) -> (f64, f64, f64) {
+    // Identify min/mid/max channels and rebuild.
+    let mn = std.f64.min(r, std.f64.min(g, b))
+    let mx = std.f64.max(r, std.f64.max(g, b))
+    if mx == mn {
+        return (0.0, 0.0, 0.0)
+    }
+    let scale = s / (mx - mn)
+    ((r - mn) * scale, (g - mn) * scale, (b - mn) * scale)
+}
+
+priv fn overlay_channel(s: f64, d: f64) -> f64 {
+    if d <= 0.5 {
+        2.0 * s * d
+    } else {
+        1.0 - 2.0 * (1.0 - s) * (1.0 - d)
+    }
+}
+
+priv fn hard_light_channel(s: f64, d: f64) -> f64 {
+    overlay_channel(d, s)
+}
+
+priv fn soft_light_channel(s: f64, d: f64) -> f64 {
+    if s <= 0.5 {
+        d - (1.0 - 2.0 * s) * d * (1.0 - d)
+    } else {
+        let g = if d <= 0.25 {
+            ((16.0 * d - 12.0) * d + 4.0) * d
+        } else {
+            std.f64.sqrt(d)
+        }
+        d + (2.0 * s - 1.0) * (g - d)
+    }
+}
+
+priv fn color_dodge(s: f64, d: f64) -> f64 {
+    if d == 0.0 {
+        0.0
+    } else if s >= 1.0 {
+        1.0
+    } else {
+        std.f64.min(1.0, d / (1.0 - s))
+    }
+}
+
+priv fn color_burn(s: f64, d: f64) -> f64 {
+    if d >= 1.0 {
+        1.0
+    } else if s <= 0.0 {
+        0.0
+    } else {
+        1.0 - std.f64.min(1.0, (1.0 - d) / s)
+    }
+}
+
+priv fn separable(mode: BlendMode, s: f64, d: f64) -> f64 {
+    match mode {
+        BlendMode.Modulate | BlendMode.Multiply => s * d,
+        BlendMode.Screen => s + d - s * d,
+        BlendMode.Overlay => overlay_channel(s, d),
+        BlendMode.Darken => std.f64.min(s, d),
+        BlendMode.Lighten => std.f64.max(s, d),
+        BlendMode.ColorDodge => color_dodge(s, d),
+        BlendMode.ColorBurn => color_burn(s, d),
+        BlendMode.HardLight => hard_light_channel(s, d),
+        BlendMode.SoftLight => soft_light_channel(s, d),
+        BlendMode.Difference => std.f64.abs(s - d),
+        BlendMode.Exclusion => s + d - 2.0 * s * d,
+        _ => s,
+    }
+}
+
+priv fn porter_duff(mode: BlendMode, sa: f64, da: f64) -> (f64, f64) {
+    match mode {
+        BlendMode.Clear => (0.0, 0.0),
+        BlendMode.Src => (1.0, 0.0),
+        BlendMode.Dst => (0.0, 1.0),
+        BlendMode.SrcOver => (1.0, 1.0 - sa),
+        BlendMode.DstOver => (1.0 - da, 1.0),
+        BlendMode.SrcIn => (da, 0.0),
+        BlendMode.DstIn => (0.0, sa),
+        BlendMode.SrcOut => (1.0 - da, 0.0),
+        BlendMode.DstOut => (0.0, 1.0 - sa),
+        BlendMode.SrcATop => (da, 1.0 - sa),
+        BlendMode.DstATop => (1.0 - da, sa),
+        BlendMode.Xor => (1.0 - da, 1.0 - sa),
+        BlendMode.Plus => (1.0, 1.0),
+        _ => (1.0, 1.0 - sa),
+    }
+}
+
+/// Blend two unpremultiplied sRGB colors with `mode`.
+///
+/// Separable and non-separable modes follow the W3C compositing formulas used
+/// by Skia. Porter-Duff modes use the standard source/destination factors.
+pub fn blend_color(mode: BlendMode, src: pulse_display_list.Color, dst: pulse_display_list.Color) -> pulse_display_list.Color {
+    let sa = src.a()
+    let da = dst.a()
+    let sr = src.r()
+    let sg = src.g()
+    let sb = src.b()
+    let dr = dst.r()
+    let dg = dst.g()
+    let db = dst.b()
+
+    if mode is BlendMode.Clear | BlendMode.Src | BlendMode.Dst | BlendMode.SrcOver | BlendMode.DstOver | BlendMode.SrcIn | BlendMode.DstIn | BlendMode.SrcOut | BlendMode.DstOut | BlendMode.SrcATop | BlendMode.DstATop | BlendMode.Xor | BlendMode.Plus {
+        let factors = porter_duff(mode, sa, da)
+        let fa = factors.0
+        let fb = factors.1
+        let out_a = sa * fa + da * fb
+        if mode is BlendMode.Plus {
+            let r = std.f64.min(1.0, sr * sa + dr * da)
+            let g = std.f64.min(1.0, sg * sa + dg * da)
+            let b = std.f64.min(1.0, sb * sa + db * da)
+            let a = std.f64.min(1.0, sa + da)
+            if a == 0.0 {
+                return pulse_display_list.COLOR_TRANSPARENT
+            }
+            return pulse_display_list.Color.from_argb(u8_from_unit(a), u8_from_unit(r / a), u8_from_unit(g / a), u8_from_unit(b / a))
+        }
+        if out_a == 0.0 {
+            return pulse_display_list.COLOR_TRANSPARENT
+        }
+        let r = (sr * sa * fa + dr * da * fb) / out_a
+        let g = (sg * sa * fa + dg * da * fb) / out_a
+        let b = (sb * sa * fa + db * da * fb) / out_a
+        return pulse_display_list.Color.from_argb(u8_from_unit(out_a), u8_from_unit(r), u8_from_unit(g), u8_from_unit(b))
+    }
+
+    // Advanced modes: blend RGB, then srcOver alpha (Skia / W3C).
+    let br = sr
+    let bg = sg
+    let bb = sb
+    if mode is BlendMode.Hue {
+        let sat_d = sat(dr, dg, db)
+        let set = set_sat(sr, sg, sb, sat_d)
+        let lummed = set_lum(set.0, set.1, set.2, lum(dr, dg, db))
+        br = lummed.0
+        bg = lummed.1
+        bb = lummed.2
+    } else if mode is BlendMode.Saturation {
+        let sat_s = sat(sr, sg, sb)
+        let set = set_sat(dr, dg, db, sat_s)
+        let lummed = set_lum(set.0, set.1, set.2, lum(dr, dg, db))
+        br = lummed.0
+        bg = lummed.1
+        bb = lummed.2
+    } else if mode is BlendMode.Color {
+        let lummed = set_lum(sr, sg, sb, lum(dr, dg, db))
+        br = lummed.0
+        bg = lummed.1
+        bb = lummed.2
+    } else if mode is BlendMode.Luminosity {
+        let lummed = set_lum(dr, dg, db, lum(sr, sg, sb))
+        br = lummed.0
+        bg = lummed.1
+        bb = lummed.2
+    } else if mode is BlendMode.Modulate {
+        br = sr * dr
+        bg = sg * dg
+        bb = sb * db
+        let out_a = sa * da
+        return pulse_display_list.Color.from_argb(u8_from_unit(out_a), u8_from_unit(br), u8_from_unit(bg), u8_from_unit(bb))
+    } else {
+        br = separable(mode, sr, dr)
+        bg = separable(mode, sg, dg)
+        bb = separable(mode, sb, db)
+    }
+
+    // Composite blended source over dest (srcOver), using source alpha.
+    let out_a = sa + da * (1.0 - sa)
+    if out_a == 0.0 {
+        return pulse_display_list.COLOR_TRANSPARENT
+    }
+    let r = (br * sa + dr * da * (1.0 - sa)) / out_a
+    let g = (bg * sa + dg * da * (1.0 - sa)) / out_a
+    let b = (bb * sa + db * da * (1.0 - sa)) / out_a
+    pulse_display_list.Color.from_argb(u8_from_unit(out_a), u8_from_unit(r), u8_from_unit(g), u8_from_unit(b))
+}

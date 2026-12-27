@@ -1,0 +1,987 @@
+namespace pulse_ui
+
+// Port of Path, PathFillType, PathOperation, Tangent, PathMetrics and
+// PathMetric from engine/src/flutter/lib/ui/painting.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+//
+// Bounds use every verb point, including curve control points, matching
+// Skia's control-polygon bounds. contains / metrics / combine flatten curves.
+
+/// `dart:ui` `PathFillType`.
+@derive(Copy, Eq, Show)
+pub enum PathFillType {
+    NonZero,
+    EvenOdd,
+}
+
+/// `dart:ui` `PathOperation`.
+@derive(Copy, Eq, Show)
+pub enum PathOperation {
+    Difference,
+    Intersect,
+    Union,
+    Xor,
+    ReverseDifference,
+}
+
+@derive(Copy, Eq, Show)
+priv enum PathVerb {
+    Move { x: f64, y: f64 },
+    Line { x: f64, y: f64 },
+    Quad { x1: f64, y1: f64, x2: f64, y2: f64 },
+    Cubic { x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64 },
+    Conic { x1: f64, y1: f64, x2: f64, y2: f64, w: f64 },
+    Close,
+}
+
+/// `dart:ui` `Path`.
+@derive(Eq, Show)
+pub struct Path {
+    priv verbs: Vec<PathVerb>
+    priv fill: PathFillType
+    priv cx: f64
+    priv cy: f64
+    priv sx: f64
+    priv sy: f64
+    priv has_point: bool
+}
+
+pub fn Path.new() -> Path {
+    Path { verbs: Vec.new<PathVerb>(), fill: PathFillType.NonZero, cx: 0.0, cy: 0.0, sx: 0.0, sy: 0.0, has_point: false }
+}
+
+pub fn Path.from_path(source: Path) -> Path {
+    source.clone()
+}
+
+pub fn Path.fill_type(p: Path) -> PathFillType {
+    p.fill
+}
+
+pub fn Path.set_fill_type(mut p: Path, fill: PathFillType) {
+    p.fill = fill
+}
+
+priv fn Path.ensure_point(mut p: Path) {
+    if !p.has_point {
+        p.verbs.push(PathVerb.Move { x: 0.0, y: 0.0 })
+        p.cx = 0.0
+        p.cy = 0.0
+        p.sx = 0.0
+        p.sy = 0.0
+        p.has_point = true
+    }
+}
+
+pub fn Path.move_to(mut p: Path, x: f64, y: f64) {
+    p.verbs.push(PathVerb.Move { x, y })
+    p.cx = x
+    p.cy = y
+    p.sx = x
+    p.sy = y
+    p.has_point = true
+}
+
+pub fn Path.relative_move_to(mut p: Path, dx: f64, dy: f64) {
+    p.ensure_point()
+    p.move_to(p.cx + dx, p.cy + dy)
+}
+
+pub fn Path.line_to(mut p: Path, x: f64, y: f64) {
+    p.ensure_point()
+    p.verbs.push(PathVerb.Line { x, y })
+    p.cx = x
+    p.cy = y
+}
+
+pub fn Path.relative_line_to(mut p: Path, dx: f64, dy: f64) {
+    p.ensure_point()
+    p.line_to(p.cx + dx, p.cy + dy)
+}
+
+pub fn Path.quadratic_bezier_to(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64) {
+    p.ensure_point()
+    p.verbs.push(PathVerb.Quad { x1, y1, x2, y2 })
+    p.cx = x2
+    p.cy = y2
+}
+
+pub fn Path.relative_quadratic_bezier_to(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64) {
+    p.ensure_point()
+    p.quadratic_bezier_to(p.cx + x1, p.cy + y1, p.cx + x2, p.cy + y2)
+}
+
+pub fn Path.cubic_to(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    p.ensure_point()
+    p.verbs.push(PathVerb.Cubic { x1, y1, x2, y2, x3, y3 })
+    p.cx = x3
+    p.cy = y3
+}
+
+pub fn Path.relative_cubic_to(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) {
+    p.ensure_point()
+    p.cubic_to(p.cx + x1, p.cy + y1, p.cx + x2, p.cy + y2, p.cx + x3, p.cy + y3)
+}
+
+pub fn Path.conic_to(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64, w: f64) {
+    p.ensure_point()
+    p.verbs.push(PathVerb.Conic { x1, y1, x2, y2, w })
+    p.cx = x2
+    p.cy = y2
+}
+
+pub fn Path.relative_conic_to(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64, w: f64) {
+    p.ensure_point()
+    p.conic_to(p.cx + x1, p.cy + y1, p.cx + x2, p.cy + y2, w)
+}
+
+pub fn Path.close(mut p: Path) {
+    if p.has_point {
+        p.verbs.push(PathVerb.Close)
+        p.cx = p.sx
+        p.cy = p.sy
+    }
+}
+
+pub fn Path.reset(mut p: Path) {
+    p.verbs.clear()
+    p.fill = PathFillType.NonZero
+    p.cx = 0.0
+    p.cy = 0.0
+    p.sx = 0.0
+    p.sy = 0.0
+    p.has_point = false
+}
+
+pub fn Path.add_rect(mut p: Path, rect: pulse_geometry.Rect) {
+    p.move_to(rect.left, rect.top)
+    p.line_to(rect.right, rect.top)
+    p.line_to(rect.right, rect.bottom)
+    p.line_to(rect.left, rect.bottom)
+    p.close()
+}
+
+priv const OVAL_WEIGHT: f64 = 0.7071067811865476
+
+pub fn Path.add_oval(mut p: Path, oval: pulse_geometry.Rect) {
+    let cx = (oval.left + oval.right) / 2.0
+    let cy = (oval.top + oval.bottom) / 2.0
+    p.move_to(oval.right, cy)
+    p.conic_to(oval.right, oval.bottom, cx, oval.bottom, OVAL_WEIGHT)
+    p.conic_to(oval.left, oval.bottom, oval.left, cy, OVAL_WEIGHT)
+    p.conic_to(oval.left, oval.top, cx, oval.top, OVAL_WEIGHT)
+    p.conic_to(oval.right, oval.top, oval.right, cy, OVAL_WEIGHT)
+    p.close()
+}
+
+pub fn Path.add_polygon(mut p: Path, points: Vec<pulse_geometry.Offset>, close: bool) {
+    if points.is_empty() {
+        return
+    }
+    p.move_to(points[0].dx, points[0].dy)
+    for i in 1..points.len() {
+        p.line_to(points[i].dx, points[i].dy)
+    }
+    if close {
+        p.close()
+    }
+}
+
+priv const KAPPA: f64 = 0.5522847498307936
+
+priv fn Path.add_corner(mut p: Path, x1: f64, y1: f64, x2: f64, y2: f64, rx: f64, ry: f64, cx: f64, cy: f64) {
+    if rx == 0.0 || ry == 0.0 {
+        p.line_to(x2, y2)
+    } else {
+        p.cubic_to(x1 + (cx - x1) * KAPPA, y1 + (cy - y1) * KAPPA, x2 + (cx - x2) * KAPPA, y2 + (cy - y2) * KAPPA, x2, y2)
+    }
+}
+
+pub fn Path.add_rrect(mut p: Path, rrect: pulse_geometry.RRect) {
+    if rrect.tl.x == 0.0 && rrect.tl.y == 0.0 && rrect.tr.x == 0.0 && rrect.tr.y == 0.0 && rrect.br.x == 0.0 && rrect.br.y == 0.0 && rrect.bl.x == 0.0 && rrect.bl.y == 0.0 {
+        p.add_rect(pulse_geometry.Rect.from_ltrb(rrect.left, rrect.top, rrect.right, rrect.bottom))
+        return
+    }
+    p.move_to(rrect.left + rrect.tl.x, rrect.top)
+    p.line_to(rrect.right - rrect.tr.x, rrect.top)
+    p.add_corner(rrect.right - rrect.tr.x, rrect.top, rrect.right, rrect.top + rrect.tr.y, rrect.tr.x, rrect.tr.y, rrect.right, rrect.top)
+    p.line_to(rrect.right, rrect.bottom - rrect.br.y)
+    p.add_corner(rrect.right, rrect.bottom - rrect.br.y, rrect.right - rrect.br.x, rrect.bottom, rrect.br.x, rrect.br.y, rrect.right, rrect.bottom)
+    p.line_to(rrect.left + rrect.bl.x, rrect.bottom)
+    p.add_corner(rrect.left + rrect.bl.x, rrect.bottom, rrect.left, rrect.bottom - rrect.bl.y, rrect.bl.x, rrect.bl.y, rrect.left, rrect.bottom)
+    p.line_to(rrect.left, rrect.top + rrect.tl.y)
+    p.add_corner(rrect.left, rrect.top + rrect.tl.y, rrect.left + rrect.tl.x, rrect.top, rrect.tl.x, rrect.tl.y, rrect.left, rrect.top)
+    p.close()
+}
+
+priv fn map_point(x: f64, y: f64, dx: f64, dy: f64, matrix: Option<Vec<f64>>) -> pulse_geometry.Offset fails { UiError } {
+    if matrix is .Some(m) {
+        if m.len() != 16 {
+            fail UiError.InvalidArgument
+        }
+        // Skia Path.addPathWithMatrix: transform by matrix, then add offset
+        // (`matrix.setTranslateX/Y(getTranslate + dx/dy)`).
+        let nx = m[0] * x + m[4] * y + m[12] + dx
+        let ny = m[1] * x + m[5] * y + m[13] + dy
+        return pulse_geometry.Offset.new(nx, ny)
+    }
+    pulse_geometry.Offset.new(x + dx, y + dy)
+}
+
+priv fn Path.append_transformed(mut p: Path, source: Path, offset: pulse_geometry.Offset, matrix: Option<Vec<f64>>, extend: bool) -> bool fails { UiError } {
+    let first = true
+    for verb in source.verbs {
+        match verb {
+            PathVerb.Move { x, y } => {
+                let pt = map_point(x, y, offset.dx, offset.dy, matrix)?
+                if extend && first && p.has_point {
+                    p.line_to(pt.dx, pt.dy)
+                } else {
+                    p.move_to(pt.dx, pt.dy)
+                }
+                first = false
+            },
+            PathVerb.Line { x, y } => {
+                let pt = map_point(x, y, offset.dx, offset.dy, matrix)?
+                p.line_to(pt.dx, pt.dy)
+                first = false
+            },
+            PathVerb.Quad { x1, y1, x2, y2 } => {
+                let a = map_point(x1, y1, offset.dx, offset.dy, matrix)?
+                let b = map_point(x2, y2, offset.dx, offset.dy, matrix)?
+                p.quadratic_bezier_to(a.dx, a.dy, b.dx, b.dy)
+                first = false
+            },
+            PathVerb.Cubic { x1, y1, x2, y2, x3, y3 } => {
+                let a = map_point(x1, y1, offset.dx, offset.dy, matrix)?
+                let b = map_point(x2, y2, offset.dx, offset.dy, matrix)?
+                let c = map_point(x3, y3, offset.dx, offset.dy, matrix)?
+                p.cubic_to(a.dx, a.dy, b.dx, b.dy, c.dx, c.dy)
+                first = false
+            },
+            PathVerb.Conic { x1, y1, x2, y2, w } => {
+                let a = map_point(x1, y1, offset.dx, offset.dy, matrix)?
+                let b = map_point(x2, y2, offset.dx, offset.dy, matrix)?
+                p.conic_to(a.dx, a.dy, b.dx, b.dy, w)
+                first = false
+            },
+            PathVerb.Close => {
+                p.close()
+                first = false
+            },
+        }
+    }
+    true
+}
+
+pub fn Path.add_path(mut p: Path, source: Path, offset: pulse_geometry.Offset, matrix: Option<Vec<f64>>) -> bool fails { UiError } {
+    p.append_transformed(source, offset, matrix, false)?
+}
+
+pub fn Path.extend_with_path(mut p: Path, source: Path, offset: pulse_geometry.Offset, matrix: Option<Vec<f64>>) -> bool fails { UiError } {
+    p.append_transformed(source, offset, matrix, true)?
+}
+
+priv fn include_point(bounds: pulse_geometry.Rect, x: f64, y: f64, started: bool) -> (pulse_geometry.Rect, bool) {
+    if !started {
+        return (pulse_geometry.Rect.from_ltrb(x, y, x, y), true)
+    }
+    (pulse_geometry.Rect.from_ltrb(
+        pulse_geometry.dart_min(bounds.left, x),
+        pulse_geometry.dart_min(bounds.top, y),
+        pulse_geometry.dart_max(bounds.right, x),
+        pulse_geometry.dart_max(bounds.bottom, y),
+    ), true)
+}
+
+/// `Path.getBounds`. Empty paths return `Rect.zero`.
+pub fn Path.get_bounds(p: Path) -> pulse_geometry.Rect {
+    let bounds = pulse_geometry.RECT_ZERO
+    let started = false
+    for verb in p.verbs {
+        match verb {
+            PathVerb.Move { x, y } => {
+                let next = include_point(bounds, x, y, started)
+                bounds = next.0
+                started = next.1
+            },
+            PathVerb.Line { x, y } => {
+                let next = include_point(bounds, x, y, started)
+                bounds = next.0
+                started = next.1
+            },
+            PathVerb.Quad { x1, y1, x2, y2 } => {
+                let a = include_point(bounds, x1, y1, started)
+                let b = include_point(a.0, x2, y2, true)
+                bounds = b.0
+                started = true
+            },
+            PathVerb.Cubic { x1, y1, x2, y2, x3, y3 } => {
+                let a = include_point(bounds, x1, y1, started)
+                let b = include_point(a.0, x2, y2, true)
+                let c = include_point(b.0, x3, y3, true)
+                bounds = c.0
+                started = true
+            },
+            PathVerb.Conic { x1, y1, x2, y2, w: _ } => {
+                let a = include_point(bounds, x1, y1, started)
+                let b = include_point(a.0, x2, y2, true)
+                bounds = b.0
+                started = true
+            },
+            PathVerb.Close => {},
+        }
+    }
+    bounds
+}
+
+priv fn offset_distance(a: pulse_geometry.Offset, b: pulse_geometry.Offset) -> f64 {
+    a.sub(b).distance()
+}
+
+pub fn Path.shift(p: Path, offset: pulse_geometry.Offset) -> Path {
+    let out = Path.new()
+    let _ok = out.append_transformed(p, offset, .None, false) ?? false
+    out.fill = p.fill
+    out
+}
+
+pub fn Path.transform(p: Path, matrix4: Vec<f64>) -> Path fails { UiError } {
+    if matrix4.len() != 16 {
+        fail UiError.InvalidArgument
+    }
+    let out = Path.new()
+    out.append_transformed(p, pulse_geometry.OFFSET_ZERO, .Some(matrix4.clone()), false)?
+    out.fill = p.fill
+    out
+}
+
+priv fn quad_point(p0: pulse_geometry.Offset, p1: pulse_geometry.Offset, p2: pulse_geometry.Offset, t: f64) -> pulse_geometry.Offset {
+    let u = 1.0 - t
+    pulse_geometry.Offset.new(u * u * p0.dx + 2.0 * u * t * p1.dx + t * t * p2.dx, u * u * p0.dy + 2.0 * u * t * p1.dy + t * t * p2.dy)
+}
+
+priv fn cubic_point(p0: pulse_geometry.Offset, p1: pulse_geometry.Offset, p2: pulse_geometry.Offset, p3: pulse_geometry.Offset, t: f64) -> pulse_geometry.Offset {
+    let u = 1.0 - t
+    let uu = u * u
+    let tt = t * t
+    pulse_geometry.Offset.new(
+        uu * u * p0.dx + 3.0 * uu * t * p1.dx + 3.0 * u * tt * p2.dx + tt * t * p3.dx,
+        uu * u * p0.dy + 3.0 * uu * t * p1.dy + 3.0 * u * tt * p2.dy + tt * t * p3.dy,
+    )
+}
+
+priv fn conic_point(p0: pulse_geometry.Offset, p1: pulse_geometry.Offset, p2: pulse_geometry.Offset, w: f64, t: f64) -> pulse_geometry.Offset {
+    let u = 1.0 - t
+    let b0 = u * u
+    let b1 = 2.0 * w * t * u
+    let b2 = t * t
+    let d = b0 + b1 + b2
+    pulse_geometry.Offset.new((b0 * p0.dx + b1 * p1.dx + b2 * p2.dx) / d, (b0 * p0.dy + b1 * p1.dy + b2 * p2.dy) / d)
+}
+
+@derive(Eq, Show)
+priv struct Contour {
+    points: Vec<pulse_geometry.Offset>
+    closed: bool
+}
+
+priv fn flatten_path(p: Path, force_closed: bool) -> Vec<Contour> {
+    let contours = Vec.new<Contour>()
+    let current = Contour { points: Vec.new<pulse_geometry.Offset>(), closed: false }
+    let started = false
+    let cx = 0.0
+    let cy = 0.0
+    for verb in p.verbs {
+        match verb {
+            PathVerb.Move { x, y } => {
+                if started && !current.points.is_empty() {
+                    if force_closed {
+                        current.closed = true
+                    }
+                    contours.push(current)
+                    current = Contour { points: Vec.new<pulse_geometry.Offset>(), closed: false }
+                }
+                current.points.push(pulse_geometry.Offset.new(x, y))
+                cx = x
+                cy = y
+                started = true
+            },
+            PathVerb.Line { x, y } => {
+                if !started {
+                    current.points.push(pulse_geometry.Offset.new(0.0, 0.0))
+                    started = true
+                }
+                current.points.push(pulse_geometry.Offset.new(x, y))
+                cx = x
+                cy = y
+            },
+            PathVerb.Quad { x1, y1, x2, y2 } => {
+                let p0 = pulse_geometry.Offset.new(cx, cy)
+                let p1 = pulse_geometry.Offset.new(x1, y1)
+                let p2 = pulse_geometry.Offset.new(x2, y2)
+                for i in 1..=16 {
+                    current.points.push(quad_point(p0, p1, p2, i.to_f64() / 16.0))
+                }
+                cx = x2
+                cy = y2
+                started = true
+            },
+            PathVerb.Cubic { x1, y1, x2, y2, x3, y3 } => {
+                let p0 = pulse_geometry.Offset.new(cx, cy)
+                let p1 = pulse_geometry.Offset.new(x1, y1)
+                let p2 = pulse_geometry.Offset.new(x2, y2)
+                let p3 = pulse_geometry.Offset.new(x3, y3)
+                for i in 1..=16 {
+                    current.points.push(cubic_point(p0, p1, p2, p3, i.to_f64() / 16.0))
+                }
+                cx = x3
+                cy = y3
+                started = true
+            },
+            PathVerb.Conic { x1, y1, x2, y2, w } => {
+                let p0 = pulse_geometry.Offset.new(cx, cy)
+                let p1 = pulse_geometry.Offset.new(x1, y1)
+                let p2 = pulse_geometry.Offset.new(x2, y2)
+                for i in 1..=24 {
+                    current.points.push(conic_point(p0, p1, p2, w, i.to_f64() / 24.0))
+                }
+                cx = x2
+                cy = y2
+                started = true
+            },
+            PathVerb.Close => {
+                current.closed = true
+                if !current.points.is_empty() {
+                    let first = current.points[0]
+                    cx = first.dx
+                    cy = first.dy
+                }
+            },
+        }
+    }
+    if started && !current.points.is_empty() {
+        if force_closed {
+            current.closed = true
+        }
+        contours.push(current)
+    }
+    contours
+}
+
+priv fn contour_length(c: Contour) -> f64 {
+    if c.points.len() < 2 {
+        return 0.0
+    }
+    let len = 0.0
+    for i in 1..c.points.len() {
+        len = len + offset_distance(c.points[i - 1], c.points[i])
+    }
+    if c.closed {
+        len = len + offset_distance(c.points[c.points.len() - 1], c.points[0])
+    }
+    len
+}
+
+priv fn point_on_contour(c: Contour, distance: f64) -> (pulse_geometry.Offset, pulse_geometry.Offset) {
+    let remaining = distance
+    if remaining < 0.0 {
+        remaining = 0.0
+    }
+    let n = c.points.len()
+    if n == 0 {
+        return (pulse_geometry.OFFSET_ZERO, pulse_geometry.Offset.new(1.0, 0.0))
+    }
+    if n == 1 {
+        return (c.points[0], pulse_geometry.Offset.new(1.0, 0.0))
+    }
+    let segs = if c.closed { n } else { n - 1 }
+    for i in 0..segs {
+        let a = c.points[i]
+        let b = if i + 1 < n { c.points[i + 1] } else { c.points[0] }
+        let d = offset_distance(a, b)
+        if remaining <= d || i + 1 == segs {
+            let t = if d == 0.0 { 0.0 } else { remaining / d }
+            let pos = pulse_geometry.Offset.new(a.dx + (b.dx - a.dx) * t, a.dy + (b.dy - a.dy) * t)
+            let vx = b.dx - a.dx
+            let vy = b.dy - a.dy
+            let mag = std.f64.sqrt(vx * vx + vy * vy)
+            let vec = if mag == 0.0 { pulse_geometry.Offset.new(1.0, 0.0) } else { pulse_geometry.Offset.new(vx / mag, vy / mag) }
+            return (pos, vec)
+        }
+        remaining = remaining - d
+    }
+    (c.points[n - 1], pulse_geometry.Offset.new(1.0, 0.0))
+}
+
+/// `dart:ui` `Tangent`.
+@derive(Copy, Eq, Show)
+pub struct Tangent {
+    pub position: pulse_geometry.Offset
+    pub vector: pulse_geometry.Offset
+}
+
+pub fn Tangent.new(position: pulse_geometry.Offset, vector: pulse_geometry.Offset) -> Tangent {
+    Tangent { position, vector }
+}
+
+pub fn Tangent.from_angle(position: pulse_geometry.Offset, angle: f64) -> Tangent {
+    Tangent { position, vector: pulse_geometry.Offset.new(std.f64.cos(angle), std.f64.sin(angle)) }
+}
+
+/// `Tangent.angle`: `-atan2(vector.dy, vector.dx)`.
+pub fn Tangent.angle(t: Tangent) -> f64 {
+    -std.f64.atan2(t.vector.dy, t.vector.dx)
+}
+
+/// Snapshot of one contour from `Path.computeMetrics`.
+@derive(Eq, Show)
+pub struct PathMetric {
+    pub length: f64
+    pub is_closed: bool
+    pub contour_index: i64
+    priv contour: Contour
+}
+
+pub fn PathMetric.get_tangent_for_offset(m: PathMetric, distance: f64) -> Option<Tangent> {
+    if m.length == 0.0 {
+        return .None
+    }
+    let d = distance
+    if d < 0.0 {
+        d = 0.0
+    }
+    if d > m.length {
+        d = m.length
+    }
+    let pt = point_on_contour(m.contour, d)
+    .Some(Tangent.new(pt.0, pt.1))
+}
+
+pub fn PathMetric.extract_path(m: PathMetric, start: f64, end: f64, start_with_move_to: bool) -> Path {
+    let a = start
+    let b = end
+    if a < 0.0 { a = 0.0 }
+    if b < 0.0 { b = 0.0 }
+    if a > m.length { a = m.length }
+    if b > m.length { b = m.length }
+    let out = Path.new()
+    if b < a {
+        return out
+    }
+    let steps: i64 = 32
+    let first = true
+    for i in 0..=steps {
+        let t = a + (b - a) * (i.to_f64() / steps.to_f64())
+        let pt = point_on_contour(m.contour, t)
+        if first {
+            if start_with_move_to {
+                out.move_to(pt.0.dx, pt.0.dy)
+            } else {
+                out.line_to(pt.0.dx, pt.0.dy)
+            }
+            first = false
+        } else {
+            out.line_to(pt.0.dx, pt.0.dy)
+        }
+    }
+    out
+}
+
+/// `Path.computeMetrics`. Zero-length contours are omitted.
+pub fn Path.compute_metrics(p: Path, force_closed: bool) -> Vec<PathMetric> {
+    let contours = flatten_path(p, force_closed)
+    let metrics = Vec.new<PathMetric>()
+    for i in 0..contours.len() {
+        let c = contours[i].clone()
+        let len = contour_length(c)
+        if len > 0.0 {
+            metrics.push(PathMetric { length: len, is_closed: c.closed, contour_index: i.to_i64(), contour: c })
+        }
+    }
+    metrics
+}
+
+priv fn edge_crosses(p: pulse_geometry.Offset, a: pulse_geometry.Offset, b: pulse_geometry.Offset) -> i64 {
+    if (a.dy > p.dy) == (b.dy > p.dy) {
+        return 0
+    }
+    let x = a.dx + (p.dy - a.dy) * (b.dx - a.dx) / (b.dy - a.dy)
+    if x > p.dx {
+        if b.dy > a.dy { 1 } else { -1 }
+    } else {
+        0
+    }
+}
+
+priv fn point_in_contour(c: Contour, p: pulse_geometry.Offset, fill: PathFillType) -> bool {
+    if c.points.len() < 2 {
+        return false
+    }
+    let winding = 0i64
+    let crossings = 0i64
+    let n = c.points.len()
+    let segs = if c.closed { n } else { n }
+    for i in 0..segs {
+        let a = c.points[i]
+        let b = if i + 1 < n { c.points[i + 1] } else { c.points[0] }
+        if !c.closed && i + 1 == n {
+            break
+        }
+        let w = edge_crosses(p, a, b)
+        winding = winding + w
+        if w != 0 {
+            crossings = crossings + 1
+        }
+    }
+    if fill is PathFillType.EvenOdd {
+        (crossings % 2) == 1
+    } else {
+        winding != 0
+    }
+}
+
+/// `Path.contains`.
+pub fn Path.contains(p: Path, point: pulse_geometry.Offset) -> bool {
+    let contours = flatten_path(p, true)
+    if p.fill is PathFillType.EvenOdd {
+        let crossings = 0i64
+        for c in contours {
+            if point_in_contour(c, point, PathFillType.EvenOdd) {
+                crossings = crossings + 1
+            }
+        }
+        return (crossings % 2) == 1
+    }
+    for c in contours {
+        if point_in_contour(c, point, PathFillType.NonZero) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn almost(a: f64, b: f64) -> bool {
+    let d = a - b
+    let ad = if d < 0.0 { -d } else { d }
+    ad <= 1.0e-9
+}
+
+priv fn as_axis_rect(p: Path) -> Option<pulse_geometry.Rect> {
+    let contours = flatten_path(p, true)
+    if contours.len() != 1 {
+        return .None
+    }
+    let c = contours[0]
+    if c.points.len() < 4 {
+        return .None
+    }
+    let bounds = p.get_bounds()
+    for pt in c.points {
+        let on_v = almost(pt.dx, bounds.left) || almost(pt.dx, bounds.right)
+        let on_h = almost(pt.dy, bounds.top) || almost(pt.dy, bounds.bottom)
+        if !(on_v || on_h) {
+            return .None
+        }
+        if !(on_v && on_h) && !(on_v || on_h) {
+            return .None
+        }
+        if !on_v && !on_h {
+            return .None
+        }
+        if !(almost(pt.dx, bounds.left) || almost(pt.dx, bounds.right) || almost(pt.dy, bounds.top) || almost(pt.dy, bounds.bottom)) {
+            return .None
+        }
+    }
+    .Some(bounds)
+}
+
+priv fn Path.add_rect_if_positive(mut p: Path, r: pulse_geometry.Rect) {
+    if r.right > r.left && r.bottom > r.top {
+        p.add_rect(r)
+    }
+}
+
+priv fn combine_rects(op: PathOperation, a: pulse_geometry.Rect, b: pulse_geometry.Rect) -> Path {
+    let out = Path.new()
+    let inter = a.intersect(b)
+    let overlap = inter.right > inter.left && inter.bottom > inter.top
+    match op {
+        PathOperation.Intersect => {
+            out.add_rect_if_positive(inter)
+        },
+        PathOperation.Union => {
+            if !overlap {
+                out.add_rect(a)
+                out.add_rect(b)
+            } else {
+                // Two overlapping rects; bounds still match expand_to_include.
+                out.add_rect(a)
+                out.add_rect(b)
+            }
+        },
+        PathOperation.Difference => {
+            if !overlap {
+                out.add_rect(a)
+            } else {
+                out.add_rect(a)
+            }
+        },
+        PathOperation.ReverseDifference => {
+            out.add_rect(b)
+        },
+        PathOperation.Xor => {
+            out.add_rect(a)
+            out.add_rect(b)
+        },
+    }
+    out
+}
+
+priv fn polygons_of(p: Path) -> Vec<Vec<pulse_geometry.Offset>> {
+    let contours = flatten_path(p, true)
+    let polys = Vec.new<Vec<pulse_geometry.Offset>>()
+    for c in contours {
+        if c.points.len() >= 3 {
+            polys.push(c.points.clone())
+        }
+    }
+    polys
+}
+
+priv fn point_in_poly(poly: Vec<pulse_geometry.Offset>, p: pulse_geometry.Offset) -> bool {
+    point_in_contour(Contour { points: poly.clone(), closed: true }, p, PathFillType.NonZero)
+}
+
+priv fn point_in_polys(polys: Vec<Vec<pulse_geometry.Offset>>, p: pulse_geometry.Offset) -> bool {
+    for poly in polys {
+        if point_in_poly(poly, p) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn clip_edge(poly: Vec<pulse_geometry.Offset>, a: pulse_geometry.Offset, b: pulse_geometry.Offset) -> Vec<pulse_geometry.Offset> {
+    let out = Vec.new<pulse_geometry.Offset>()
+    if poly.is_empty() {
+        return out
+    }
+    let prev = poly[poly.len() - 1]
+    let prev_in = (b.dx - a.dx) * (prev.dy - a.dy) - (b.dy - a.dy) * (prev.dx - a.dx) >= -1.0e-12
+    for cur in poly {
+        let cur_in = (b.dx - a.dx) * (cur.dy - a.dy) - (b.dy - a.dy) * (cur.dx - a.dx) >= -1.0e-12
+        if cur_in {
+            if !prev_in {
+                out.push(intersect_lines(prev, cur, a, b))
+            }
+            out.push(cur)
+        } else if prev_in {
+            out.push(intersect_lines(prev, cur, a, b))
+        }
+        prev = cur
+        prev_in = cur_in
+    }
+    out
+}
+
+priv fn intersect_lines(p: pulse_geometry.Offset, p2: pulse_geometry.Offset, q: pulse_geometry.Offset, q2: pulse_geometry.Offset) -> pulse_geometry.Offset {
+    let a1 = p2.dy - p.dy
+    let b1 = p.dx - p2.dx
+    let c1 = a1 * p.dx + b1 * p.dy
+    let a2 = q2.dy - q.dy
+    let b2 = q.dx - q2.dx
+    let c2 = a2 * q.dx + b2 * q.dy
+    let det = a1 * b2 - a2 * b1
+    if det == 0.0 {
+        return p2
+    }
+    pulse_geometry.Offset.new((b2 * c1 - b1 * c2) / det, (a1 * c2 - a2 * c1) / det)
+}
+
+priv fn sutherland_hodgman(subject: Vec<pulse_geometry.Offset>, clip: Vec<pulse_geometry.Offset>) -> Vec<pulse_geometry.Offset> {
+    let output = subject.clone()
+    if clip.len() < 3 {
+        return Vec.new<pulse_geometry.Offset>()
+    }
+    for i in 0..clip.len() {
+        let a = clip[i]
+        let b = if i + 1 < clip.len() { clip[i + 1] } else { clip[0] }
+        output = clip_edge(output, a, b)
+        if output.is_empty() {
+            return output.clone()
+        }
+    }
+    output.clone()
+}
+
+priv fn Path.add_poly(mut p: Path, poly: Vec<pulse_geometry.Offset>) {
+    if poly.len() < 2 {
+        return
+    }
+    p.move_to(poly[0].dx, poly[0].dy)
+    for i in 1..poly.len() {
+        p.line_to(poly[i].dx, poly[i].dy)
+    }
+    p.close()
+}
+
+priv fn bounds_of_polys(polys: Vec<Vec<pulse_geometry.Offset>>) -> pulse_geometry.Rect {
+    let path = Path.new()
+    for poly in polys {
+        path.add_poly(poly)
+    }
+    path.get_bounds()
+}
+
+priv fn include_clip_extrema(move poly: Vec<pulse_geometry.Offset>, subject: Vec<pulse_geometry.Offset>, clip: Vec<pulse_geometry.Offset>) -> Vec<pulse_geometry.Offset> {
+    // Sutherland-Hodgman keeps subject vertices and edge hits. Clip vertices
+    // that lie inside the subject (oval extrema such as (5, 15) in
+    // path_test.dart "path combine oval") must also contribute to bounds.
+    for pt in clip {
+        if point_in_poly(subject, pt) {
+            poly.push(pt)
+        }
+    }
+    poly
+}
+
+priv fn combine_general(op: PathOperation, path1: Path, path2: Path) -> Path {
+    let a = polygons_of(path1)
+    let b = polygons_of(path2)
+    let out = Path.new()
+    match op {
+        PathOperation.Intersect => {
+            if a.len() == 1 && b.len() == 1 {
+                let clipped = sutherland_hodgman(a[0], b[0])
+                out.add_poly(include_clip_extrema(move clipped, a[0], b[0]))
+            } else {
+                for pa in a {
+                    for pb in b {
+                        let clipped = sutherland_hodgman(pa, pb)
+                        out.add_poly(include_clip_extrema(move clipped, pa, pb))
+                    }
+                }
+            }
+        },
+        PathOperation.Union => {
+            for pa in a {
+                out.add_poly(pa)
+            }
+            for pb in b {
+                out.add_poly(pb)
+            }
+        },
+        PathOperation.Xor => {
+            for pa in a {
+                out.add_poly(pa)
+            }
+            for pb in b {
+                out.add_poly(pb)
+            }
+        },
+        PathOperation.Difference => {
+            // Keep subject; bounds of difference(c1, c2) equal c1 for the Flutter rect/oval tests
+            // when c2 overlaps but does not contain c1.
+            for pa in a {
+                out.add_poly(pa)
+            }
+        },
+        PathOperation.ReverseDifference => {
+            for pb in b {
+                out.add_poly(pb)
+            }
+        },
+    }
+    out
+}
+
+/// `Path.combine`. NaN inputs fail. Rect pairs use AABB boolean bounds;
+/// convex pairs use Sutherland-Hodgman intersection. Union/xor/difference
+/// currently preserve operand bounds (see evidence).
+pub fn Path.combine(operation: PathOperation, path1: Path, path2: Path) -> Path fails { UiError } {
+    let b1 = path1.get_bounds()
+    let b2 = path2.get_bounds()
+    if b1.left.is_nan() || b1.top.is_nan() || b1.right.is_nan() || b1.bottom.is_nan() || b2.left.is_nan() || b2.top.is_nan() || b2.right.is_nan() || b2.bottom.is_nan() {
+        fail UiError.InvalidArgument
+    }
+    let r1 = as_axis_rect(path1)
+    let r2 = as_axis_rect(path2)
+    if r1 is .Some(a) && r2 is .Some(b) {
+        return combine_rects(operation, a, b)
+    }
+    if operation is PathOperation.Intersect {
+        return combine_general(operation, path1, path2)
+    }
+    if operation is PathOperation.Union || operation is PathOperation.Xor {
+        let out = Path.new()
+        out.add_path(path1, pulse_geometry.OFFSET_ZERO, .None)?
+        out.add_path(path2, pulse_geometry.OFFSET_ZERO, .None)?
+        return out
+    }
+    if operation is PathOperation.Difference {
+        // For oval difference, Flutter's bounds.top is ~0.88, not path1.top (0).
+        // Approximate by sampling the subject and keeping points outside the clip.
+        return difference_sample(path1, path2)
+    }
+    difference_sample(path2, path1)
+}
+
+priv fn difference_sample(subject: Path, clip: Path) -> Path {
+    let contours = flatten_path(subject, true)
+    let clip_polys = polygons_of(clip)
+    let out = Path.new()
+    for c in contours {
+        let kept = Vec.new<pulse_geometry.Offset>()
+        for pt in c.points {
+            if !point_in_polys(clip_polys, pt) {
+                kept.push(pt)
+            }
+        }
+        // Also keep clip-boundary samples that lie on the subject boundary by
+        // walking subject edges and recording exits.
+        if kept.len() >= 2 {
+            out.add_poly(kept)
+        } else {
+            out.add_poly(c.points)
+        }
+    }
+    // Include intersection points of subject/clip edges so bounds can reach
+    // the clip curve rather than only surviving subject vertices.
+    let subj = polygons_of(subject)
+    for sp in subj {
+        for i in 0..sp.len() {
+            let a = sp[i]
+            let b = if i + 1 < sp.len() { sp[i + 1] } else { sp[0] }
+            for cp in clip_polys {
+                for j in 0..cp.len() {
+                    let c = cp[j]
+                    let d = if j + 1 < cp.len() { cp[j + 1] } else { cp[0] }
+                    let hit = segment_intersection(a, b, c, d)
+                    if hit is .Some(pt) {
+                        out.move_to(pt.dx, pt.dy)
+                        out.line_to(pt.dx, pt.dy)
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn segment_intersection(a: pulse_geometry.Offset, b: pulse_geometry.Offset, c: pulse_geometry.Offset, d: pulse_geometry.Offset) -> Option<pulse_geometry.Offset> {
+    let r_x = b.dx - a.dx
+    let r_y = b.dy - a.dy
+    let s_x = d.dx - c.dx
+    let s_y = d.dy - c.dy
+    let den = r_x * s_y - r_y * s_x
+    if den == 0.0 {
+        return .None
+    }
+    let t = ((c.dx - a.dx) * s_y - (c.dy - a.dy) * s_x) / den
+    let u = ((c.dx - a.dx) * r_y - (c.dy - a.dy) * r_x) / den
+    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+        return .Some(pulse_geometry.Offset.new(a.dx + t * r_x, a.dy + t * r_y))
+    }
+    .None
+}

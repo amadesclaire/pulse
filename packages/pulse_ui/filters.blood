@@ -1,0 +1,286 @@
+namespace pulse_ui
+
+// Ports of FilterQuality, BlurStyle, TileMode, MaskFilter, ColorFilter and
+// ImageFilter from engine/src/flutter/lib/ui/painting.dart
+// @ 6655482ec06e547f90abf8ae7590466f4415978d.
+
+/// `dart:ui` `FilterQuality`.
+@derive(Copy, Eq, Show)
+pub enum FilterQuality {
+    None,
+    Low,
+    Medium,
+    High,
+}
+
+pub fn FilterQuality.index(q: FilterQuality) -> i64 {
+    match q {
+        FilterQuality.None => 0,
+        FilterQuality.Low => 1,
+        FilterQuality.Medium => 2,
+        FilterQuality.High => 3,
+    }
+}
+
+/// `dart:ui` `BlurStyle`.
+@derive(Copy, Eq, Show)
+pub enum BlurStyle {
+    Normal,
+    Solid,
+    Outer,
+    Inner,
+}
+
+/// `dart:ui` `TileMode`.
+@derive(Copy, Eq, Show)
+pub enum TileMode {
+    Clamp,
+    Repeated,
+    Mirror,
+    Decal,
+}
+
+pub fn TileMode.index(mode: TileMode) -> i64 {
+    match mode {
+        TileMode.Clamp => 0,
+        TileMode.Repeated => 1,
+        TileMode.Mirror => 2,
+        TileMode.Decal => 3,
+    }
+}
+
+/// `dart:ui` `MaskFilter.blur`.
+@derive(Copy, Eq, Show)
+pub struct MaskFilter {
+    pub style: BlurStyle
+    pub sigma: f64
+}
+
+pub fn MaskFilter.blur(style: BlurStyle, sigma: f64) -> MaskFilter {
+    MaskFilter { style, sigma }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ColorFilterKind {
+    Mode,
+    Matrix,
+    LinearToSrgbGamma,
+    SrgbToLinearGamma,
+}
+
+/// `dart:ui` `ColorFilter`.
+@derive(Eq, Show)
+pub struct ColorFilter {
+    pub kind: ColorFilterKind
+    pub color: pulse_display_list.Color
+    pub blend_mode: BlendMode
+    pub matrix: Vec<f64>
+}
+
+pub fn ColorFilter.mode(color: pulse_display_list.Color, blend_mode: BlendMode) -> ColorFilter {
+    ColorFilter { kind: ColorFilterKind.Mode, color, blend_mode, matrix: Vec.new<f64>() }
+}
+
+pub fn ColorFilter.matrix(move matrix: Vec<f64>) -> ColorFilter fails { UiError } {
+    if matrix.len() != 20 {
+        fail UiError.InvalidArgument
+    }
+    ColorFilter {
+        kind: ColorFilterKind.Matrix,
+        color: pulse_display_list.COLOR_TRANSPARENT,
+        blend_mode: BlendMode.SrcOver,
+        matrix,
+    }
+}
+
+pub fn ColorFilter.linear_to_srgb_gamma() -> ColorFilter {
+    ColorFilter {
+        kind: ColorFilterKind.LinearToSrgbGamma,
+        color: pulse_display_list.COLOR_TRANSPARENT,
+        blend_mode: BlendMode.SrcOver,
+        matrix: Vec.new<f64>(),
+    }
+}
+
+pub fn ColorFilter.srgb_to_linear_gamma() -> ColorFilter {
+    ColorFilter {
+        kind: ColorFilterKind.SrgbToLinearGamma,
+        color: pulse_display_list.COLOR_TRANSPARENT,
+        blend_mode: BlendMode.SrcOver,
+        matrix: Vec.new<f64>(),
+    }
+}
+
+/// `ColorFilter.saturation`.
+pub fn ColorFilter.saturation(saturation: f64) -> ColorFilter {
+    let r_luminance = 0.2126
+    let g_luminance = 0.7152
+    let b_luminance = 0.0722
+    let inv_sat = 1.0 - saturation
+    let matrix: Vec<f64> = [
+        inv_sat * r_luminance + saturation, inv_sat * g_luminance, inv_sat * b_luminance, 0.0, 0.0,
+        inv_sat * r_luminance, inv_sat * g_luminance + saturation, inv_sat * b_luminance, 0.0, 0.0,
+        inv_sat * r_luminance, inv_sat * g_luminance, inv_sat * b_luminance + saturation, 0.0, 0.0,
+        0.0, 0.0, 0.0, 1.0, 0.0,
+    ]
+    ColorFilter {
+        kind: ColorFilterKind.Matrix,
+        color: pulse_display_list.COLOR_TRANSPARENT,
+        blend_mode: BlendMode.SrcOver,
+        matrix,
+    }
+}
+
+priv fn clamp_u8_f64(x: f64) -> u8 {
+    let v = std.f64.round(x)
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else if v >= 255.0 {
+        255
+    } else {
+        v.to_u8()
+    }
+}
+
+priv fn srgb_to_linear_unit(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        std.f64.pow((c + 0.055) / 1.055, 2.4)
+    }
+}
+
+priv fn linear_to_srgb_unit(c: f64) -> f64 {
+    if c <= 0.0031308 {
+        12.92 * c
+    } else {
+        1.055 * std.f64.pow(c, 1.0 / 2.4) - 0.055
+    }
+}
+
+priv fn apply_matrix(matrix: Vec<f64>, color: pulse_display_list.Color) -> pulse_display_list.Color fails { UiError } {
+    if matrix.len() != 20 {
+        fail UiError.InvalidArgument
+    }
+    let r = color.red().to_f64()
+    let g = color.green().to_f64()
+    let b = color.blue().to_f64()
+    let a = color.alpha().to_f64()
+    let nr = matrix[0] * r + matrix[1] * g + matrix[2] * b + matrix[3] * a + matrix[4]
+    let ng = matrix[5] * r + matrix[6] * g + matrix[7] * b + matrix[8] * a + matrix[9]
+    let nb = matrix[10] * r + matrix[11] * g + matrix[12] * b + matrix[13] * a + matrix[14]
+    let na = matrix[15] * r + matrix[16] * g + matrix[17] * b + matrix[18] * a + matrix[19]
+    pulse_display_list.Color.from_argb(clamp_u8_f64(na), clamp_u8_f64(nr), clamp_u8_f64(ng), clamp_u8_f64(nb))
+}
+
+/// Apply a color filter to one unpremultiplied sRGB color.
+pub fn ColorFilter.apply(filter: ColorFilter, color: pulse_display_list.Color) -> pulse_display_list.Color fails { UiError } {
+    match filter.kind {
+        ColorFilterKind.Mode => blend_color(filter.blend_mode, filter.color, color),
+        ColorFilterKind.Matrix => apply_matrix(filter.matrix, color)?,
+        ColorFilterKind.LinearToSrgbGamma => {
+            let r = linear_to_srgb_unit(color.r())
+            let g = linear_to_srgb_unit(color.g())
+            let b = linear_to_srgb_unit(color.b())
+            pulse_display_list.Color.from_argb(color.alpha(), clamp_u8_f64(r * 255.0), clamp_u8_f64(g * 255.0), clamp_u8_f64(b * 255.0))
+        },
+        ColorFilterKind.SrgbToLinearGamma => {
+            let r = srgb_to_linear_unit(color.r())
+            let g = srgb_to_linear_unit(color.g())
+            let b = srgb_to_linear_unit(color.b())
+            pulse_display_list.Color.from_argb(color.alpha(), clamp_u8_f64(r * 255.0), clamp_u8_f64(g * 255.0), clamp_u8_f64(b * 255.0))
+        },
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ImageFilterKind {
+    Blur,
+    Dilate,
+    Erode,
+    Matrix,
+    Compose,
+    Color,
+}
+
+/// `dart:ui` `ImageFilter`.
+@derive(Eq, Show)
+pub struct ImageFilter {
+    pub kind: ImageFilterKind
+    pub sigma_x: f64
+    pub sigma_y: f64
+    pub tile_mode: TileMode
+    pub bounds: Option<pulse_geometry.Rect>
+    pub radius_x: f64
+    pub radius_y: f64
+    pub matrix: Vec<f64>
+    pub filter_quality: FilterQuality
+    pub color_filter: Option<ColorFilter>
+}
+
+priv fn empty_image_filter(kind: ImageFilterKind) -> ImageFilter {
+    ImageFilter {
+        kind,
+        sigma_x: 0.0,
+        sigma_y: 0.0,
+        tile_mode: TileMode.Clamp,
+        bounds: .None,
+        radius_x: 0.0,
+        radius_y: 0.0,
+        matrix: Vec.new<f64>(),
+        filter_quality: FilterQuality.Medium,
+        color_filter: .None,
+    }
+}
+
+/// `ImageFilter.blur`. Default tile mode is clamp, matching the engine.
+pub fn ImageFilter.blur(sigma_x: f64, sigma_y: f64, tile_mode: Option<TileMode>, bounds: Option<pulse_geometry.Rect>) -> ImageFilter {
+    let filter = empty_image_filter(ImageFilterKind.Blur)
+    filter.sigma_x = sigma_x
+    filter.sigma_y = sigma_y
+    filter.tile_mode = tile_mode ?? TileMode.Clamp
+    filter.bounds = bounds
+    filter
+}
+
+pub fn ImageFilter.dilate(radius_x: f64, radius_y: f64) -> ImageFilter {
+    let f = empty_image_filter(ImageFilterKind.Dilate)
+    f.radius_x = radius_x
+    f.radius_y = radius_y
+    f
+}
+
+pub fn ImageFilter.erode(radius_x: f64, radius_y: f64) -> ImageFilter {
+    let f = empty_image_filter(ImageFilterKind.Erode)
+    f.radius_x = radius_x
+    f.radius_y = radius_y
+    f
+}
+
+pub fn ImageFilter.matrix(move matrix4: Vec<f64>, filter_quality: FilterQuality) -> ImageFilter fails { UiError } {
+    if matrix4.len() != 16 {
+        fail UiError.InvalidArgument
+    }
+    let f = empty_image_filter(ImageFilterKind.Matrix)
+    f.matrix = matrix4
+    f.filter_quality = filter_quality
+    f
+}
+
+pub fn ImageFilter.from_color_filter(move filter: ColorFilter) -> ImageFilter {
+    let f = empty_image_filter(ImageFilterKind.Color)
+    f.color_filter = .Some(filter)
+    f
+}
+
+pub fn ImageFilter.sigma_x(filter: ImageFilter) -> f64 {
+    filter.sigma_x
+}
+
+pub fn ImageFilter.sigma_y(filter: ImageFilter) -> f64 {
+    filter.sigma_y
+}
+
+pub fn ImageFilter.tile_mode(filter: ImageFilter) -> TileMode {
+    filter.tile_mode
+}
